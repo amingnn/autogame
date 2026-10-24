@@ -9,7 +9,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from autogame.automation.runner import (
-    AUTOMATION_START_DELAY_SECONDS,
     AutomationRunner,
 )
 from autogame.config import AppPaths, Config, SystemConfig, TaskConfig
@@ -70,18 +69,13 @@ class ReportingTask(ImmediateTask):
 class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
     """验证统一任务状态流转。"""
 
-    def setUp(self) -> None:
-        self.start_delay_patch = patch(
-            "autogame.automation.runner.AUTOMATION_START_DELAY_SECONDS",
-            0,
-        )
-        self.start_delay_patch.start()
-        self.addCleanup(self.start_delay_patch.stop)
-
     def make_config(self, root: Path, enabled: bool = True) -> Config:
         return Config(
             paths=AppPaths(root=root),
-            system=SystemConfig(completion_action="none"),
+            system=SystemConfig(
+                automation_start_delay_seconds=0,
+                completion_action="none",
+            ),
             tasks={"demo": TaskConfig(enabled=enabled)},
         )
 
@@ -130,6 +124,7 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
     async def test_automation_waits_before_starting_tasks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config = self.make_config(Path(directory))
+            config.system.automation_start_delay_seconds = 5
             runner = AutomationRunner(config)
             definition = TaskDefinition(
                 "demo",
@@ -140,21 +135,17 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch(
-                    "autogame.automation.runner.AUTOMATION_START_DELAY_SECONDS",
-                    AUTOMATION_START_DELAY_SECONDS,
-                ),
+                    "autogame.automation.runner.asyncio.sleep",
+                    new=AsyncMock(),
+                ) as wait,
                 patch(
                     "autogame.task_manager.get_task_definition",
                     return_value=definition,
                 ),
-                patch(
-                    "autogame.automation.runner.asyncio.sleep",
-                    new=AsyncMock(),
-                ) as wait,
             ):
                 self.assertTrue(await runner.run())
 
-            wait.assert_awaited_once_with(AUTOMATION_START_DELAY_SECONDS)
+            wait.assert_awaited_once_with(config.system.automation_start_delay_seconds)
 
     async def test_cancelling_start_delay_releases_instance_lock(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -167,10 +158,6 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.Future()
 
             with (
-                patch(
-                    "autogame.automation.runner.AUTOMATION_START_DELAY_SECONDS",
-                    AUTOMATION_START_DELAY_SECONDS,
-                ),
                 patch(
                     "autogame.automation.runner.asyncio.sleep",
                     side_effect=wait_for_cancel,

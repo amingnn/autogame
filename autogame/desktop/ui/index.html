@@ -103,6 +103,7 @@
           <div class="settings-form">
             <div class="detail-field"><label>日志级别</label><select id="systemLogLevel"><option>DEBUG</option><option>INFO</option><option>WARNING</option><option>ERROR</option></select></div>
             <div class="detail-field"><label>超时时间（分钟）</label><input id="systemTimeout" type="number" min="1" step="1"></div>
+            <div class="detail-field"><label>启动前等待（秒）</label><input id="systemStartDelay" type="number" min="0" max="3600" step="1"></div>
             <div class="detail-field"><label>任务执行顺序</label><select id="systemTaskExecutionMode"><option value="parallel">并行</option><option value="sequential">串行（节省内存）</option></select></div>
             <div class="detail-field"><label>完成后动作</label><select id="systemCompletionAction"><option value="none">不执行</option><option value="sleep">睡眠</option><option value="hibernate">休眠</option><option value="shutdown">关机</option></select></div>
             <div class="detail-field"><label>完成动作延时（秒）</label><input id="systemDelay" type="number" min="0"></div>

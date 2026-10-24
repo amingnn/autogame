@@ -181,6 +181,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
         activity = False
         completion_started = False
         completion_seen = False
+        failure_message = None
         messages: list[TaskLogLine] = []
 
         ordered_records = self._sort_records(records)
@@ -206,6 +207,35 @@ class MaaEndAdapter(ProcessScriptAdapter):
             )
 
         for _, line in ordered_records:
+            if "检测到电脑处于锁屏状态" in line:
+                activity = True
+                failure_message = (
+                    "MaaEnd 启动失败：检测到电脑处于锁屏状态，请先解锁后再运行任务"
+                )
+                messages.append(
+                    TaskLogLine(
+                        f"locked-session:{line}",
+                        failure_message,
+                        reportable=False,
+                    )
+                )
+                continue
+
+            if "GetWindowRect failed" in line and "1400" in line:
+                activity = True
+                failure_message = (
+                    "MaaEnd 截图失败：目标窗口句柄已失效（Win32 1400）；"
+                    "请确认游戏窗口仍在运行并已进入可操作界面"
+                )
+                messages.append(
+                    TaskLogLine(
+                        f"invalid-window:{line}",
+                        failure_message,
+                        reportable=False,
+                    )
+                )
+                continue
+
             event = self._task_event_pattern.search(line)
             if event:
                 action, payload = event.groups()
@@ -230,12 +260,13 @@ class MaaEndAdapter(ProcessScriptAdapter):
                                 reportable=False,
                             )
                         )
-                    elif is_primary:
+                    else:
+                        # MaaEnd 版本间提交清单格式并不稳定；Tasker 事件本身
+                        # 仍能提供有用的执行明细，即使 task_id 未匹配清单。
                         messages.append(
                             TaskLogLine(
                                 event_key,
                                 f"任务开始: {label}",
-                                reportable=False,
                             )
                         )
                 elif action == "Succeeded":
@@ -248,8 +279,9 @@ class MaaEndAdapter(ProcessScriptAdapter):
                                 reportable=False,
                             )
                         )
-                    elif is_primary:
-                        self._terminal_task_ids.add(task_id)
+                    else:
+                        if is_primary:
+                            self._terminal_task_ids.add(task_id)
                         messages.append(TaskLogLine(event_key, f"任务完成: {label}"))
                 else:
                     if is_primary:
@@ -257,6 +289,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
                         # 失败本身也是该 task_id 的终态，继续等待其余业务任务。
                         self._terminal_task_ids.add(task_id)
                         self._failed_task_ids.add(task_id)
+                    if not is_control:
                         messages.append(TaskLogLine(event_key, f"[ERR] 任务出错: {label}"))
                 continue
 
@@ -274,6 +307,11 @@ class MaaEndAdapter(ProcessScriptAdapter):
         if business_completed and not self._completion_logged:
             failed_count = len(self._failed_task_ids & self._primary_task_ids)
             suffix = f"，包含 {failed_count} 个子任务错误" if failed_count else ""
+            if failed_count == len(self._primary_task_ids):
+                failure_message = (
+                    f"MaaEnd 本轮失败：{failed_count} 个业务子任务全部失败；"
+                    "请检查游戏是否已进入可操作界面"
+                )
             messages.append(
                 TaskLogLine(
                     "primary-complete",
@@ -286,6 +324,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
             activity_seen=activity,
             completion_started=completion_started,
             completion_seen=completed,
+            failure_message=failure_message,
             messages=tuple(messages),
         )
 

@@ -63,13 +63,14 @@ tasks:
 
 MAA 和 MaaEnd 只需配置脚本 exe。两者都只启动、监控和重启配置的脚本进程，不负责启动游戏；MAA 读取 `debug/gui.log`，MaaEnd 读取任务列表日志和当前的 `debug/maafw.log`（部分版本位于 `debug/cpp-algo/debug/maafw.log`），不会把轮转备份日志重复读入本次任务。当前版本对应的 MAA 配置也单独放在 `examples/maa-config.example.yaml` 中。
 
-自动化模式启动后会先等待 60 秒，再扫描并启动任务；这段时间内关闭 AutoGame 进程即可取消本次执行。
+自动化模式启动后会先按全局配置 `automation_start_delay_seconds` 等待（默认 10 秒），再扫描并启动任务；这段时间内关闭 AutoGame 进程即可取消本次执行。可在图形化页面的“全局设置”中调整。
 
 自动化策略示例：
 
 ```yaml
 system:
   automation_timeout_minutes: 30
+  automation_start_delay_seconds: 10 # 启动任务前等待秒数
   task_execution_mode: "parallel" # parallel 并行 / sequential 串行（节省内存）
   completion_action: "hibernate"
   completion_action_delay_seconds: 60

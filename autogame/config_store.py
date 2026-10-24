@@ -103,6 +103,7 @@ class ConfigStore:
         allowed = {
             "log_level",
             "automation_timeout_minutes",
+            "automation_start_delay_seconds",
             "task_execution_mode",
             "completion_action",
             "completion_action_delay_seconds",

@@ -14,9 +14,6 @@ from autogame.runtime.volume import RuntimeMuteController
 from autogame.task_manager import TaskManager
 
 
-AUTOMATION_START_DELAY_SECONDS = 60
-
-
 class AutomationRunner:
     """负责一次计划任务触发后的自动化策略。"""
 
@@ -44,9 +41,9 @@ class AutomationRunner:
         try:
             mlog.info(
                 "自动化将在 {} 秒后启动，可在此期间关闭 AutoGame 以取消本次执行",
-                AUTOMATION_START_DELAY_SECONDS,
+                self.config.system.automation_start_delay_seconds,
             )
-            await asyncio.sleep(AUTOMATION_START_DELAY_SECONDS)
+            await asyncio.sleep(self.config.system.automation_start_delay_seconds)
         except BaseException:
             lease.release()
             raise

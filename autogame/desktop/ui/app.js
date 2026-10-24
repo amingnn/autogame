@@ -39,6 +39,7 @@ const previewState = {
   progress: { completed: 1, total: 3, percent: 33.3 },
   system: {
     log_level: "INFO",
+    automation_start_delay_seconds: 10,
     completion_action_delay_seconds: 60,
     automation_timeout_minutes: 40,
     completion_action: "hibernate",
@@ -275,6 +276,7 @@ function renderSystemConfig() {
   if (settingsDirty && !section.classList.contains("hidden")) return;
   document.getElementById("systemLogLevel").value = system.log_level;
   document.getElementById("systemTimeout").value = system.automation_timeout_minutes;
+  document.getElementById("systemStartDelay").value = system.automation_start_delay_seconds;
   document.getElementById("systemTaskExecutionMode").value = system.task_execution_mode || "parallel";
   document.getElementById("systemCompletionAction").value = system.completion_action;
   document.getElementById("systemDelay").value = system.completion_action_delay_seconds;
@@ -438,6 +440,7 @@ async function saveSystemConfig() {
   const patch = {
     log_level: document.getElementById("systemLogLevel").value,
     automation_timeout_minutes: Number(document.getElementById("systemTimeout").value),
+    automation_start_delay_seconds: Number(document.getElementById("systemStartDelay").value),
     task_execution_mode: document.getElementById("systemTaskExecutionMode").value,
     completion_action: document.getElementById("systemCompletionAction").value,
     completion_action_delay_seconds: Number(document.getElementById("systemDelay").value),

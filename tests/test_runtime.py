@@ -328,6 +328,31 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(second.completion_seen)
         self.assertIsNone(second.failure_message)
 
+    def test_maaend_reports_business_events_when_submitted_ids_do_not_match(self) -> None:
+        adapter = MaaEndAdapter()
+        observation = adapter.observe_logs(
+            [
+                (Path("2026-10-13-1.log"), "前段任务已提交, task_ids: [1001]"),
+                (
+                    Path("maafw.log"),
+                    '[msg=Tasker.Task.Starting] '
+                    '[details={"entry":"CreditShoppingMain","task_id":"2001","uuid":"start"}]',
+                ),
+                (
+                    Path("maafw.log"),
+                    '[msg=Tasker.Task.Succeeded] '
+                    '[details={"entry":"CreditShoppingMain","task_id":"2001","uuid":"done"}]',
+                ),
+            ]
+        )
+
+        report_lines = [item.message for item in observation.messages if item.reportable]
+        self.assertEqual(
+            report_lines,
+            ["任务开始: CreditShoppingMain", "任务完成: CreditShoppingMain"],
+        )
+        self.assertFalse(observation.completion_seen)
+
     def test_maaend_manual_stop_is_ignored_by_log_parser(self) -> None:
         adapter = MaaEndAdapter()
         observation = adapter.observe_logs(
@@ -380,8 +405,8 @@ class RuntimeTests(unittest.TestCase):
 
         self.assertTrue(observation.completion_seen)
         self.assertIsNone(observation.failure_message)
-        self.assertNotIn(
-            "任务开始: VisitFriendsMain",
+        self.assertIn(
+            "任务完成: VisitFriendsMain",
             [item.message for item in observation.messages if item.reportable],
         )
 
@@ -509,7 +534,9 @@ class RuntimeTests(unittest.TestCase):
             adapter.spec.log_patterns,
             (
                 "maafw.log",
+                "maafw.bak.*.log",
                 "cpp-algo/debug/maafw.log",
+                "cpp-algo/debug/maafw.bak.*.log",
                 "????-??-??-*.log",
             ),
         )
