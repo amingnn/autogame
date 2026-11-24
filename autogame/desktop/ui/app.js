@@ -236,8 +236,8 @@ function intervalStatusClass(task) {
   const date = parseStatusDate(task.last_success_at);
   if (!date) return "status-gray";
   const elapsedHours = Math.max(0, (Date.now() - date.getTime()) / 3600000);
-  if (elapsedHours > 48) return "status-red";
-  if (task.daily_success_limit > 1 && task.daily_success_count < task.daily_success_limit) return "status-yellow";
+  if (elapsedHours > 72) return "status-red";
+  if (elapsedHours > 48) return "status-yellow";
   if (elapsedHours > 24) return "status-blue";
   return "status-green";
 }
