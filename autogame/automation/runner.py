@@ -22,10 +22,16 @@ class AutomationRunner:
         config: Config,
         force: bool = False,
         server_chan: bool = False,
+        completion_action_once: str | None = None,
     ) -> None:
         self.config = config
         self.force = force
         self.server_chan = server_chan
+        self.completion_action = (
+            completion_action_once
+            if completion_action_once is not None
+            else config.system.completion_action
+        )
         self.manager = TaskManager(config)
         self._instance_lock = ExecutionLock(config.paths.lock_dir)
         self._power = PowerController()
@@ -53,15 +59,14 @@ class AutomationRunner:
         stop_event = asyncio.Event()
         monitor_task = asyncio.create_task(self.manager.monitor_loop(stop_event))
         enabled_targets = [
-            name for name, task in self.config.tasks.items() if task.enabled
+            name
+            for name in self.config.ordered_task_names
+            if self.config.tasks[name].enabled
         ]
-        targets = (
-            enabled_targets
-            if self.force
-            else [name for name in enabled_targets if self.manager.should_run(name)]
-        )
+        # Daily quota is enforced for every automated batch, including -f.
+        targets = [name for name in enabled_targets if self.manager.should_run(name)]
         cooldown = [name for name in enabled_targets if name not in targets]
-        mlog.info("冷却中任务：{}", self._format_task_names(cooldown))
+        mlog.info("当期次数已满任务：{}", self._format_task_names(cooldown))
         mlog.info("待执行任务：{}", self._format_task_names(targets))
         timed_out = False
         mute_controller = RuntimeMuteController()
@@ -76,7 +81,35 @@ class AutomationRunner:
             if self.config.system.task_execution_mode == "sequential":
                 completed = True
                 for index, task_name in enumerate(targets):
-                    await self.manager.run_task(task_name, force=self.force)
+                    if index > 0:
+                        delay_seconds = self.config.tasks[task_name].start_delay_seconds
+                        remaining_seconds = max(
+                            0.0,
+                            timeout_seconds
+                            - (datetime.now(tz=timezone.utc) - started_at).total_seconds(),
+                        )
+                        if delay_seconds >= remaining_seconds:
+                            await asyncio.sleep(remaining_seconds)
+                            timed_out = True
+                            await self.manager.timeout_tasks(set(targets[index:]))
+                            completed = False
+                            break
+                        await asyncio.sleep(delay_seconds)
+                    remaining_seconds = max(
+                        0.0,
+                        timeout_seconds
+                        - (datetime.now(tz=timezone.utc) - started_at).total_seconds(),
+                    )
+                    try:
+                        await asyncio.wait_for(
+                            self.manager.run_task(task_name, force=self.force),
+                            timeout=remaining_seconds,
+                        )
+                    except asyncio.TimeoutError:
+                        timed_out = True
+                        await self.manager.timeout_tasks(set(targets[index:]))
+                        completed = False
+                        break
                     remaining_seconds = max(
                         0.0,
                         timeout_seconds
@@ -90,15 +123,40 @@ class AutomationRunner:
                         await self.manager.timeout_tasks(set(targets[index:]))
                         break
             else:
-                await asyncio.gather(
-                    *(
-                        self.manager.run_task(task_name, force=self.force)
-                        for task_name in targets
+                offsets: list[tuple[str, float]] = []
+                offset_seconds = 0.0
+                for index, task_name in enumerate(targets):
+                    if index > 0:
+                        offset_seconds += self.config.tasks[task_name].start_delay_seconds
+                    offsets.append((task_name, offset_seconds))
+
+                async def launch_at_offset(task_name: str, offset: float) -> None:
+                    elapsed = (
+                        datetime.now(tz=timezone.utc) - started_at
+                    ).total_seconds()
+                    delay = max(0.0, offset - elapsed)
+                    if delay:
+                        await asyncio.sleep(delay)
+                    await self.manager.run_task(task_name, force=self.force)
+
+                launch_tasks = asyncio.gather(
+                    *(launch_at_offset(name, offset) for name, offset in offsets)
+                )
+                try:
+                    await asyncio.wait_for(launch_tasks, timeout=remaining_seconds)
+                except asyncio.TimeoutError:
+                    completed = False
+                    timed_out = True
+                    await self.manager.timeout_tasks(set(targets))
+                else:
+                    remaining_seconds = max(
+                        0.0,
+                        timeout_seconds
+                        - (datetime.now(tz=timezone.utc) - started_at).total_seconds(),
                     )
-                )
-                completed = await self.manager.wait_for_tasks(
-                    set(targets), remaining_seconds
-                )
+                    completed = await self.manager.wait_for_tasks(
+                        set(targets), remaining_seconds
+                    )
             if not completed:
                 timed_out = True
                 if self.config.system.task_execution_mode != "sequential":
@@ -122,7 +180,7 @@ class AutomationRunner:
             elapsed,
             timed_out=timed_out,
             completion_action_enabled=(
-                bool(targets) and self.config.system.completion_action != "none"
+                bool(targets) and self.completion_action != "none"
             ),
         )
         report_sections(notification_sections)
@@ -149,11 +207,11 @@ class AutomationRunner:
             mlog.info("本次不是全部运行，跳过 Server 酱通知")
         elif self.server_chan and not self.config.system.server_chan_key:
             mlog.warning("已请求 Server 酱推送，但未配置 server_chan_key")
-        if targets and self.config.system.completion_action != "none":
+        if targets and self.completion_action != "none":
             if not all_succeeded:
                 mlog.warning("存在失败或超时任务，仍执行强制系统完成动作")
             await self._power.execute(
-                self.config.system.completion_action,
+                self.completion_action,
                 self.config.system.completion_action_delay_seconds,
             )
         elif not targets:
@@ -198,7 +256,7 @@ class AutomationRunner:
                 body.append(f"错误：{result['error']}")
             detail_sections.append("\n".join(body))
 
-        task_names = list(self.config.tasks)
+        task_names = list(self.config.ordered_task_names)
         task_names.extend(
             name for name in results_by_name if name not in self.config.tasks
         )
@@ -217,7 +275,7 @@ class AutomationRunner:
                     f"- {name}：{state}（用时 {duration}{error_suffix}）"
                 )
             elif self.config.tasks[name].enabled:
-                summary_section.append(f"- {name}：冷却中")
+                summary_section.append(f"- {name}：当期次数已满")
             else:
                 summary_section.append(f"- {name}：已关闭")
         if not task_names:
@@ -265,6 +323,7 @@ async def run_automation(
     config: Config,
     force: bool = False,
     server_chan: bool = False,
+    completion_action_once: str | None = None,
 ) -> bool:
     """创建并运行一次自动化会话。"""
 
@@ -272,4 +331,5 @@ async def run_automation(
         config,
         force=force,
         server_chan=server_chan,
+        completion_action_once=completion_action_once,
     ).run()

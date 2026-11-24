@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+import sys
 import subprocess
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from autogame.automation.scheduler import get_scheduled_times, set_scheduled_times
+from autogame.automation.scheduler import get_schedule_config, get_scheduled_times, set_schedule_config, set_scheduled_times
 
 if TYPE_CHECKING:
     from autogame.desktop.app import DesktopBackend
@@ -52,6 +53,9 @@ class DesktopBridge:
         """停止指定任务及其进程树。"""
 
         try:
+            cancel_task = getattr(self._backend, "cancel_task", None)
+            if callable(cancel_task):
+                cancel_task(task_name)
             stopped = self._backend.submit(
                 self._backend.manager.stop_task(task_name, "用户点击暂停")
             )
@@ -71,13 +75,56 @@ class DesktopBridge:
     def get_status(self) -> dict[str, object]:
         """返回当前任务和系统状态。"""
 
-        return self._execute(self._backend.manager.get_status_snapshot)
+        result = self._execute(self._backend.manager.get_status_snapshot)
+        data = result.get("data")
+        if result.get("ok") and isinstance(data, dict):
+            data["batch_running"] = bool(
+                getattr(self._backend, "batch_running", False)
+            )
+        return result
 
     def get_scheduled_times(self) -> dict[str, object]:
         """读取现有 AutoGame Windows 计划任务的触发时间。"""
 
         try:
             return {"ok": True, "data": get_scheduled_times()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def get_schedule_config(self) -> dict[str, object]:
+        try:
+            return {"ok": True, "data": get_schedule_config()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def update_schedule_config(self, payload: dict[str, object]) -> dict[str, object]:
+        try:
+            saved = set_schedule_config(dict(payload or {}))
+            return {"ok": True, "data": saved, "message": "计划任务已保存"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def launch_automation(self, completion_action_once: str = "") -> dict[str, object]:
+        """在独立进程中启动无界面自动化并推送运行报告。"""
+
+        try:
+            project_dir = Path(__file__).resolve().parents[2]
+            command = [sys.executable, str(project_dir / "main.py"), "-a", "-f", "-s"]
+            if completion_action_once in {"none", "sleep", "hibernate", "shutdown"}:
+                command.extend(["--completion-action-once", completion_action_once])
+            process = subprocess.Popen(
+                command,
+                cwd=project_dir,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=(
+                    getattr(subprocess, "DETACHED_PROCESS", 0)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                ),
+            )
+            return {"ok": True, "pid": process.pid, "message": "后台自动化已启动"}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -109,13 +156,44 @@ class DesktopBridge:
         """从桌面手动启动指定任务。"""
 
         try:
-            accepted = self._backend.submit(
-                self._backend.manager.run_task(task_name, force=bool(force))
+            accepted = self._backend.start_batch(
+                "none",
+                task_names=[task_name],
+                force=bool(force),
+                allow_over_quota=bool(force),
             )
             return {
                 "ok": True,
                 "accepted": accepted,
-                "message": "任务已启动" if accepted else "任务未启动，请检查当前状态",
+                "message": "任务已启动" if accepted else "已有任务正在运行",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def run_all_tasks(self, completion_action: str = "") -> dict[str, object]:
+        """启动由桌面端协调的批量任务，并应用本次完成后动作。"""
+
+        try:
+            action = str(completion_action or "")
+            if action and action not in {"none", "sleep", "hibernate", "shutdown"}:
+                raise ValueError("无效的完成后动作")
+            eligible = [
+                name
+                for name in self._backend.manager.config.ordered_task_names
+                if self._backend.manager.config.tasks[name].enabled
+                and self._backend.manager.should_run(name)
+            ]
+            if not eligible:
+                return {
+                    "ok": True,
+                    "accepted": False,
+                    "message": "当前周期没有可运行次数",
+                }
+            accepted = self._backend.start_batch(action or None, force=False)
+            return {
+                "ok": True,
+                "accepted": accepted,
+                "message": "批量任务已启动" if accepted else "批量任务正在运行",
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -124,6 +202,9 @@ class DesktopBridge:
         """停止桌面模式当前启动的全部任务及其进程树。"""
 
         try:
+            cancel_batch = getattr(self._backend, "cancel_batch", None)
+            if callable(cancel_batch):
+                cancel_batch()
             stopped = self._backend.submit(
                 self._backend.manager.stop_active_tasks("用户点击全部停止")
             )
@@ -149,6 +230,15 @@ class DesktopBridge:
             task_name,
             data,
             revision,
+        )
+
+    def update_task_order(self, order: list[str], config_revision: str | None = None) -> dict[str, object]:
+        """保存首页任务顺序，并同步更新后端执行顺序。"""
+
+        return self._execute(
+            self._backend.manager.update_task_order,
+            list(order or []),
+            config_revision,
         )
 
     def update_system_config(self, payload: dict[str, object]) -> dict[str, object]:
@@ -184,6 +274,19 @@ class DesktopBridge:
                     limit,
                     since=self._log_session_started_at,
                 ),
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def get_recent_task_logs(self) -> dict[str, object]:
+        """读取各任务最近一次运行的完整日志。"""
+
+        try:
+            manager = self._backend.manager
+            log_dir = manager.config.log_dir
+            return {
+                "ok": True,
+                "data": self._read_recent_task_logs(log_dir, set(manager.config.tasks)),
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -296,3 +399,50 @@ class DesktopBridge:
                     current_lines.append(line)
             lines = current_lines
         return lines[-max(1, min(int(limit), 1000)) :]
+
+    @staticmethod
+    def _read_recent_task_logs(log_dir: Path, task_names: set[str]) -> list[str]:
+        """跨日志文件收集每个任务最近一次运行的完整日志。"""
+
+        files = sorted(
+            path
+            for path in log_dir.glob("*.log")
+            if not path.name.startswith("notify-")
+        )
+        latest_runs: dict[str, list[str]] = {}
+        fallback_lines: dict[str, str] = {}
+        active_runs: set[str] = set()
+        run_start_prefixes = (
+            "任务开始，任务类型",
+            "任务开始, 任务类型",
+            "任务开始：任务类型",
+            "任务开始: 任务类型",
+        )
+        run_end_prefixes = ("任务完成，耗时 ", "任务失败：", "任务失败:")
+
+        for path in files:
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                parts = line.split(" | ", 3)
+                if len(parts) != 4:
+                    continue
+                component = parts[2].strip()
+                if component not in task_names:
+                    continue
+                message = parts[3]
+                if message.startswith(run_start_prefixes):
+                    latest_runs[component] = [line]
+                    active_runs.add(component)
+                elif component in active_runs:
+                    latest_runs[component].append(line)
+                    if message.startswith(run_end_prefixes):
+                        active_runs.remove(component)
+                elif component not in latest_runs:
+                    fallback_lines[component] = line
+
+        lines: list[str] = []
+        for task_name in sorted(task_names):
+            task_logs = latest_runs.get(task_name)
+            if not task_logs and task_name in fallback_lines:
+                task_logs = [fallback_lines[task_name]]
+            lines.extend(task_logs or [])
+        return lines

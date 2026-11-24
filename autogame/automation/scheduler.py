@@ -8,11 +8,34 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from io import StringIO
 from pathlib import Path
+
+from autogame.config import Config
+from ruamel.yaml import YAML
 
 
 TIME_PATTERN = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 SCHEDULE_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "register-autogame-task.ps1"
+SCHEDULE_CONFIG_FILE = Path(__file__).resolve().parents[2] / "data" / "schedule.json"
+SCHEDULE_OVERRIDE_FILE = SCHEDULE_CONFIG_FILE.with_name("schedule-override.yaml")
+SENSITIVE_CONFIG_KEYS = {"server_chan_key", "password", "phone"}
+CONFIG_FIELD_LABELS = {
+    "log_level": "日志级别",
+    "automation_timeout_minutes": "自动化超时（分钟）",
+    "automation_start_delay_seconds": "启动前等待（秒）",
+    "task_execution_mode": "任务执行方式",
+    "completion_action": "完成后动作",
+    "completion_action_delay_seconds": "完成后动作延时（秒）",
+    "mute_during_automation": "运行时静音",
+    "server_chan_enabled": "Server 酱通知",
+    "server_chan_key": "Server 酱 Key",
+    "enabled": "启用",
+    "script_path": "脚本路径",
+    "phone": "手机号",
+    "password": "密码",
+}
 
 
 def get_scheduled_times() -> list[str]:
@@ -36,6 +59,287 @@ def set_scheduled_times(times: list[str]) -> list[str]:
         raise ValueError(f"无效的运行时间：{', '.join(invalid)}")
     _run_script("-TimesCsv", ",".join(normalized))
     return get_scheduled_times()
+
+
+def get_schedule_config() -> dict[str, object]:
+    """读取 GUI 计划任务完整配置。"""
+
+    if SCHEDULE_CONFIG_FILE.is_file():
+        result = json.loads(SCHEDULE_CONFIG_FILE.read_text(encoding="utf-8"))
+        if isinstance(result, dict):
+            return _with_config_override(_with_detected_default_program(result))
+    result = json.loads(_run_script("-ListConfig"))
+    if not isinstance(result, dict):
+        raise RuntimeError("计划任务脚本返回了无效配置")
+    return _with_config_override(_with_detected_default_program(result))
+
+
+def _with_config_override(config: dict[str, object]) -> dict[str, object]:
+    """附加计划任务的配置项复写列表。"""
+
+    normalized = dict(config)
+    overrides = normalized.get("config_overrides")
+    if not isinstance(overrides, list):
+        overrides = []
+        if normalized.get("config_override_enabled") and SCHEDULE_OVERRIDE_FILE.is_file():
+            loader = YAML(typ="safe")
+            with SCHEDULE_OVERRIDE_FILE.open("r", encoding="utf-8") as stream:
+                legacy = loader.load(stream) or {}
+            if isinstance(legacy, dict):
+                def flatten(value: object, prefix: str = "") -> None:
+                    if isinstance(value, dict):
+                        for key, child in value.items():
+                            flatten(child, f"{prefix}.{key}" if prefix else str(key))
+                    else:
+                        overrides.append({"path": prefix, "value": value})
+                flatten(legacy)
+    global_overrides = [
+        item for item in overrides
+        if isinstance(item, dict) and str(item.get("path", "")).startswith("system.")
+    ]
+    normalized["config_overrides"] = _mask_override_values(global_overrides)
+    normalized.pop("config_override_enabled", None)
+    normalized.pop("config_override_yaml", None)
+    normalized["current_config_options"] = _current_config_options()
+    return normalized
+
+
+def _current_config_options() -> list[dict[str, object]]:
+    """返回可选配置项及其当前值，敏感值只返回已配置标记。"""
+
+    options: list[dict[str, object]] = []
+
+    def flatten(value: object, prefix: str = "") -> None:
+        if value is None:
+            return
+        if isinstance(value, dict):
+            for key, child in value.items():
+                flatten(child, f"{prefix}.{key}" if prefix else str(key))
+            return
+
+        key = prefix.rsplit(".", 1)[-1]
+        sensitive = key in SENSITIVE_CONFIG_KEYS
+        if hasattr(value, "get_secret_value"):
+            value = value.get_secret_value()
+        if sensitive and value:
+            value = "********"
+        value_type = "boolean" if isinstance(value, bool) else "number" if isinstance(value, (int, float)) else "string"
+        label = CONFIG_FIELD_LABELS.get(key, key)
+        options.append({"path": prefix, "label": label, "value": value, "type": value_type, "sensitive": sensitive})
+
+    flatten(Config.load().system.model_dump(mode="python"), "system")
+    return options
+
+
+def _mask_override_values(overrides: list[object]) -> list[dict[str, object]]:
+    """屏蔽复写列表中的密钥、手机号和密码。"""
+
+    safe: list[dict[str, object]] = []
+    for item in overrides:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path", ""))
+        value = item.get("value")
+        key = path.rsplit(".", 1)[-1]
+        if key in SENSITIVE_CONFIG_KEYS and value:
+            value = "********"
+        safe.append({"path": path, "value": value})
+    return safe
+
+
+def _with_detected_default_program(config: dict[str, object]) -> dict[str, object]:
+    """未设置计划程序时，默认安排当前游伴以自动化模式启动。"""
+
+    normalized = dict(config)
+    if str(normalized.get("program", "")).strip():
+        if not str(normalized.get("working_directory", "")).strip():
+            normalized["working_directory"] = str(
+                Path(str(normalized["program"])).resolve().parent
+            )
+        return normalized
+
+    if getattr(sys, "frozen", False):
+        program = str(Path(sys.executable).resolve())
+    else:
+        source_entry = Path(__file__).resolve().parents[2] / "main.py"
+        program = str(source_entry if source_entry.is_file() else Path(sys.executable).resolve())
+    normalized["program"] = program
+    normalized["working_directory"] = str(Path(program).resolve().parent)
+    if not str(normalized.get("arguments", "")).strip():
+        normalized["arguments"] = "-a -f -s"
+    return normalized
+
+
+def set_schedule_config(config: dict[str, object]) -> dict[str, object]:
+    """验证并更新计划任务的触发器、程序动作及运行规则。"""
+
+    path = str(config.get("program", "")).strip()
+    source_path = path
+    arguments = str(config.get("arguments", ""))
+    source_arguments = arguments
+    working_directory = str(config.get("working_directory", "")).strip()
+    config_overrides = config.get("config_overrides", [])
+    if not isinstance(config_overrides, list):
+        raise ValueError("配置复写项无效")
+    config_override_yaml = _build_config_override_yaml(config_overrides)
+    times = sorted(set(str(value).strip() for value in config.get("times", []) if str(value).strip()))
+    enabled = bool(config.get("enabled", True))
+    if enabled and (not times or any(not TIME_PATTERN.fullmatch(value) for value in times)):
+        raise ValueError("至少设置一个有效的每日触发时间（HH:mm）")
+    if enabled and (not path or not Path(path).is_file()):
+        raise ValueError("程序或脚本路径不存在，请检查路径后重试")
+    extension = Path(path).suffix.lower() if path else ""
+    if extension == ".ps1":
+        path, arguments = shutil.which("powershell.exe") or "powershell.exe", f'-NoProfile -ExecutionPolicy Bypass -File "{source_path}" {arguments}'.strip()
+    elif extension in {".bat", ".cmd"}:
+        path, arguments = os.environ.get("COMSPEC", "cmd.exe"), f'/c "{source_path}" {arguments}'.strip()
+    elif extension == ".vbs":
+        path = str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "wscript.exe")
+        arguments = f'"{source_path}" {arguments}'.strip()
+    elif extension == ".py":
+        path, arguments = sys.executable, f'"{source_path}" {arguments}'.strip()
+    if enabled and working_directory and not Path(working_directory).is_dir():
+        raise ValueError("起始目录不存在，请检查路径后重试")
+    if config_overrides:
+        if not _is_autogame_program(source_path, arguments, working_directory):
+            raise ValueError("配置复写仅支持当前游伴程序")
+        _validate_config_override(config_override_yaml)
+    try:
+        limit_hours = int(config.get("execution_limit_hours", 2))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("最长运行时间必须是 1 到 168 小时") from exc
+    if not 1 <= limit_hours <= 168:
+        raise ValueError("最长运行时间必须是 1 到 168 小时")
+    multiple = str(config.get("multiple_instances", "IgnoreNew"))
+    if multiple not in {"IgnoreNew", "StopExisting", "Queue", "Parallel"}:
+        raise ValueError("重复触发规则无效")
+    SCHEDULE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    previous_override = (
+        SCHEDULE_OVERRIDE_FILE.read_text(encoding="utf-8")
+        if SCHEDULE_OVERRIDE_FILE.is_file()
+        else None
+    )
+    if config_override_yaml.strip():
+        SCHEDULE_OVERRIDE_FILE.write_text(config_override_yaml, encoding="utf-8")
+    else:
+        SCHEDULE_OVERRIDE_FILE.unlink(missing_ok=True)
+    if enabled and config_overrides:
+        arguments = f'{arguments} --config-override "{SCHEDULE_OVERRIDE_FILE}"'.strip()
+    normalized = {
+        "enabled": enabled, "times": times,
+        "program": source_path, "arguments": source_arguments,
+        "action_program": path, "action_arguments": arguments,
+        "working_directory": working_directory or (str(Path(source_path).parent) if source_path else ""),
+        "wake_to_run": bool(config.get("wake_to_run", True)),
+        "run_on_battery": bool(config.get("run_on_battery", True)),
+        "execution_limit_hours": limit_hours, "multiple_instances": multiple,
+        "config_overrides": config_overrides,
+    }
+    try:
+        if normalized["enabled"]:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as stream:
+                task_config = {**normalized, "program": path, "arguments": arguments}
+                json.dump(task_config, stream, ensure_ascii=False)
+                config_path = Path(stream.name)
+            try:
+                _run_script("-ConfigPath", str(config_path))
+            finally:
+                config_path.unlink(missing_ok=True)
+        else:
+            _run_script("-Remove")
+    except Exception:
+        if previous_override is None:
+            SCHEDULE_OVERRIDE_FILE.unlink(missing_ok=True)
+        else:
+            SCHEDULE_OVERRIDE_FILE.write_text(previous_override, encoding="utf-8")
+        raise
+    SCHEDULE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SCHEDULE_CONFIG_FILE.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
+    return normalized
+
+
+def _build_config_override_yaml(items: list[object]) -> str:
+    """把列表形式的配置项转换成可校验的嵌套 YAML 复写。"""
+
+    if not items:
+        return ""
+    options = {str(option["path"]): option for option in _current_config_options()}
+    previous: dict[str, object] = {}
+    if SCHEDULE_OVERRIDE_FILE.is_file():
+        loader = YAML(typ="safe")
+        with SCHEDULE_OVERRIDE_FILE.open("r", encoding="utf-8") as stream:
+            value = loader.load(stream) or {}
+        if isinstance(value, dict):
+            previous = value
+
+    override: dict[str, object] = {}
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("配置复写项无效")
+        path = str(item.get("path", ""))
+        if path not in options:
+            raise ValueError(f"未知配置项：{path}")
+        if path in seen:
+            raise ValueError(f"配置项重复：{path}")
+        seen.add(path)
+        option = options[path]
+        value = item.get("value")
+        value_type = option["type"]
+        if value == "********" and option.get("sensitive"):
+            existing = previous
+            for segment in path.split("."):
+                existing = existing.get(segment) if isinstance(existing, dict) else None
+            value = existing if existing is not None else "********"
+        elif value_type == "boolean" and not isinstance(value, bool):
+            raise ValueError(f"配置项 {path} 必须是布尔值")
+        elif value_type == "number" and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            raise ValueError(f"配置项 {path} 必须是数字")
+        elif value_type == "string" and not isinstance(value, str):
+            raise ValueError(f"配置项 {path} 必须是文本")
+
+        target = override
+        segments = path.split(".")
+        for segment in segments[:-1]:
+            target = target.setdefault(segment, {})  # type: ignore[assignment]
+        target[segments[-1]] = value
+
+    stream = StringIO()
+    YAML().dump(override, stream)
+    return stream.getvalue()
+
+
+def _is_autogame_program(path: str, arguments: str, working_directory: str) -> bool:
+    """确认配置复写只传给当前 AutoGame 启动入口。"""
+
+    candidate = Path(path).resolve()
+    if getattr(sys, "frozen", False):
+        return candidate == Path(sys.executable).resolve()
+    project_root = Path(__file__).resolve().parents[2]
+    if candidate == (project_root / "main.py").resolve():
+        return True
+    if candidate.name.lower() not in {"python.exe", "pythonw.exe", "uv.exe"}:
+        return False
+    entry = str((project_root / "main.py").resolve()).lower()
+    if entry in arguments.lower():
+        return True
+    return "main.py" in arguments.lower() and Path(working_directory or project_root).resolve() == project_root
+
+
+def _validate_config_override(value: str) -> None:
+    """用真实配置模型验证复写 YAML，并在数据目录建立安全的临时文件。"""
+
+    SCHEDULE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", suffix=".yaml", delete=False,
+        dir=SCHEDULE_CONFIG_FILE.parent,
+    ) as stream:
+        stream.write(value)
+        override_path = Path(stream.name)
+    try:
+        Config.load_with_override(override_path)
+    finally:
+        override_path.unlink(missing_ok=True)
 
 
 def _run_script(*arguments: str) -> str:

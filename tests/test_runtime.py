@@ -647,7 +647,7 @@ class ProcessAdapterTests(unittest.IsolatedAsyncioTestCase):
             launch_via_shell=False,
         )
 
-    async def test_maaend_fails_after_five_minutes_of_log_inactivity(self) -> None:
+    async def test_maaend_fails_after_fifteen_minutes_of_log_inactivity(self) -> None:
         class EmptyReader:
             def read_lines(self) -> list[tuple[Path, str]]:
                 return []
@@ -673,7 +673,7 @@ class ProcessAdapterTests(unittest.IsolatedAsyncioTestCase):
         context = TaskContext("maaend", TaskConfig(enabled=True), datetime.now(timezone.utc))
 
         with (
-            patch("autogame.tasks.core.process_script.time.monotonic", return_value=300),
+            patch("autogame.tasks.core.process_script.time.monotonic", return_value=900),
             patch("autogame.tasks.core.process_script.process_is_running", return_value=True),
             patch("autogame.tasks.core.process_script.stop_process_tree") as stop_process,
         ):
@@ -683,7 +683,7 @@ class ProcessAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("前段业务任务未全部进入终态", result.message or "")
         stop_process.assert_called_once_with(handle.script_process)
 
-    async def test_maaend_fails_after_five_minutes_without_business_logs(self) -> None:
+    async def test_maaend_fails_after_fifteen_minutes_without_business_logs(self) -> None:
         class EmptyReader:
             def read_lines(self) -> list[tuple[Path, str]]:
                 return []
@@ -697,14 +697,14 @@ class ProcessAdapterTests(unittest.IsolatedAsyncioTestCase):
         context = TaskContext("maaend", TaskConfig(enabled=True), datetime.now(timezone.utc))
 
         with (
-            patch("autogame.tasks.core.process_script.time.monotonic", return_value=300),
+            patch("autogame.tasks.core.process_script.time.monotonic", return_value=900),
             patch("autogame.tasks.core.process_script.process_is_running", return_value=True),
             patch("autogame.tasks.core.process_script.stop_process_tree") as stop_process,
         ):
             result = await adapter.poll(context, handle)
 
         self.assertEqual(result.state, "failed")
-        self.assertIn("连续 5 分钟无有效业务日志", result.message or "")
+        self.assertIn("连续 15 分钟无有效业务日志", result.message or "")
         stop_process.assert_called_once_with(handle.script_process)
 
     async def test_maaend_waits_through_startup_pid_switch(self) -> None:

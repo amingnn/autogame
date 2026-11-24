@@ -9,10 +9,15 @@ system:
   server_chan_enabled: false
   server_chan_key: "your_key_here"
 
+task_order:
+  - skyland_sign
+  - maa
+  - maaend
+
 tasks:
   skyland_sign:
     enabled: true
-    interval_hours: 20
+    start_delay_seconds: 0
     # 可选：缓存 Token 失效时使用手机号密码刷新并更新 Token。
     # 不填写时无法刷新失效的 data/skyland_sign/token.txt。
     account:
@@ -21,10 +26,13 @@ tasks:
 
   maa:
     enabled: true
-    interval_hours: 3
+    daily_success_limit: 2
+    start_delay_seconds: 0
     script_path: "D:\\game\\MAA-v6.13.0-win-x64\\MAA.exe"
 
   maaend:
     enabled: true
-    interval_hours: 20
+    daily_success_limit: 2
+    start_delay_seconds: 0
+    failure_timeout_minutes: 15
     script_path: "D:\\game\\MaaEnd-win-x86_64-v2.18.0\\MaaEnd.exe"

@@ -60,10 +60,21 @@ class ConfigStore:
     ) -> Config:
         """校验并原子更新指定任务配置。"""
 
-        allowed = {"enabled", "interval_hours", "script_path", "account"}
+        allowed = {
+            "enabled",
+            "daily_success_limit",
+            "start_delay_seconds",
+            "script_path",
+            "failure_timeout_minutes",
+            "account",
+        }
         unknown = set(patch) - allowed
         if unknown:
             raise ValueError(f"不允许修改的配置字段：{sorted(unknown)}")
+        if "failure_timeout_minutes" in patch and task_name != "maaend":
+            raise ValueError("失败判定时长仅适用于 MaaEnd")
+        if "daily_success_limit" in patch and task_name not in {"maa", "maaend"}:
+            raise ValueError("每日成功次数仅适用于 MAA 和 MaaEnd")
         if not patch:
             raise ValueError("至少需要一个配置字段")
 
@@ -71,6 +82,7 @@ class ConfigStore:
         with self._lock:
             self._validate_revision(expected_revision)
             data = self._read_data()
+            _drop_legacy_interval_hours(data)
             tasks = data.setdefault("tasks", {})
             if not isinstance(tasks, Mapping):
                 raise ValueError("配置文件中的 tasks 必须是对象")
@@ -89,7 +101,32 @@ class ConfigStore:
             TaskConfig.model_validate(merged)
             for key, value in patch.items():
                 current[key] = value
-            Config.model_validate(_to_plain(data))
+            Config.model_validate(_drop_legacy_interval_hours(_to_plain(data)))
+            self._backup_and_write(data)
+        return self.load()
+
+    def update_task_order(
+        self,
+        order: list[str],
+        expected_revision: str | None = None,
+    ) -> Config:
+        """保存首页顺序，供桌面列表和任务执行共同使用。"""
+
+        normalized = [str(name).strip() for name in order]
+        if len(normalized) != len(set(normalized)):
+            raise ValueError("任务顺序中不能包含重复任务")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            self._validate_revision(expected_revision)
+            data = self._read_data()
+            _drop_legacy_interval_hours(data)
+            tasks = data.get("tasks", {})
+            if not isinstance(tasks, Mapping):
+                raise ValueError("配置文件中的 tasks 必须是对象")
+            if set(normalized) != {str(name) for name in tasks}:
+                raise ValueError("任务顺序必须包含全部已配置任务")
+            data["task_order"] = normalized
+            Config.model_validate(_drop_legacy_interval_hours(_to_plain(data)))
             self._backup_and_write(data)
         return self.load()
 
@@ -121,6 +158,7 @@ class ConfigStore:
         with self._lock:
             self._validate_revision(expected_revision)
             data = self._read_data()
+            _drop_legacy_interval_hours(data)
             system = data.setdefault("system", {})
             if not isinstance(system, Mapping):
                 raise ValueError("配置文件中的 system 必须是对象")
@@ -129,7 +167,7 @@ class ConfigStore:
             SystemConfig.model_validate(merged)
             for key, value in patch.items():
                 system[key] = value
-            Config.model_validate(_to_plain(data))
+            Config.model_validate(_drop_legacy_interval_hours(_to_plain(data)))
             self._backup_and_write(data)
         return self.load()
 
@@ -165,3 +203,17 @@ class ConfigStore:
         temporary = self.path.with_name(self.path.name + ".tmp")
         temporary.write_text(buffer.getvalue(), encoding="utf-8")
         os.replace(temporary, self.path)
+
+
+def _drop_legacy_interval_hours(data: Any) -> Any:
+    """从旧 YAML 任务配置中移除已废弃的 interval_hours。"""
+
+    if not isinstance(data, Mapping):
+        return data
+    tasks = data.get("tasks")
+    if not isinstance(tasks, Mapping):
+        return data
+    for task in tasks.values():
+        if isinstance(task, Mapping):
+            task.pop("interval_hours", None)
+    return data

@@ -2,14 +2,22 @@
     [string]$TaskName = "AutoGame",
     [string]$ProjectDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
     [string]$TimesCsv = "",
+    [string]$ConfigPath = "",
     [string]$UvPath = "",
-    [switch]$List
+    [switch]$List,
+    [switch]$ListConfig,
+    [switch]$Remove
 )
 
 $ErrorActionPreference = "Stop"
 
 $ProjectDir = (Resolve-Path $ProjectDir).Path
 $existing = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+if ($Remove) {
+    if ($existing) { Unregister-ScheduledTask -TaskName $TaskName -TaskPath '\' -Confirm:$false }
+    Write-Output '计划任务已移除。'
+    exit 0
+}
 if ($List) {
     $times = @()
     if ($null -ne $existing) {
@@ -18,6 +26,65 @@ if ($List) {
         } | Where-Object { $_ } | Sort-Object -Unique)
     }
     ConvertTo-Json -InputObject @($times) -Compress
+    exit 0
+}
+
+if ($ListConfig) {
+    $result = @{
+        enabled = $false; times = @(); program = ''; arguments = ''; working_directory = $ProjectDir
+        wake_to_run = $true; run_on_battery = $true; execution_limit_hours = 2; multiple_instances = 'IgnoreNew'
+    }
+    if ($existing) {
+        $result.enabled = $existing.State -ne 'Disabled'
+        $result.times = @($existing.Triggers | ForEach-Object { if ($_.StartBoundary) { ([datetime]$_.StartBoundary).ToString('HH:mm') } } | Where-Object { $_ } | Sort-Object -Unique)
+        if ($existing.Actions.Count -gt 0) {
+            $result.program = [string]$existing.Actions[0].Execute
+            $result.arguments = [string]$existing.Actions[0].Arguments
+            $result.working_directory = [string]$existing.Actions[0].WorkingDirectory
+        }
+        if ($existing.Settings) {
+            $result.wake_to_run = [bool]$existing.Settings.WakeToRun
+            $result.run_on_battery = -not [bool]$existing.Settings.DisallowStartIfOnBatteries
+            $result.execution_limit_hours = [Math]::Max(1, [int][Math]::Ceiling(([TimeSpan]$existing.Settings.ExecutionTimeLimit).TotalHours))
+            $result.multiple_instances = [string]$existing.Settings.MultipleInstances
+        }
+    }
+    ConvertTo-Json -InputObject $result -Compress
+    exit 0
+}
+
+if ($ConfigPath) {
+    $config = Get-Content -Raw -LiteralPath $ConfigPath | ConvertFrom-Json
+    $times = @($config.times | Sort-Object -Unique)
+    if ($times.Count -eq 0 -or @($times | Where-Object { $_ -notmatch '^(?:[01]\d|2[0-3]):[0-5]\d$' }).Count -gt 0) { throw 'Invalid daily trigger time.' }
+    $exe = [string]$config.program
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Program or script does not exist: $exe" }
+    $workingDirectory = [string]$config.working_directory
+    if (-not (Test-Path -LiteralPath $workingDirectory -PathType Container)) { throw "Working directory does not exist: $workingDirectory" }
+    $triggers = @($times | ForEach-Object {
+        $hour, $minute = $_ -split ':'
+        New-ScheduledTaskTrigger -Daily -At (Get-Date -Hour ([int]$hour) -Minute ([int]$minute) -Second 0)
+    })
+    $action = New-ScheduledTaskAction -Execute $exe -Argument ([string]$config.arguments) -WorkingDirectory $workingDirectory
+    $limit = [int]$config.execution_limit_hours
+    if ($limit -lt 1 -or $limit -gt 168) { throw 'Execution limit must be between 1 and 168 hours.' }
+    $multiple = [string]$config.multiple_instances
+    if ($multiple -notin @('IgnoreNew','StopExisting','Queue','Parallel')) { throw 'Invalid multiple-instance policy.' }
+    $settings = New-ScheduledTaskSettingsSet `
+        -WakeToRun ([bool]$config.wake_to_run) `
+        -AllowStartIfOnBatteries ([bool]$config.run_on_battery) `
+        -DontStopIfGoingOnBatteries ([bool]$config.run_on_battery) `
+        -ExecutionTimeLimit (New-TimeSpan -Hours $limit) `
+        -MultipleInstances $multiple
+    if ($existing) {
+        Set-ScheduledTask -TaskName $TaskName -TaskPath '\' -Action $action -Trigger $triggers -Settings $settings | Out-Null
+    } else {
+        $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+        Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -Action $action -Trigger $triggers -Settings $settings -Principal $principal | Out-Null
+    }
+    if ([bool]$config.enabled) { Enable-ScheduledTask -TaskName $TaskName -TaskPath '\' | Out-Null }
+    else { Disable-ScheduledTask -TaskName $TaskName -TaskPath '\' | Out-Null }
+    Write-Output '计划任务配置已更新。'
     exit 0
 }
 

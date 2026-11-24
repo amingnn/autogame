@@ -3,30 +3,32 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>AutoGame</title>
+    <title>游伴</title>
+    <link rel="icon" href="assets/autogame.ico" sizes="any" />
     <link rel="stylesheet" href="app.css" />
   </head>
   <body>
     <div class="app-shell">
       <header class="window-chrome">
         <div class="window-brand pywebview-drag-region">
-          <span class="window-brand-mark">A</span>
+          <img class="window-brand-mark" src="assets/autogame.ico" alt="">
           <div class="window-brand-copy">
-            <strong>AutoGame</strong>
+            <strong>游伴</strong>
           </div>
         </div>
+        <nav class="primary-nav" aria-label="主导航">
+          <button class="nav-item active" data-page="tasks"><span>▦</span>任务中心</button>
+          <button class="nav-item" data-page="config"><span>⚙</span>运行设置</button>
+          <button class="nav-item" data-page="schedule"><span>◷</span>计划安排</button>
+        </nav>
         <div class="window-toolbar">
           <div class="header-summary">
             <span class="connection-status"><i class="status-dot"></i><span id="connectionText">正在连接</span></span>
-            <span class="header-metric"><strong id="taskCount">0</strong> 个任务</span>
-            <span class="header-metric"><strong id="runningCount">0</strong> 运行中</span>
-            <span class="header-time" id="updatedAt">等待数据</span>
           </div>
         </div>
         <div class="window-drag-space pywebview-drag-region"></div>
         <div class="window-header-actions">
           <button class="icon-button toolbar-icon-button" id="reloadButton" title="重新加载配置" aria-label="重新加载配置">↻</button>
-          <button class="icon-button toolbar-icon-button" id="settingsButton" title="设置" aria-label="设置">⚙</button>
         </div>
         <div class="window-actions">
           <button class="window-control" id="minimizeButton" title="最小化" aria-label="最小化"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /></svg></button>
@@ -37,8 +39,13 @@
 
       <aside class="task-sidebar panel">
         <div class="task-list" id="taskTable"></div>
+        <div class="task-global-config">
+          <div class="sidebar-config-heading"><div class="sidebar-section-title">完成后动作</div><label class="check-field one-time-field"><input id="completionActionOnce" type="checkbox"> <span>仅本次</span></label></div>
+          <div class="detail-field"><select id="systemCompletionAction" aria-label="完成后动作"><option value="none">不执行</option><option value="sleep">睡眠</option><option value="hibernate">休眠</option><option value="shutdown">关机</option></select></div>
+          <label class="check-field"><input id="systemServerChanEnabled" type="checkbox"> <span>发送 Server 酱通知</span></label>
+        </div>
         <div class="task-sidebar-footer">
-          <button class="primary-button" id="topRunButton" title="强制开始全部启用任务（忽略冷却）" aria-label="强制开始全部启用任务（忽略冷却）">▶ 全部开始</button>
+          <button class="primary-button" id="topRunButton" title="全部运行只启动当期仍有次数的任务" aria-label="全部运行只启动当期仍有次数的任务">▶ 全部开始</button>
         </div>
       </aside>
 
@@ -47,14 +54,63 @@
       <div class="main-column">
         <main class="workspace">
 
-        <section class="detail-panel panel" id="tasksSection">
+        <section class="detail-panel panel page-panel" id="tasksSection" data-page-panel="tasks">
           <div class="panel-header">
-            <div>
-              <span class="eyebrow">当前任务</span>
-              <h2 id="detailTitle">选择任务</h2>
+            <h2 id="detailTitle"></h2>
+            <span id="detailStatus" class="status-badge" hidden></span>
+          </div>
+          <div id="detailContent" class="detail-content detail-empty"></div>
+        </section>
+
+        <section class="detail-panel panel page-panel hidden" id="configPage" data-page-panel="config">
+          <div class="panel-header"><div><h2>运行设置</h2></div></div>
+          <div class="page-scroll">
+            <div class="settings-form">
+              <div class="detail-field"><label>日志级别</label><select id="systemLogLevel"><option>DEBUG</option><option>INFO</option><option>WARNING</option><option>ERROR</option></select></div>
+              <div class="detail-field"><label>任务执行顺序</label><select id="systemTaskExecutionMode"><option value="parallel">并行</option><option value="sequential">串行（节省内存）</option></select></div>
+              <label class="check-field"><input id="systemMuteDuringAutomation" type="checkbox"> <span>运行时静音</span></label>
+              <div class="detail-field"><label>启动前等待（秒）</label><input id="systemStartDelay" type="number" min="0" max="3600" step="1"></div>
+              <div class="detail-field"><label>超时时间（分钟）</label><input id="systemTimeout" type="number" min="1" step="1"></div>
+              <div class="detail-field"><label>完成后动作延时（秒）</label><input id="systemDelay" type="number" min="0"></div>
+              <div class="detail-field full-field"><label>Server 酱 Key</label><div class="secret-input-wrap"><input id="systemSendKey" type="password" autocomplete="new-password" placeholder="未配置"><button class="field-icon-button" id="toggleServerKey" type="button" title="显示 Server 酱 Key" aria-label="显示 Server 酱 Key"></button></div></div>
             </div>
           </div>
-          <div id="detailContent" class="detail-content detail-empty">请从左侧选择一个任务</div>
+        </section>
+
+        <section class="detail-panel panel page-panel hidden" id="schedulePage" data-page-panel="schedule">
+          <div class="panel-header"><div><h2>计划安排</h2></div></div>
+          <div class="page-scroll">
+            <label class="check-field schedule-enabled"><input id="scheduleEnabled" type="checkbox"> <span>启用计划任务</span></label>
+            <h3 class="schedule-section-title">每日触发时间</h3>
+            <div class="schedule-times-layout">
+              <div id="scheduleTimes" class="schedule-times"></div>
+              <button class="secondary-button schedule-time-add" id="addScheduleTime" type="button">添加时间</button>
+            </div>
+            <details class="schedule-config-override">
+              <summary><span>配置复写</span></summary>
+              <div class="schedule-config-override-body">
+                <div class="schedule-override-columns"><span>配置项</span><span>参数</span><span></span></div>
+                <div id="scheduleOverrideList" class="schedule-override-list"></div>
+                <button class="secondary-button schedule-override-add" id="addScheduleOverride" type="button">添加配置项</button>
+              </div>
+            </details>
+            <details class="schedule-advanced">
+              <summary><span>高级选项</span></summary>
+              <div class="schedule-advanced-body">
+                <div class="schedule-form-grid">
+                  <div class="detail-field full-field schedule-program-field"><label for="scheduleProgram">启动程序</label><input id="scheduleProgram" type="text" placeholder="启动路径"></div>
+                  <div class="detail-field full-field"><label for="scheduleArguments" class="field-label-with-help">启动参数 <span class="field-help" tabindex="0" title="-a / --automation：以无界面自动化模式运行&#10;-f / --force：尝试运行所有已启用任务，但仍遵守每日成功次数上限&#10;-s / --server-chan：发送本次 Server 酱报告（需配合 -a）" aria-label="启动参数说明">?</span></label><input id="scheduleArguments" type="text" placeholder="-a -f -s"></div>
+                  <div class="detail-field full-field"><label for="scheduleWorkingDirectory">工作目录</label><input id="scheduleWorkingDirectory" type="text" placeholder="工作目录"></div>
+                </div>
+                <div class="schedule-rules">
+                  <label class="check-field"><input id="scheduleWakeToRun" type="checkbox"><span>唤醒电脑运行</span></label>
+                  <label class="check-field"><input id="scheduleRunOnBattery" type="checkbox"><span>使用电池时仍运行</span></label>
+                  <div class="detail-field"><label for="scheduleLimitHours">最长运行时间（小时）</label><input id="scheduleLimitHours" type="number" min="1" max="168" step="1"></div>
+                  <div class="detail-field"><label for="scheduleMultipleInstances">重复触发时</label><select id="scheduleMultipleInstances"><option value="IgnoreNew">忽略新实例</option><option value="StopExisting">停止旧实例</option><option value="Queue">排队等待</option><option value="Parallel">并行运行</option></select></div>
+                </div>
+              </div>
+            </details>
+          </div>
         </section>
 
         <div class="pane-resizer pane-resizer-logs" data-pane-resizer="logs" role="separator" aria-orientation="vertical" aria-label="调整日志栏宽度" tabindex="0"></div>
@@ -62,7 +118,6 @@
         <aside class="logs-panel panel" id="logsSection">
           <div class="panel-header">
             <div>
-              <span class="eyebrow">实时输出</span>
               <h2>运行日志</h2>
             </div>
             <div class="log-actions">
@@ -71,10 +126,6 @@
             </div>
           </div>
           <div id="logsContent" class="log-list"></div>
-          <div class="log-footer">
-            <span><i class="status-dot"></i> 当前会话</span>
-            <strong id="overallProgress">0%</strong>
-          </div>
         </aside>
         </main>
       </div>
@@ -90,41 +141,6 @@
         <div class="resize-handle resize-nw" data-resize-edge="nw"></div>
       </div>
 
-      <section class="settings-section hidden" id="settingsSection" aria-hidden="true">
-        <div class="settings-backdrop"></div>
-        <div class="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-          <div class="panel-header">
-            <div>
-              <span class="eyebrow">应用偏好</span>
-              <h2 id="settingsTitle">全局设置</h2>
-            </div>
-            <button class="icon-button" id="closeSettingsButton" title="关闭设置" aria-label="关闭设置">×</button>
-          </div>
-          <div class="settings-form">
-            <div class="detail-field"><label>日志级别</label><select id="systemLogLevel"><option>DEBUG</option><option>INFO</option><option>WARNING</option><option>ERROR</option></select></div>
-            <div class="detail-field"><label>超时时间（分钟）</label><input id="systemTimeout" type="number" min="1" step="1"></div>
-            <div class="detail-field"><label>启动前等待（秒）</label><input id="systemStartDelay" type="number" min="0" max="3600" step="1"></div>
-            <div class="detail-field"><label>任务执行顺序</label><select id="systemTaskExecutionMode"><option value="parallel">并行</option><option value="sequential">串行（节省内存）</option></select></div>
-            <div class="detail-field"><label>完成后动作</label><select id="systemCompletionAction"><option value="none">不执行</option><option value="sleep">睡眠</option><option value="hibernate">休眠</option><option value="shutdown">关机</option></select></div>
-            <div class="detail-field"><label>完成动作延时（秒）</label><input id="systemDelay" type="number" min="0"></div>
-            <label class="check-field"><input id="systemMuteDuringAutomation" type="checkbox"> <span>自动化运行时静音</span></label>
-            <label class="check-field"><input id="systemServerChanEnabled" type="checkbox"> <span>发送 Server 酱通知</span><span class="field-help" tabindex="0" title="仅在全部运行时生效" aria-label="仅在全部运行时生效">?</span></label>
-            <div class="detail-field full-field"><label>Server 酱 Key</label><div class="secret-input-wrap"><input id="systemSendKey" type="password" autocomplete="new-password" placeholder="未配置"><button class="field-icon-button" id="toggleServerKey" type="button" title="显示 Server 酱 Key" aria-label="显示 Server 酱 Key"></button></div></div>
-          </div>
-          <div class="settings-form schedule-form">
-            <div class="full-field"><h3>定时自动化运行</h3><p>保存后会在 Windows 任务计划程序中创建每日任务，AutoGame 不必保持开启。</p></div>
-            <div id="scheduleTimes" class="schedule-times full-field"></div>
-            <div class="schedule-actions full-field"><button class="secondary-button" id="addScheduleTime" type="button">添加时间</button><button class="secondary-button" id="saveScheduleTimes" type="button">保存定时任务</button></div>
-          </div>
-          <div class="info-card">
-            <p>任务和全局配置保存后会写入根目录 <code>config.yaml</code>，程序会校验、备份并重新加载。</p>
-          </div>
-          <div class="settings-actions">
-            <button class="secondary-button" id="cancelSettingsButton">取消</button>
-            <button class="primary-button" id="saveSystemConfigButton">保存设置</button>
-          </div>
-        </div>
-      </section>
     </div>
     <div id="toast" class="toast"></div>
     <script src="app.js"></script>

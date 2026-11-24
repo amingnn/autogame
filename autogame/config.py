@@ -91,8 +91,10 @@ class TaskConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
-    interval_hours: float = Field(default=24.0, ge=0)
+    daily_success_limit: int | None = Field(default=None, ge=1)
+    start_delay_seconds: int = Field(default=0, ge=0, le=86400)
     script_path: str = ""
+    failure_timeout_minutes: int | None = Field(default=None, ge=1, le=1440)
     account: SkylandAccountConfig | None = None
 
 
@@ -104,6 +106,15 @@ class Config(BaseModel):
     paths: AppPaths = Field(default_factory=AppPaths.default, exclude=True)
     system: SystemConfig = Field(default_factory=SystemConfig)
     tasks: dict[str, TaskConfig] = Field(default_factory=dict)
+    task_order: list[str] = Field(default_factory=list)
+
+    @property
+    def ordered_task_names(self) -> list[str]:
+        """返回已保存顺序，并把新加入的任务追加到末尾。"""
+
+        ordered = [name for name in self.task_order if name in self.tasks]
+        ordered.extend(name for name in self.tasks if name not in ordered)
+        return ordered
 
     @property
     def cfg_path(self) -> Path:
@@ -143,6 +154,65 @@ class Config(BaseModel):
             raw = yaml_loader.load(stream) or {}
         if not isinstance(raw, dict):
             raise ValueError("配置文件的顶层必须是对象")
-        raw = dict(raw)
+        raw = _drop_legacy_interval_hours(raw)
         raw["paths"] = paths
         return cls.model_validate(raw)
+
+    @classmethod
+    def load_with_override(cls, override_path: Path) -> "Config":
+        """把 YAML 复写项合并到当前配置后进行校验。"""
+
+        base = cls.load()
+        override_path = Path(override_path).resolve()
+        yaml_loader = YAML(typ="safe")
+        with override_path.open("r", encoding="utf-8") as stream:
+            override = yaml_loader.load(stream) or {}
+        if not isinstance(override, dict):
+            raise ValueError("配置复写的顶层必须是对象")
+
+        base_raw: dict[str, object] = {}
+        if base.cfg_path.is_file():
+            with base.cfg_path.open("r", encoding="utf-8") as stream:
+                loaded = yaml_loader.load(stream) or {}
+            if not isinstance(loaded, dict):
+                raise ValueError("配置文件的顶层必须是对象")
+            base_raw = loaded
+        merged = _merge_config_values(base_raw, override)
+        merged = _drop_legacy_interval_hours(merged)
+        merged["paths"] = base.paths
+        return cls.model_validate(merged)
+
+
+def _drop_legacy_interval_hours(raw: dict[str, object]) -> dict[str, object]:
+    """清理旧版任务配置中的间隔字段。"""
+
+    normalized = dict(raw)
+    tasks = normalized.get("tasks")
+    if isinstance(tasks, dict):
+        cleaned: dict[str, object] = {}
+        for name, value in tasks.items():
+            if isinstance(value, dict):
+                task = dict(value)
+                task.pop("interval_hours", None)
+                cleaned[str(name)] = task
+            else:
+                cleaned[str(name)] = value
+        normalized["tasks"] = cleaned
+    return normalized
+
+
+def _merge_config_values(
+    base: dict[str, object], override: dict[str, object]
+) -> dict[str, object]:
+    """递归合并配置映射，复写值覆盖原值。"""
+
+    merged = dict(base)
+    for key, value in override.items():
+        if key in {"server_chan_key", "password", "phone"} and value == "********":
+            continue
+        previous = merged.get(key)
+        if isinstance(previous, dict) and isinstance(value, dict):
+            merged[key] = _merge_config_values(previous, value)
+        else:
+            merged[key] = value
+    return merged

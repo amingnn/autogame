@@ -52,7 +52,10 @@ const previewState = {
       name: "skyland_sign",
       state: "completed",
       enabled: true,
-      interval_hours: 20,
+      daily_success_count: 1,
+      daily_success_limit: 1,
+      daily_reset_at: null,
+      start_delay_seconds: 0,
       script_path: "",
       requires_script: false,
       completion_description: "执行森空岛多账号签到并汇总结果。",
@@ -65,7 +68,10 @@ const previewState = {
       name: "maa",
       state: "pending",
       enabled: true,
-      interval_hours: 3,
+      daily_success_count: 0,
+      daily_success_limit: 2,
+      daily_reset_at: null,
+      start_delay_seconds: 0,
       script_path: "D:\\game\\MAA\\MAA.exe",
       requires_script: true,
       completion_description: "启动 MAA，监听任务日志并等待脚本完成。",
@@ -78,8 +84,12 @@ const previewState = {
       name: "maaend",
       state: "cooldown",
       enabled: true,
-      interval_hours: 20,
+      daily_success_count: 2,
+      daily_success_limit: 2,
+      daily_reset_at: null,
+      start_delay_seconds: 0,
       script_path: "D:\\game\\MaaEnd\\MaaEnd.exe",
+      failure_timeout_minutes: 15,
       requires_script: true,
       completion_description: "启动 MaaEnd 并监听终末地任务日志。",
       waiting_for_completion: false,
@@ -91,19 +101,62 @@ const previewState = {
 };
 
 const previewLogs = [
-  "2026-08-16 20:49:21.120 | INFO     | autogame | AutoGame 桌面控制台已启动",
-  "2026-08-16 20:49:21.138 | INFO     | autogame | 正在等待任务操作……",
-  "2026-08-16 20:49:21.142 | DEBUG    | autogame | 预览模式：这里会显示实时任务日志",
+  "2026-11-15 20:18:19.920 | INFO     | skyland_sign | 任务开始，任务类型：skyland_sign",
+  "2026-11-15 20:18:20.120 | INFO     | skyland_sign | 多账号签到完成",
+  "2026-11-15 20:17:41.980 | INFO     | maa | 任务开始，任务类型：maa",
+  "2026-11-15 20:17:42.138 | INFO     | maa | 已进入运行中，等待任务完成",
+  "2026-11-15 20:16:21.142 | DEBUG    | maaend | 当期成功次数已达上限，跳过执行",
 ];
+
+const previewConfigOptions = [
+  { path: "system.log_level", label: "日志级别", value: "INFO", type: "string" },
+  { path: "system.automation_timeout_minutes", label: "自动化超时（分钟）", value: 40, type: "number" },
+  { path: "system.automation_start_delay_seconds", label: "启动前等待（秒）", value: 10, type: "number" },
+  { path: "system.task_execution_mode", label: "任务执行方式", value: "parallel", type: "string" },
+  { path: "system.completion_action", label: "完成后动作", value: "hibernate", type: "string" },
+  { path: "system.completion_action_delay_seconds", label: "完成后动作延时（秒）", value: 60, type: "number" },
+  { path: "system.mute_during_automation", label: "运行时静音", value: true, type: "boolean" },
+  { path: "system.server_chan_enabled", label: "Server 酱通知", value: false, type: "boolean" },
+  { path: "system.server_chan_key", label: "Server 酱 Key", value: "********", type: "string", sensitive: true },
+];
+
+const previewScheduleConfig = {
+  enabled: true,
+  times: ["08:00"],
+  program: "D:\\project\\autogame\\main.py",
+  arguments: "-a -f -s",
+  working_directory: "D:\\project\\autogame",
+  wake_to_run: true,
+  run_on_battery: true,
+  execution_limit_hours: 2,
+  multiple_instances: "IgnoreNew",
+  config_overrides: [],
+  current_config_options: previewConfigOptions,
+};
 
 let currentState = null;
 let currentTaskName = null;
+let scheduledTimesCache = null;
+let scheduledTimesPromise = null;
 let previewMode = false;
 let refreshTimer = null;
 let batchRunActive = false;
 let logsCleared = false;
 let settingsDirty = false;
+let taskConfigDirty = false;
+let scheduleDirty = false;
+const autosaveTimers = new Map();
+const autosaveInFlight = new Map();
+let systemEditVersion = 0;
+let taskEditVersion = 0;
+let scheduleEditVersion = 0;
+let completionActionBeforeOnce = null;
 const taskConfigOpenByName = {};
+let taskLogHistory = {};
+const lastRunScrollPositions = {};
+const detailScrollPositions = {};
+let currentConfigOptions = [];
+let draggedTaskName = null;
 
 function hasDesktopApi() {
   return Boolean(window.pywebview?.api);
@@ -113,15 +166,80 @@ function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>\"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[char]));
 }
 
-function formatTime(value) {
-  if (!value) return "—";
-  return new Date(value).toLocaleString("zh-CN", { hour12: false });
+function parseStatusDate(value) {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  const text = String(value).trim();
+  const local = text.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(.*)$/);
+  const normalized = local
+    ? `${local[1]}T${local[2]}${local[3] || "+08:00"}`
+    : text;
+  const date = new Date(normalized);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function formatDuration(value) {
-  if (value === null || value === undefined) return "—";
-  if (value < 60) return `${value.toFixed(1)} 秒`;
-  return `${Math.floor(value / 60)} 分 ${(value % 60).toFixed(0)} 秒`;
+function beijingDateParts(value = new Date()) {
+  const date = value instanceof Date ? value : parseStatusDate(value);
+  if (!date) return null;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  return Object.fromEntries(parts.filter((part) => part.type !== "literal").map((part) => [part.type, Number(part.value)]));
+}
+
+function beijingDayNumber(parts) {
+  return Math.floor(Date.UTC(parts.year, parts.month - 1, parts.day) / 86400000);
+}
+
+function formatStatusDateTime(value) {
+  const date = parseStatusDate(value);
+  const parts = beijingDateParts(date);
+  if (!parts) return "—";
+  const now = beijingDateParts(new Date());
+  const daysAgo = beijingDayNumber(now) - beijingDayNumber(parts);
+  const clock = `${String(parts.hour).padStart(2, "0")}:${String(parts.minute).padStart(2, "0")}`;
+  if (daysAgo === 0) return `今天 ${clock}`;
+  if (daysAgo === 1) return `昨天 ${clock}`;
+  if (daysAgo === 2) return `前天 ${clock}`;
+  return `${parts.month}月${parts.day}日 ${clock}`;
+}
+
+function dateStatusClass(value) {
+  const parts = beijingDateParts(parseStatusDate(value));
+  if (!parts) return "status-gray";
+  const daysAgo = beijingDayNumber(beijingDateParts(new Date())) - beijingDayNumber(parts);
+  if (daysAgo === 0) return "status-green";
+  if (daysAgo === 1) return "status-blue";
+  if (daysAgo === 2) return "status-yellow";
+  return "status-red";
+}
+
+function formatElapsedHours(value) {
+  const date = parseStatusDate(value);
+  if (!date) return "—";
+  return `${Math.max(0, (Date.now() - date.getTime()) / 3600000).toFixed(1)} 小时`;
+}
+
+function intervalStatusClass(task) {
+  const date = parseStatusDate(task.last_success_at);
+  if (!date) return "status-gray";
+  const elapsedHours = Math.max(0, (Date.now() - date.getTime()) / 3600000);
+  if (elapsedHours > 48) return "status-red";
+  if (task.daily_success_limit > 1 && task.daily_success_count < task.daily_success_limit) return "status-yellow";
+  if (elapsedHours > 24) return "status-blue";
+  return "status-green";
+}
+
+function taskQuotaTooltip(task) {
+  if (!task.daily_success_limit) return "";
+  const reset = task.name === "skyland_sign" ? "北京时间 00:00" : "北京时间 04:00";
+  return `本周期成功次数；${reset} 重置`;
 }
 
 function showToast(message, error = false) {
@@ -149,19 +267,28 @@ function renderTaskIcon(name) {
   return `<img class="task-icon-image" src="${source}" alt="">`;
 }
 
+function taskStateLabel(task) {
+  const state = task.state || "pending";
+  const quotaFull = task.daily_success_limit
+    && task.daily_success_count >= task.daily_success_limit;
+  return quotaFull && ["cooldown", "completed"].includes(state)
+    ? "次数已满"
+    : stateLabels[state] || state;
+}
+
 function renderStatusBadge(task) {
   const state = task.state || "pending";
-  return `<span class="status-badge ${stateClasses[state] || "status-gray"}">${stateLabels[state] || state}</span>`;
+  const tooltip = state === "running"
+    ? "任务执行中。每日额度按成功次数统计；单任务强制运行可超过额度。"
+    : "";
+  return `<span class="status-badge ${stateClasses[state] || "status-gray"}" title="${escapeHtml(tooltip)}">${taskStateLabel(task)}</span>`;
 }
 
 function renderSummary() {
   const tasks = currentState?.tasks || [];
   const running = tasks.filter((task) => ["starting", "running"].includes(task.state)).length;
-  if (running === 0 && currentState?.status !== "running") batchRunActive = false;
-  document.getElementById("taskCount").textContent = tasks.filter((task) => task.enabled).length;
-  document.getElementById("runningCount").textContent = running;
-  document.getElementById("overallProgress").textContent = `${currentState?.progress?.percent || 0}%`;
-  document.getElementById("updatedAt").textContent = `更新于 ${formatTime(currentState?.generated_at)}`;
+  if (currentState?.batch_running) batchRunActive = true;
+  else if (running === 0 && currentState?.status !== "running") batchRunActive = false;
   renderBatchButton();
 }
 
@@ -172,18 +299,25 @@ function renderBatchButton() {
   button.textContent = stopping ? "■ 全部停止" : "▶ 全部开始";
   button.classList.toggle("primary-button", !stopping);
   button.classList.toggle("stop-button", stopping);
-  button.title = stopping ? "停止全部运行中的任务" : "强制开始全部启用任务（忽略冷却）";
+  const quotaHint = "按任务每日成功次数运行：森空岛北京时间 00:00 重置，MAA 和 MaaEnd 04:00 重置。单任务详情中的运行按钮可强制超额。";
+  button.title = stopping ? `停止全部运行中的任务。${quotaHint}` : `全部运行只启动当期仍有次数的任务。${quotaHint}`;
+  button.setAttribute("aria-label", button.title);
 }
 
 function renderTaskTable() {
+  if (draggedTaskName) return;
   const body = document.getElementById("taskTable");
   const tasks = currentState?.tasks || [];
   body.innerHTML = tasks.map((task) => {
     const selected = task.name === currentTaskName ? "selected" : "";
-    return `<div class="task-item ${selected}" data-action="select" data-task="${escapeHtml(task.name)}" role="button" tabindex="0">
+    const dailyCount = task.daily_success_limit
+      ? `<small class="task-daily-count ${task.daily_success_count >= task.daily_success_limit ? "status-green" : "status-yellow"}" title="${escapeHtml(taskQuotaTooltip(task))}">本期 ${task.daily_success_count}/${task.daily_success_limit} 次</small>`
+      : "";
+    return `<div class="task-item ${selected}" data-action="select" data-task="${escapeHtml(task.name)}" role="button" tabindex="0" draggable="true">
+      <span class="task-drag-handle" title="拖动调整任务顺序" aria-hidden="true">⠿</span>
       <div class="task-item-main">
         <span class="task-icon">${renderTaskIcon(task.name)}</span>
-        <div class="task-item-copy"><strong>${escapeHtml(taskDisplayName(task.name))}</strong></div>
+        <div class="task-item-copy"><strong>${escapeHtml(taskDisplayName(task.name))}</strong>${dailyCount}</div>
       </div>
       <div class="task-item-side">
         ${renderStatusBadge(task)}
@@ -192,58 +326,104 @@ function renderTaskTable() {
   }).join("") || `<div class="detail-empty">暂无任务</div>`;
 }
 
+async function persistTaskOrder(order) {
+  if (previewMode) {
+    showToast("预览模式不会保存任务顺序");
+    renderTaskTable();
+    return;
+  }
+  try {
+    const result = await callDesktop("update_task_order", order, currentState?.config_revision);
+    currentState = { ...currentState, ...result.data };
+    renderAll();
+    showToast("任务顺序已保存");
+  } catch (error) {
+    showToast(error.message, true);
+    await refreshStatus();
+  }
+}
+
 function renderScriptForm(task) {
   if (!task.requires_script) {
     return "";
   }
-  return `<div class="detail-field"><label>脚本 exe 路径</label><input id="scriptPath" value="${escapeHtml(task.script_path)}" placeholder="选择脚本 exe 文件"></div>`;
+  return `<div class="detail-field"><label>脚本 exe 路径</label><input id="scriptPath" value="${escapeHtml(task.script_path)}"></div>`;
 }
 
 function renderSkylandAccountForm(task) {
   if (task.name !== "skyland_sign") return "";
-  return `<div class="detail-field"><label>森空岛手机号</label><input id="skylandPhone" inputmode="tel" value="${escapeHtml(task.account_phone || "")}" placeholder="用于 Token 失效后重新登录"></div>
-    <div class="detail-field"><label>森空岛密码</label><input id="skylandPassword" type="password" autocomplete="new-password" placeholder="${task.account_password_configured ? "已配置，留空保持原值" : "用于 Token 失效后重新登录"}"></div>`;
+  return `<div class="detail-field"><label>森空岛手机号</label><input id="skylandPhone" inputmode="tel" value="${escapeHtml(task.account_phone || "")}"></div>
+    <div class="detail-field"><label>森空岛密码</label><input id="skylandPassword" type="password" autocomplete="new-password" placeholder="${task.account_password_configured ? "已配置" : ""}"></div>`;
+}
+
+function renderDailyQuotaForm(task) {
+  if (!["maa", "maaend"].includes(task.name)) return "";
+  return `<div class="detail-field"><label for="taskDailyLimit">每日成功次数</label><input id="taskDailyLimit" type="number" min="1" step="1" value="${task.daily_success_limit ?? 2}"></div>`;
+}
+
+function renderStartDelayForm(task) {
+  const help = "并行模式按任务顺序累计偏移，以整批开始时间为基准；串行模式等上一个任务完成后再计时。批次首个可运行任务立即启动。";
+  return `<div class="detail-field"><label for="taskStartDelay">距上一个任务延迟（秒） <span class="field-help" tabindex="0" title="${help}" aria-label="启动延迟说明">?</span></label><input id="taskStartDelay" type="number" min="0" max="86400" step="1" value="${task.start_delay_seconds ?? 0}"></div>`;
 }
 
 function renderTaskDetails() {
+  if (taskConfigDirty) return;
+  const content = document.getElementById("detailContent");
+  if (content.dataset.taskName) {
+    detailScrollPositions[content.dataset.taskName] = content.scrollTop;
+  }
+  const previousLastRun = document.getElementById("lastRunContent");
+  if (previousLastRun) saveLastRunScroll(previousLastRun);
   const task = (currentState?.tasks || []).find((item) => item.name === currentTaskName);
   const title = document.getElementById("detailTitle");
-  const content = document.getElementById("detailContent");
   if (!task) {
-    title.textContent = "选择任务";
+    title.textContent = "";
+    document.getElementById("detailStatus").hidden = true;
     content.className = "detail-content detail-empty";
-    content.textContent = "请从左侧选择一个任务";
+    content.dataset.taskName = "";
+    content.textContent = "";
     return;
   }
 
   title.textContent = taskDisplayName(task.name);
   content.className = "detail-content";
-  const completionDescription = task.waiting_for_completion ? "正在监听脚本进程和任务日志" : task.completion_description;
+  content.dataset.taskName = task.name;
   const isRunning = ["starting", "running"].includes(task.state);
-  const intervalText = `${task.interval_hours} 小时`;
-  const lastSuccessText = formatTime(task.last_success_at);
+  const intervalText = formatElapsedHours(task.last_success_at);
+  const intervalClass = intervalStatusClass(task);
+  const lastSuccessText = formatStatusDateTime(task.last_success_at);
+  const lastSuccessClass = dateStatusClass(task.last_success_at);
+  const latestRun = latestTaskRun(task.name);
+  const lastRunTimestamp = latestRun?.startedAt?.timestamp || task.started_at || task.finished_at;
+  const lastRunTime = formatStatusDateTime(lastRunTimestamp);
+  const lastRunClass = dateStatusClass(lastRunTimestamp);
   const configWasOpen = taskConfigOpenByName[task.name] === true;
-  content.innerHTML = `<div class="detail-overview">
-      <div><span class="eyebrow">运行状态</span><p>${escapeHtml(completionDescription)}<br>耗时：${formatDuration(task.elapsed_seconds)}<br>最近完成：${formatTime(task.last_success_at)}${task.last_error ? `<br>错误：${escapeHtml(task.last_error)}` : ""}</p></div>
-      ${renderStatusBadge(task)}
+  const status = document.getElementById("detailStatus");
+  status.className = `status-badge ${stateClasses[task.state] || "status-gray"}`;
+  status.textContent = taskStateLabel(task);
+  status.hidden = false;
+  content.innerHTML = `<div class="task-overview-stats">
+      <div class="overview-stat"><span>执行间隔</span><strong class="status-value ${intervalClass}">${escapeHtml(intervalText)}</strong></div>
+      <div class="overview-stat"><span>最近成功运行时间</span><strong class="status-value ${lastSuccessClass}">${escapeHtml(lastSuccessText)}</strong></div>
+      <div class="overview-stat"><span>最后运行时间</span><strong id="lastRunTime" class="status-value ${lastRunClass}">${escapeHtml(lastRunTime)}</strong></div>
     </div>
-    <div class="task-overview-stats">
-      <div class="overview-stat"><span>任务状态</span><strong>${escapeHtml(stateLabels[task.state] || task.state)}</strong></div>
-      <div class="overview-stat"><span>执行间隔</span><strong>${escapeHtml(intervalText)}</strong></div>
-      <div class="overview-stat"><span>最近完成</span><strong>${escapeHtml(lastSuccessText)}</strong></div>
-    </div>
-    <div class="overview-hint"><span class="status-dot"></span> 右侧日志显示当前会话的实时输出</div>
     <details class="config-section">
-      <summary><span>任务配置</span><span class="config-summary">启用状态、执行间隔${task.requires_script ? "、脚本路径" : task.name === "skyland_sign" ? "、失效后重新登录" : ""}</span></summary>
+      <summary><span>任务配置</span></summary>
       <div class="config-section-body">
         <div class="detail-field"><label>是否启用</label><select id="taskEnabled"><option value="true" ${task.enabled ? "selected" : ""}>启用</option><option value="false" ${!task.enabled ? "selected" : ""}>禁用</option></select></div>
-        <div class="detail-field"><label>间隔时间（小时）</label><input id="taskInterval" type="number" min="0" step="0.1" value="${task.interval_hours}"></div>
+        ${renderDailyQuotaForm(task)}
+        ${renderStartDelayForm(task)}
+        ${task.name === "maaend" ? `<div class="detail-field"><label>失败判定时长（分钟）</label><input id="maaendFailureTimeout" type="number" min="1" max="1440" step="1" value="${task.failure_timeout_minutes ?? 15}"></div>` : ""}
         ${renderScriptForm(task)}
         ${renderSkylandAccountForm(task)}
-        <div class="detail-save-row"><button class="primary-button" id="detailSave">保存配置</button></div>
       </div>
     </details>
-    <div class="detail-actions"><div class="detail-run-actions"><button class="secondary-button force-button" id="detailForceRun" ${isRunning ? "disabled" : ""}>⚡ 强制运行</button><button class="secondary-button" id="detailRun">${isRunning ? "⏸ 暂停" : "▶ 运行"}</button></div></div>`;
+    <section class="last-run-section"><h3>最后运行情况</h3><div id="lastRunContent" data-task-name="${escapeHtml(task.name)}" class="last-run-content">${renderLatestTaskRun(task.name)}</div></section>
+    <div class="detail-actions"><div class="detail-run-actions"><button class="secondary-button" id="detailRun" title="${isRunning ? "暂停当前任务" : "手动强制运行，可超过每日次数；成功仍计入次数"}">${isRunning ? "⏸ 暂停" : "▶ 强制运行"}</button></div></div>`;
+  content.scrollTop = detailScrollPositions[task.name] || 0;
+  const lastRunContent = document.getElementById("lastRunContent");
+  restoreLastRunScroll(lastRunContent, task.name);
+  lastRunContent.addEventListener("scroll", () => saveLastRunScroll(lastRunContent), { passive: true });
   const configSection = content.querySelector(".config-section");
   if (configSection) {
     configSection.open = configWasOpen;
@@ -251,9 +431,26 @@ function renderTaskDetails() {
       taskConfigOpenByName[task.name] = configSection.open;
     });
   }
-  document.getElementById("detailRun").onclick = () => (isRunning ? stopTask(task.name) : runTask(task.name, false));
-  document.getElementById("detailForceRun").onclick = () => runTask(task.name, true);
-  document.getElementById("detailSave").onclick = saveTask;
+  document.getElementById("detailRun").title = isRunning
+    ? "暂停当前任务"
+    : "手动强制运行，可超过每日次数；成功仍计入次数";
+  document.getElementById("detailRun").onclick = () => (isRunning ? stopTask(task.name) : runTask(task.name, true));
+  content.querySelectorAll(".config-section input, .config-section select").forEach((field) => {
+    field.addEventListener("input", () => queueAutosave("task", saveTask));
+    field.addEventListener("change", () => queueAutosave("task", saveTask, 0));
+  });
+}
+
+function queueAutosave(key, save, delay = 500) {
+  clearTimeout(autosaveTimers.get(key));
+  autosaveTimers.set(key, setTimeout(() => {
+    autosaveTimers.delete(key);
+    const previous = autosaveInFlight.get(key) || Promise.resolve();
+    const pending = previous.catch(() => {}).then(save).finally(() => {
+      if (autosaveInFlight.get(key) === pending) autosaveInFlight.delete(key);
+    });
+    autosaveInFlight.set(key, pending);
+  }, delay));
 }
 
 function resetServerKeyField(configured = Boolean(currentState?.system?.server_chan_key_configured)) {
@@ -272,13 +469,14 @@ function resetServerKeyField(configured = Boolean(currentState?.system?.server_c
 function renderSystemConfig() {
   const system = currentState?.system;
   if (!system) return;
-  const section = document.getElementById("settingsSection");
-  if (settingsDirty && !section.classList.contains("hidden")) return;
+  if (settingsDirty) return;
   document.getElementById("systemLogLevel").value = system.log_level;
   document.getElementById("systemTimeout").value = system.automation_timeout_minutes;
   document.getElementById("systemStartDelay").value = system.automation_start_delay_seconds;
   document.getElementById("systemTaskExecutionMode").value = system.task_execution_mode || "parallel";
-  document.getElementById("systemCompletionAction").value = system.completion_action;
+  if (!document.getElementById("completionActionOnce").checked) {
+    document.getElementById("systemCompletionAction").value = system.completion_action;
+  }
   document.getElementById("systemDelay").value = system.completion_action_delay_seconds;
   document.getElementById("systemMuteDuringAutomation").checked = system.mute_during_automation;
   document.getElementById("systemServerChanEnabled").checked = system.server_chan_enabled;
@@ -293,6 +491,15 @@ function renderAll() {
   renderSystemConfig();
 }
 
+function setActivePage(page) {
+  document.querySelector(".app-shell").dataset.activePage = page;
+  document.querySelectorAll("[data-page-panel]").forEach((panel) => panel.classList.toggle("hidden", panel.dataset.pagePanel !== page));
+  document.querySelectorAll(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.page === page));
+  const taskPage = page === "tasks";
+  if (page === "schedule") void loadScheduleTimes();
+  if (page === "config") renderSystemConfig();
+}
+
 function applyPreviewState() {
   previewMode = true;
   currentState = previewState;
@@ -300,6 +507,7 @@ function applyPreviewState() {
   document.getElementById("connectionText").textContent = "预览模式";
   if (!logsCleared) renderLogs([]);
   renderAll();
+  updateTaskRecentLogs(previewLogs);
 }
 
 async function refreshStatus() {
@@ -315,6 +523,7 @@ async function refreshStatus() {
       currentTaskName = currentState.tasks[0]?.name || null;
     }
     renderAll();
+    await loadLogs();
   } catch (error) {
     document.getElementById("connectionText").textContent = "连接失败";
   }
@@ -356,6 +565,8 @@ async function runAllTasks() {
   batchRunActive = true;
   renderBatchButton();
   if (previewMode) {
+    batchRunActive = false;
+    renderBatchButton();
     showToast("预览模式不会真正运行任务");
     logsCleared = false;
     renderLogs(previewLogs);
@@ -368,17 +579,19 @@ async function runAllTasks() {
     showToast("当前没有启用的任务");
     return;
   }
-  let accepted = 0;
-  for (const task of tasks) {
-    if (!batchRunActive) break;
-    try {
-      const result = await callDesktop("run_task", task.name, true);
-      if (result.accepted) accepted += 1;
-    } catch (error) {
-      showToast(`${task.name}：${error.message}`, true);
+  try {
+    const completionAction = document.getElementById("systemCompletionAction").value;
+    const result = await callDesktop("run_all_tasks", completionAction);
+    if (!result.accepted) {
+      batchRunActive = false;
+      renderBatchButton();
     }
+    showToast(result.message || "批量任务已提交");
+  } catch (error) {
+    batchRunActive = false;
+    renderBatchButton();
+    showToast(error.message, true);
   }
-  showToast(`已强制提交 ${accepted}/${tasks.length} 个任务`);
   logsCleared = false;
   await loadLogs();
   await refreshStatus();
@@ -407,6 +620,7 @@ async function stopAllTasks() {
 }
 
 async function saveTask() {
+  const editVersion = taskEditVersion;
   const task = (currentState?.tasks || []).find((item) => item.name === currentTaskName);
   if (!task || previewMode) {
     if (previewMode) showToast("预览模式不会保存配置");
@@ -414,10 +628,16 @@ async function saveTask() {
   }
   const patch = {
     enabled: document.getElementById("taskEnabled").value === "true",
-    interval_hours: Number(document.getElementById("taskInterval").value),
+    start_delay_seconds: Number(document.getElementById("taskStartDelay").value),
     config_revision: currentState.config_revision,
   };
+  if (["maa", "maaend"].includes(task.name)) {
+    patch.daily_success_limit = Number(document.getElementById("taskDailyLimit").value);
+  }
   if (task.requires_script) patch.script_path = document.getElementById("scriptPath").value.trim();
+  if (task.name === "maaend") {
+    patch.failure_timeout_minutes = Number(document.getElementById("maaendFailureTimeout").value);
+  }
   if (task.name === "skyland_sign") {
     const account = { phone: document.getElementById("skylandPhone").value.trim() };
     const password = document.getElementById("skylandPassword").value;
@@ -426,12 +646,14 @@ async function saveTask() {
   }
   try {
     await callDesktop("update_task_config", task.name, patch);
-    showToast("任务配置已保存并重新加载");
+    showToast("任务配置已自动更新");
+    if (editVersion === taskEditVersion) taskConfigDirty = false;
     await refreshStatus();
   } catch (error) { showToast(error.message, true); }
 }
 
 async function saveSystemConfig() {
+  const editVersion = systemEditVersion;
   if (previewMode) {
     showToast("预览模式不会保存配置");
     return;
@@ -448,14 +670,14 @@ async function saveSystemConfig() {
     server_chan_enabled: document.getElementById("systemServerChanEnabled").checked,
     config_revision: currentState.config_revision,
   };
+  if (document.getElementById("completionActionOnce").checked) delete patch.completion_action;
   if (sendKey && document.getElementById("systemSendKey").dataset.masked !== "true") {
     patch.server_chan_key = sendKey;
   }
   try {
     const result = await callDesktop("update_system_config", patch);
-    showToast(result.message || "全局配置已保存");
-    settingsDirty = false;
-    setSettingsOpen(false);
+    showToast("设置已自动保存");
+    if (editVersion === systemEditVersion) settingsDirty = false;
     await refreshStatus();
   } catch (error) { showToast(error.message, true); }
 }
@@ -468,31 +690,167 @@ function addScheduleTimeRow(value = "08:00") {
   document.getElementById("scheduleTimes").append(row);
 }
 
-async function loadScheduleTimes() {
-  const container = document.getElementById("scheduleTimes");
-  container.replaceChildren();
-  if (previewMode) {
-    addScheduleTimeRow("08:00");
+const overrideValueChoices = {
+  "system.log_level": ["DEBUG", "INFO", "WARNING", "ERROR"],
+  "system.task_execution_mode": ["parallel", "sequential"],
+  "system.completion_action": ["none", "sleep", "hibernate", "shutdown"],
+};
+
+function findConfigOption(path) {
+  return currentConfigOptions.find((option) => option.path === path);
+}
+
+function updateOverrideValueControl(row, option, value = option.value) {
+  const slot = row.querySelector(".schedule-override-value");
+  if (!slot) return;
+  row.dataset.secretMasked = String(Boolean(option.sensitive && value === "********"));
+  if (overrideValueChoices[option.path]) {
+    const choices = overrideValueChoices[option.path];
+    slot.innerHTML = `<select aria-label="参数" data-value-type="choice">${choices.map((choice) => `<option value="${escapeHtml(choice)}" ${choice === value ? "selected" : ""}>${escapeHtml(choice)}</option>`).join("")}</select>`;
     return;
   }
+  if (option.type === "boolean") {
+    slot.innerHTML = `<label class="schedule-override-boolean"><input type="checkbox" aria-label="参数" data-value-type="boolean" ${value ? "checked" : ""}><span></span></label>`;
+    return;
+  }
+  const inputType = option.sensitive ? "password" : option.type === "number" ? "number" : "text";
+  const shownValue = option.sensitive && value === "********" ? "" : value ?? "";
+  const placeholder = option.sensitive && value === "********" ? "已配置" : "";
+  slot.innerHTML = `<input type="${inputType}" aria-label="参数" data-value-type="${escapeHtml(option.type)}" value="${escapeHtml(shownValue)}" placeholder="${placeholder}" ${option.type === "number" ? "step=\"any\"" : ""}>`;
+}
+
+function refreshOverrideOptionAvailability() {
+  const selectedPaths = [...document.querySelectorAll(".schedule-override-row select[data-role='config']")].map((select) => select.value).filter(Boolean);
+  document.querySelectorAll(".schedule-override-row select[data-role='config']").forEach((select) => {
+    const current = select.value;
+    [...select.options].forEach((option) => {
+      option.disabled = option.value !== current && selectedPaths.includes(option.value);
+    });
+  });
+  document.getElementById("addScheduleOverride").disabled = currentConfigOptions.every((option) => selectedPaths.includes(option.path));
+}
+
+function addScheduleOverrideRow(item = {}) {
+  const list = document.getElementById("scheduleOverrideList");
+  const selectedPaths = new Set([...list.querySelectorAll("select[data-role='config']")].map((select) => select.value));
+  let option = item.path ? findConfigOption(item.path) : null;
+  if (item.path && !option) {
+    const key = String(item.path).split(".").at(-1);
+    const sensitive = ["password", "phone", "server_chan_key"].includes(key);
+    const value = item.value;
+    option = {
+      path: item.path,
+      label: "未知配置项",
+      value,
+      type: typeof value === "boolean" ? "boolean" : typeof value === "number" ? "number" : "string",
+      sensitive,
+    };
+    currentConfigOptions.push(option);
+  }
+  option ||= currentConfigOptions.find((entry) => !selectedPaths.has(entry.path));
+  if (!option || selectedPaths.has(option.path)) return null;
+
+  const row = document.createElement("div");
+  row.className = "schedule-override-row";
+  row.innerHTML = `<select data-role="config" aria-label="配置项"></select><div class="schedule-override-value"></div><button class="schedule-override-remove" type="button" aria-label="移除配置项">×</button>`;
+  const select = row.querySelector("select[data-role='config']");
+  select.innerHTML = `<option value="">配置项</option>${currentConfigOptions.map((entry) => `<option value="${escapeHtml(entry.path)}">${escapeHtml(entry.label)} · ${escapeHtml(entry.path)}</option>`).join("")}`;
+  select.value = option.path;
+  select.addEventListener("change", () => {
+    const nextOption = findConfigOption(select.value);
+    if (nextOption) updateOverrideValueControl(row, nextOption);
+    refreshOverrideOptionAvailability();
+  });
+  row.querySelector("button").addEventListener("click", () => {
+    row.remove();
+    refreshOverrideOptionAvailability();
+    scheduleDirty = true;
+    scheduleEditVersion += 1;
+    queueAutosave("schedule", saveScheduleTimes, 0);
+  });
+  updateOverrideValueControl(row, option, Object.hasOwn(item, "value") ? item.value : option.value);
+  list.append(row);
+  refreshOverrideOptionAvailability();
+  return row;
+}
+
+function readScheduleOverrides() {
+  return [...document.querySelectorAll(".schedule-override-row")].flatMap((row) => {
+    const path = row.querySelector("select[data-role='config']")?.value;
+    const option = findConfigOption(path);
+    const input = row.querySelector(".schedule-override-value input, .schedule-override-value select");
+    if (!option || !input) return [];
+    let value;
+    if (input.dataset.valueType === "boolean") value = input.checked;
+    else if (input.dataset.valueType === "number") value = input.value === "" ? "" : Number(input.value);
+    else value = input.value;
+    if (option.sensitive && value === "" && row.dataset.secretMasked === "true") value = "********";
+    return [{ path, value }];
+  });
+}
+
+async function loadScheduleTimes() {
+  if (scheduleDirty) return;
+  const container = document.getElementById("scheduleTimes");
+  if (previewMode) {
+    renderScheduleConfig(previewScheduleConfig);
+    return;
+  }
+  if (scheduledTimesCache) { renderScheduleConfig(scheduledTimesCache); return; }
+  container.innerHTML = '<div class="schedule-loading"><span class="loading-spinner"></span></div>';
   try {
-    const result = await callDesktop("get_scheduled_times");
-    (result.data || []).forEach(addScheduleTimeRow);
+    scheduledTimesPromise ||= callDesktop("get_schedule_config").then((result) => (scheduledTimesCache = result.data || null));
+    const config = await scheduledTimesPromise;
+    if (!config) throw new Error("读取计划任务失败，请重新进入此页面");
+    renderScheduleConfig(config);
   } catch (error) {
+    container.replaceChildren();
     showToast(error.message, true);
   }
 }
 
+function renderScheduleConfig(config) {
+  const container = document.getElementById("scheduleTimes");
+  container.replaceChildren();
+  (config.times?.length ? config.times : ["08:00"]).forEach(addScheduleTimeRow);
+  document.getElementById("scheduleEnabled").checked = Boolean(config.enabled);
+  document.getElementById("scheduleProgram").value = config.program || "";
+  document.getElementById("scheduleArguments").value = config.arguments || "";
+  document.getElementById("scheduleWorkingDirectory").value = config.working_directory || "";
+  document.getElementById("scheduleWakeToRun").checked = Boolean(config.wake_to_run);
+  document.getElementById("scheduleRunOnBattery").checked = Boolean(config.run_on_battery);
+  document.getElementById("scheduleLimitHours").value = config.execution_limit_hours || 2;
+  document.getElementById("scheduleMultipleInstances").value = config.multiple_instances || "IgnoreNew";
+  currentConfigOptions = config.current_config_options || previewConfigOptions;
+  document.getElementById("scheduleOverrideList").replaceChildren();
+  (config.config_overrides || []).forEach(addScheduleOverrideRow);
+  refreshOverrideOptionAvailability();
+}
+
 async function saveScheduleTimes() {
+  const editVersion = scheduleEditVersion;
   if (previewMode) {
     showToast("预览模式不会写入 Windows 定时任务");
     return;
   }
-  const times = [...document.querySelectorAll("#scheduleTimes input[type='time']")].map((input) => input.value);
+  const config = {
+    times:[...document.querySelectorAll("#scheduleTimes input[type='time']")].map((input) => input.value),
+    enabled:document.getElementById("scheduleEnabled").checked,
+    program:document.getElementById("scheduleProgram").value.trim(),
+    arguments:document.getElementById("scheduleArguments").value,
+    working_directory:document.getElementById("scheduleWorkingDirectory").value.trim(),
+    wake_to_run:document.getElementById("scheduleWakeToRun").checked,
+    run_on_battery:document.getElementById("scheduleRunOnBattery").checked,
+    execution_limit_hours:Number(document.getElementById("scheduleLimitHours").value),
+    multiple_instances:document.getElementById("scheduleMultipleInstances").value,
+    config_overrides:readScheduleOverrides(),
+  };
   try {
-    const result = await callDesktop("update_scheduled_times", times);
-    showToast(result.message || "定时任务已更新");
-    await loadScheduleTimes();
+    const result = await callDesktop("update_schedule_config", config);
+    scheduledTimesCache = result.data || config;
+    scheduledTimesPromise = Promise.resolve(scheduledTimesCache);
+    if (editVersion === scheduleEditVersion) scheduleDirty = false;
+    showToast("计划安排已自动更新");
   } catch (error) { showToast(error.message, true); }
 }
 
@@ -507,8 +865,8 @@ async function reloadConfig() {
 
 function parseLogLine(line) {
   const match = String(line).match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*\|\s*([A-Za-z]+)\s*\|\s*([^|]+?)\s*\|\s*(.*)$/);
-  if (!match) return { time: "", level: "INFO", component: "", message: String(line) };
-  return { time: match[1], level: match[2].toUpperCase(), component: match[3].trim(), message: match[4] };
+  if (!match) return { time: "", timestamp: "", level: "INFO", component: "", message: String(line) };
+  return { time: match[1].slice(11,19), timestamp:match[1], level: match[2].toUpperCase(), component: match[3].trim(), message: match[4] };
 }
 
 function renderLogs(lines) {
@@ -516,20 +874,94 @@ function renderLogs(lines) {
   const entries = (lines || []).map(parseLogLine);
   content.innerHTML = entries.map((entry) => {
     const levelClass = `log-${entry.level.toLowerCase().replace(/[^a-z]/g, "")}`;
-    return `<div class="log-line"><time class="log-time">${escapeHtml(entry.time)}</time><span class="log-level ${levelClass}">${escapeHtml(entry.level)}</span><span class="log-message"><span class="log-component">${escapeHtml(entry.component)}</span>${escapeHtml(entry.message)}</span></div>`;
+    return `<div class="log-line ${levelClass}"><time class="log-time">${escapeHtml(entry.time)}</time><span class="log-message"><span class="log-component">${escapeHtml(entry.component)}</span>${escapeHtml(entry.message)}</span></div>`;
   }).join("");
 }
 
+function latestTaskRun(taskName) {
+  const entries = taskLogHistory[taskName] || [];
+  let lastStart = -1;
+  entries.forEach((entry, index) => {
+    if (/^任务开始[，,:：]\s*任务类型/.test(entry.message)) lastStart = index;
+  });
+  let runEntries = lastStart >= 0 ? entries.slice(lastStart) : entries.slice(-1);
+  if (lastStart >= 0) {
+    const terminalIndex = runEntries.findIndex((entry, index) => index > 0 && /^(?:任务完成，耗时 |任务失败[：:]|任务超时)/.test(entry.message));
+    if (terminalIndex >= 0) runEntries = runEntries.slice(0, terminalIndex + 1);
+  }
+  return runEntries.length
+    ? { startedAt:lastStart >= 0 ? entries[lastStart] : runEntries.at(-1), finalEntry:runEntries.at(-1), entries:runEntries }
+    : null;
+}
+
+function renderLatestTaskRun(taskName) {
+  const run = latestTaskRun(taskName);
+  if (!run) return '<div class="last-run-empty">—</div>';
+  return run.entries.map((entry) => {
+    const levelClass = `log-${entry.level.toLowerCase().replace(/[^a-z]/g, "")}`;
+    return `<div class="last-run-entry"><time>${escapeHtml(entry.time)}</time><span class="log-message ${levelClass}" title="${escapeHtml(entry.message)}">${escapeHtml(entry.message)}</span></div>`;
+  }).join("");
+}
+
+function saveLastRunScroll(element) {
+  const taskName = element?.dataset.taskName;
+  if (!taskName) return;
+  lastRunScrollPositions[taskName] = {
+    top: element.scrollTop,
+    stickToBottom: element.scrollHeight - element.clientHeight - element.scrollTop <= 4,
+  };
+}
+
+function restoreLastRunScroll(element, taskName) {
+  if (!element) return;
+  const position = lastRunScrollPositions[taskName];
+  if (!position) return;
+  element.scrollTop = position.stickToBottom ? element.scrollHeight : position.top;
+}
+
 async function loadLogs() {
-  if (logsCleared) return;
   if (previewMode || !hasDesktopApi()) {
-    renderLogs(previewLogs);
+    updateTaskRecentLogs(previewLogs);
+    if (!logsCleared) renderLogs(previewLogs);
     return;
   }
   try {
-    const result = await callDesktop("get_recent_logs", 100);
-    renderLogs(result.data || []);
+    const [sessionResult, historyResult] = await Promise.all([
+      callDesktop("get_recent_logs", 100),
+      callDesktop("get_recent_task_logs"),
+    ]);
+    updateTaskRecentLogs(historyResult.data || []);
+    if (!logsCleared) renderLogs(sessionResult.data || []);
   } catch (error) { showToast(error.message, true); }
+}
+
+function updateTaskRecentLogs(lines) {
+  const history = {};
+  for (const line of lines || []) {
+    const entry = parseLogLine(line);
+    if (currentState?.tasks?.some((task) => task.name === entry.component)) {
+      (history[entry.component] ||= []).push(entry);
+    }
+  }
+  taskLogHistory = history;
+  renderTaskTable();
+  const currentTask = currentState?.tasks?.find((task) => task.name === currentTaskName);
+  const lastRunTime = document.getElementById("lastRunTime");
+  if (lastRunTime) {
+    const latestRun = latestTaskRun(currentTaskName);
+    const timestamp = latestRun?.startedAt?.timestamp || currentTask?.started_at || currentTask?.finished_at;
+    lastRunTime.textContent = formatStatusDateTime(timestamp);
+    lastRunTime.className = `status-value ${dateStatusClass(timestamp)}`;
+  }
+  const lastRunContent = document.getElementById("lastRunContent");
+  if (lastRunContent) {
+    saveLastRunScroll(lastRunContent);
+    const updatedContent = renderLatestTaskRun(currentTaskName);
+    if (lastRunContent.innerHTML !== updatedContent) {
+      lastRunContent.innerHTML = updatedContent;
+      restoreLastRunScroll(lastRunContent, currentTaskName);
+    }
+  }
 }
 
 function clearLogs() {
@@ -549,17 +981,7 @@ async function openLogsFolder() {
 }
 
 function setSettingsOpen(open) {
-  const section = document.getElementById("settingsSection");
-  if (open) {
-    settingsDirty = false;
-    renderSystemConfig();
-  } else {
-    settingsDirty = false;
-    resetServerKeyField();
-  }
-  section.classList.toggle("hidden", !open);
-  section.setAttribute("aria-hidden", String(!open));
-  if (open) void loadScheduleTimes();
+  setActivePage(open ? "config" : "tasks");
 }
 
 async function toggleServerKeyVisibility() {
@@ -780,24 +1202,70 @@ document.querySelectorAll(".pane-resizer").forEach((resizer) => {
   resizer.addEventListener("keydown", handlePaneResizeKeydown);
 });
 
+const taskTableElement = document.getElementById("taskTable");
+taskTableElement.addEventListener("dragstart", (event) => {
+  const item = event.target.closest(".task-item");
+  if (!item || !event.target.closest(".task-drag-handle")) {
+    event.preventDefault();
+    return;
+  }
+  draggedTaskName = item.dataset.task;
+  item.classList.add("dragging");
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", draggedTaskName);
+});
+taskTableElement.addEventListener("dragover", (event) => {
+  const target = event.target.closest(".task-item");
+  if (!draggedTaskName || !target || target.dataset.task === draggedTaskName) return;
+  event.preventDefault();
+  taskTableElement.querySelectorAll(".task-item.drop-target").forEach((item) => item.classList.remove("drop-target"));
+  target.classList.add("drop-target");
+});
+taskTableElement.addEventListener("drop", async (event) => {
+  const target = event.target.closest(".task-item");
+  if (!draggedTaskName || !target || target.dataset.task === draggedTaskName) return;
+  event.preventDefault();
+  const order = (currentState?.tasks || []).map((task) => task.name);
+  const from = order.indexOf(draggedTaskName);
+  const to = order.indexOf(target.dataset.task);
+  if (from < 0 || to < 0) return;
+  const [moved] = order.splice(from, 1);
+  const rect = target.getBoundingClientRect();
+  let insertAt = to + (event.clientY > rect.top + rect.height / 2 ? 1 : 0);
+  if (from < insertAt) insertAt -= 1;
+  order.splice(insertAt, 0, moved);
+  draggedTaskName = null;
+  await persistTaskOrder(order);
+});
+taskTableElement.addEventListener("dragend", () => {
+  draggedTaskName = null;
+  taskTableElement.querySelectorAll(".task-item").forEach((item) => item.classList.remove("dragging", "drop-target"));
+  renderTaskTable();
+});
+
 document.addEventListener("click", (event) => {
   const target = event.target.closest("[data-action]");
   if (target) {
     const name = target.dataset.task;
-    if (target.dataset.action === "select") { currentTaskName = name; renderAll(); }
+    if (target.dataset.action === "select") { currentTaskName = name; taskConfigDirty = false; renderAll(); }
   }
-  if (event.target === document.querySelector(".settings-backdrop")) setSettingsOpen(false);
 });
 
 document.getElementById("reloadButton").onclick = reloadConfig;
 document.getElementById("clearLogsButton").onclick = clearLogs;
 document.getElementById("openLogsFolderButton").onclick = openLogsFolder;
-document.getElementById("settingsButton").onclick = () => setSettingsOpen(true);
-document.getElementById("addScheduleTime").onclick = () => addScheduleTimeRow();
-document.getElementById("saveScheduleTimes").onclick = saveScheduleTimes;
-document.getElementById("closeSettingsButton").onclick = () => setSettingsOpen(false);
-document.getElementById("cancelSettingsButton").onclick = () => setSettingsOpen(false);
-document.getElementById("saveSystemConfigButton").onclick = saveSystemConfig;
+document.getElementById("addScheduleTime").onclick = () => {
+  addScheduleTimeRow();
+  scheduleEditVersion += 1;
+  scheduleDirty = true;
+  queueAutosave("schedule", saveScheduleTimes, 0);
+};
+document.getElementById("addScheduleOverride").onclick = () => {
+  if (!addScheduleOverrideRow()) return;
+  scheduleDirty = true;
+  scheduleEditVersion += 1;
+  queueAutosave("schedule", saveScheduleTimes, 0);
+};
 document.getElementById("toggleServerKey").onclick = toggleServerKeyVisibility;
 document.getElementById("systemSendKey").addEventListener("focus", (event) => {
   const input = event.currentTarget;
@@ -806,9 +1274,73 @@ document.getElementById("systemSendKey").addEventListener("focus", (event) => {
     input.dataset.masked = "false";
   }
 });
-document.getElementById("settingsSection").addEventListener("input", () => { settingsDirty = true; });
-document.getElementById("settingsSection").addEventListener("change", () => { settingsDirty = true; });
+document.getElementById("configPage").addEventListener("input", (event) => {
+  systemEditVersion += 1;
+  settingsDirty = true;
+  if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig);
+});
+document.getElementById("configPage").addEventListener("change", (event) => {
+  systemEditVersion += 1;
+  settingsDirty = true;
+  if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig, 0);
+});
+document.getElementById("tasksSection").addEventListener("input", (event) => {
+  if (event.target.closest(".config-section")) { taskConfigDirty = true; taskEditVersion += 1; }
+  if (["systemCompletionAction", "systemServerChanEnabled"].includes(event.target.id)) settingsDirty = true;
+});
+document.getElementById("tasksSection").addEventListener("change", (event) => {
+  if (event.target.closest(".config-section")) { taskConfigDirty = true; taskEditVersion += 1; }
+  if (["systemCompletionAction", "systemServerChanEnabled"].includes(event.target.id)) settingsDirty = true;
+});
+document.querySelector(".task-global-config").addEventListener("input", (event) => {
+  if (event.target.id === "completionActionOnce") return;
+  settingsDirty = true;
+  systemEditVersion += 1;
+  if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig);
+});
+document.querySelector(".task-global-config").addEventListener("change", (event) => {
+  if (event.target.id === "completionActionOnce") return;
+  settingsDirty = true;
+  systemEditVersion += 1;
+  if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig, 0);
+});
+document.getElementById("schedulePage").addEventListener("input", (event) => {
+  const overrideRow = event.target.closest(".schedule-override-row");
+  if (overrideRow && event.target.type === "password") overrideRow.dataset.secretMasked = "false";
+  if (event.target.matches("input, select, textarea")) {
+    scheduleDirty = true;
+    scheduleEditVersion += 1;
+    queueAutosave("schedule", saveScheduleTimes, 700);
+  }
+});
+document.getElementById("schedulePage").addEventListener("change", (event) => {
+  if (event.target.matches("input, select, textarea")) {
+    scheduleDirty = true;
+    scheduleEditVersion += 1;
+    queueAutosave("schedule", saveScheduleTimes, 0);
+  }
+});
+document.getElementById("scheduleTimes").addEventListener("click", (event) => {
+  if (event.target.closest(".schedule-time-row button")) {
+    scheduleDirty = true;
+    scheduleEditVersion += 1;
+    queueAutosave("schedule", saveScheduleTimes, 0);
+  }
+});
+document.querySelectorAll(".nav-item").forEach((button) => button.addEventListener("click", () => setActivePage(button.dataset.page)));
 document.getElementById("topRunButton").onclick = () => (batchRunActive ? stopAllTasks() : runAllTasks());
+document.getElementById("completionActionOnce").addEventListener("change", (event) => {
+  if (event.target.checked) {
+    completionActionBeforeOnce = document.getElementById("systemCompletionAction").value;
+  } else {
+    if (completionActionBeforeOnce !== null) {
+      document.getElementById("systemCompletionAction").value = completionActionBeforeOnce;
+      completionActionBeforeOnce = null;
+    } else {
+      renderSystemConfig();
+    }
+  }
+});
 document.getElementById("minimizeButton").onclick = () => runWindowAction("minimize_window");
 document.getElementById("closeButton").onclick = () => runWindowAction("close_window");
 document.getElementById("maximizeButton").onclick = async () => {
@@ -832,6 +1364,7 @@ async function initializeDesktopSync() {
   desktopSyncStarted = true;
   if (previewFallbackTimer) clearTimeout(previewFallbackTimer);
   previewMode = false;
+  scheduledTimesPromise ||= callDesktop("get_schedule_config").then((result) => (scheduledTimesCache = result.data || null)).catch(() => { scheduledTimesPromise = null; });
   await refreshStatus();
   refreshTimer = refreshTimer || setInterval(refreshStatus, 2500);
 }

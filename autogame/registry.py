@@ -15,6 +15,16 @@ from autogame.tasks.skyland_sign import SkylandSignAdapter
 TaskFactory = Callable[[Config], TaskAdapter]
 
 
+def _create_maaend_adapter(config: Config) -> MaaEndAdapter:
+    task_config = config.tasks.get("maaend")
+    failure_timeout_minutes = (
+        task_config.failure_timeout_minutes
+        if task_config and task_config.failure_timeout_minutes is not None
+        else 15
+    )
+    return MaaEndAdapter(failure_timeout_minutes)
+
+
 @dataclass(frozen=True)
 class TaskDefinition:
     """描述一个任务的固定适配器和页面元信息。"""
@@ -45,7 +55,7 @@ TASK_DEFINITIONS: dict[str, TaskDefinition] = {
     ),
     "maaend": TaskDefinition(
         name="maaend",
-        task_factory=lambda _config: MaaEndAdapter(),
+        task_factory=_create_maaend_adapter,
         description=MaaEndAdapter.description,
         requires_script=True,
     ),

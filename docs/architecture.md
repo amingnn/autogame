@@ -119,19 +119,20 @@ uv run python main.py
 uv run python main.py -a
 ```
 
-使用 `uv run python main.py -a -f` 时，自动化模式会跳过冷却判断，运行全部已启用任务；禁用任务仍会跳过。追加 `-s` 或 `--server-chan` 可强制推送本次报告到 Server 酱。
+使用 `uv run python main.py -a -f` 时，自动化模式会尝试运行全部启用任务，但仍遵守每日成功次数上限；禁用任务仍会跳过。追加 `-s` 或 `--server-chan` 可强制推送本次报告到 Server 酱。
 
 流程：
 
 ```text
 获取自动化实例锁 -> 等待可配置秒数的可取消启动窗口（默认 10 秒）
--> 计算本次到期任务
--> 并发启动任务和监控循环 -> 等待全部进入终态
+-> 按北京时间每日额度筛选任务并按保存顺序排列
+-> 并行模式按整批开始时间累计延迟；串行模式在前一任务完成后等待 -> 启动监控循环
+-> 等待全部进入终态
 -> 超时时停止本次脚本 -> 汇总通知
--> 有到期任务时按配置强制执行完成动作 -> 退出
+-> 有可运行任务时按配置执行完成动作 -> 退出
 ```
 
-自动化只在进程启动时扫描一次到期任务。每天 07:00 和 19:00 的触发由 Windows 计划任务负责，计划任务使用 `python main.py -a -f -s` 强制运行并推送 Server 酱。
+自动化只在进程启动时扫描一次可运行任务。额度在北京时间重置：森空岛 00:00，MAA 和 MaaEnd 04:00；实际触发仍由 Windows 计划任务负责。
 
 ## 4. 任务状态
 
@@ -156,10 +157,10 @@ pending -> starting -> completed
 starting -> failed
 running -> failed
 running -> timed_out
-completed -> cooldown -> pending
+pending -> cooldown -> pending
 ```
 
-`data/state.json` 只保存任务最近成功时间。活动进程、日志偏移和临时错误保存在当前进程内存中。
+`cooldown` 表示每日额度已用完；下一个额度周期开始后恢复为 `pending`。`data/state.json` 保存任务最近成功时间和当前额度周期的成功次数。额度周期键按北京时间计算；旧状态会通过保留日志和最近成功时间迁移。活动进程、日志偏移和临时错误保存在当前进程内存中。
 
 ## 5. 核心类和公共函数
 
@@ -168,9 +169,10 @@ completed -> cooldown -> pending
 - `AppPaths`：集中计算配置、日志、数据、状态、锁和 Token 路径；
 - `AppPaths.default()`：返回当前项目根目录对应的路径；
 - `SystemConfig`：日志级别、分钟级自动化超时、运行时静音、Server 酱通知开关和完成动作策略；
-- `TaskConfig`：任务启用状态、执行间隔和脚本路径；
+- `TaskConfig`：任务启用状态、每日成功次数、启动延迟和脚本路径；
 - `Config`：完整用户配置和内部路径集合；
 - `Config.load()`：从 YAML 读取并严格校验配置。
+- `Config.ordered_task_names`：返回保存的首页顺序，并追加未显式列出的新任务。
 
 项目不再包含 `webhook_port` 或其他 HTTP 服务配置。
 
@@ -181,6 +183,7 @@ completed -> cooldown -> pending
 - `ConfigStore.revision()`：计算当前配置的 SHA-256；
 - `ConfigStore.load()`：重新读取正式配置；
 - `ConfigStore.update_task()`：更新指定任务的允许字段；
+- `ConfigStore.update_task_order()`：保存首页顺序，供任务列表和运行调度共用；
 - `ConfigStore.update_system()`：更新允许修改的系统字段。
 
 保存流程：
@@ -217,10 +220,10 @@ YAML 不能指定任意 Python 模块或函数，用户只能运行代码注册�
 - `update_task_config()`：保存并应用任务配置；
 - `update_system_config()`：保存系统配置并热更新日志级别；
 - `reload_config()`：重新读取正式配置；
-- `should_run()`：判断任务是否启用且已超过冷却；
+- `should_run()`：判断任务是否启用且当前周期仍有成功次数；
 - `get_task_state()`：返回指定任务状态；
 - `get_task_result()`：返回任务状态、耗时、错误和可推送业务摘要；
-- `run_task()`：取得跨进程任务锁并启动任务；
+- `run_task()`：取得跨进程任务锁并启动任务；单任务桌面强制入口可越过每日额度；
 - `poll_active_tasks()`：轮询一次全部活动任务；
 - `monitor_loop()`：持续运行任务监控；
 - `wait_for_tasks()`：等待指定任务集合进入终态；
@@ -364,8 +367,8 @@ YAML 不能指定任意 Python 模块或函数，用户只能运行代码注册�
 ### `autogame/automation/runner.py`
 
 - `AutomationRunner`：负责一次无界面自动化会话；
-- `AutomationRunner.run()`：获取实例锁、并发启动到期或强制选中的任务、处理分钟级超时、汇总通知，并在有任务时按配置执行完成动作；
-- `run_automation()`：创建并运行自动化会话，可通过 `force=True` 跳过冷却、`server_chan=True` 强制推送 Server 酱。
+- `AutomationRunner.run()`：获取实例锁、按每日额度及任务顺序启动任务、应用任务延迟、处理分钟级超时、汇总通知，并在有任务时按配置执行完成动作；
+- `run_automation()`：创建并运行自动化会话；`force=True` 不会绕过每日成功次数，`server_chan=True` 强制推送 Server 酱。
 
 自动化层只负责策略，任务启动和状态变化仍由 `TaskManager` 完成。
 
@@ -393,7 +396,7 @@ logs/notify-YYYY-MM-DD.log
 - `build_push_payload()`：生成 Server 酱实际接收的标题和 Markdown 分块正文；
 - `push_wechat()`：通过 Server 酱发送本次会话报告。
 
-自动化通知的第一个代码块是任务总结，按配置顺序列出本轮执行结果和用时，并把任务详情中的 `[ERR]` 数量备注在对应任务后；未到期的启用任务标为“冷却中”、禁用任务标为“已关闭”。总用时和完成后动作也位于该代码块末尾。之后每个实际执行的任务各使用一个独立代码块展示业务详情，过程性的“任务开始”不进入通知。任务与会话用时统一显示为“分钟 + 秒”。
+自动化通知的第一个代码块是任务总结，按保存顺序列出本轮执行结果和用时，并把任务详情中的 `[ERR]` 数量备注在对应任务后；当期次数已用完的任务标为“当期次数已满”、禁用任务标为“已关闭”。总用时和完成后动作也位于该代码块末尾。之后每个实际执行的任务各使用一个独立代码块展示业务详情，过程性的“任务开始”不进入通知。任务与会话用时统一显示为“分钟 + 秒”。
 
 SendKey 不会出现在桌面状态、普通日志或页面响应中。
 

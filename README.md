@@ -26,17 +26,17 @@ uv run python main.py
 uv run python main.py -a
 ```
 
-强制运行所有已启用任务、忽略冷却时间（等价于桌面端“全部运行”）：
+尝试运行所有启用且当期仍有成功次数的任务：
 
 ```powershell
 uv run python main.py -a -f
 ```
 
-`-f` 也可以写成 `--force`；禁用的任务仍不会运行。
+`-f` 也可以写成 `--force`；禁用的任务和当期次数已用完的任务仍会跳过。桌面任务详情中的单任务“强制运行”可超过每日次数。
 
 使用 `-s` 或 `--server-chan` 可强制推送本次自动化报告到 Server 酱；需要先在 `config.yaml` 配置 `system.server_chan_key`。
 
-自动化模式只扫描本次启动时已经达到 `interval_hours` 的任务，并发启动后等待全部任务结束。有到期任务时，完成动作会按配置强制执行，不受任务失败或超时影响；没有到期任务或动作配置为 `none` 时不执行。它不会导入 pywebview、读取页面、启动本地服务或占用端口。
+自动化模式只扫描本次启动时仍有每日成功次数的任务，按配置顺序启动并等待任务结束。并行模式按顺序累计启动偏移，计时从整批开始；串行模式则在上一个任务完成后等待下一个任务配置的延迟。森空岛额度在北京时间 00:00 重置，MAA 和 MaaEnd 在 04:00 重置。有任务运行时，完成动作会按配置执行；没有可运行任务或动作配置为 `none` 时不执行。它不会导入 pywebview、读取页面、启动本地服务或占用端口。
 
 ## 配置
 
@@ -45,21 +45,30 @@ uv run python main.py -a -f
 任务配置示例（完整内容可直接参考 `examples/config.example.yaml`）：
 
 ```yaml
+task_order:
+  - skyland_sign
+  - maa
+  - maaend
+
 tasks:
   skyland_sign:
     enabled: true
-    interval_hours: 20
+    start_delay_seconds: 0
 
   maa:
     enabled: true
-    interval_hours: 3
+    daily_success_limit: 2
+    start_delay_seconds: 0
     script_path: "D:\\game\\MAA-v6.13.0-win-x64\\MAA.exe"
 
   maaend:
     enabled: true
-    interval_hours: 20
+    daily_success_limit: 2
+    start_delay_seconds: 30
     script_path: "D:\\game\\MaaEnd-win-x86_64-v2.18.0\\MaaEnd.exe"
 ```
+
+森空岛每日固定 1 次；MAA 和 MaaEnd 的次数可在各自任务配置中调整。首页拖拽顺序同时决定批量运行顺序；每个任务的延迟从前一任务启动或完成后计时，取决于并行或串行模式。
 
 MAA 和 MaaEnd 只需配置脚本 exe。两者都只启动、监控和重启配置的脚本进程，不负责启动游戏；MAA 读取 `debug/gui.log`，MaaEnd 读取任务列表日志和当前的 `debug/maafw.log`（部分版本位于 `debug/cpp-algo/debug/maafw.log`），不会把轮转备份日志重复读入本次任务。当前版本对应的 MAA 配置也单独放在 `examples/maa-config.example.yaml` 中。
 
@@ -131,7 +140,7 @@ Loguru 日志按日轮转，启动时和轮转时都会清理七天以前的日�
 .\scripts\register-autogame-task.ps1
 ```
 
-已有 AutoGame 计划任务只更新执行入口，保留当前电脑的触发器、账户、运行级别和其他设置；新电脑默认创建 07:00 和 19:00 两个触发时间。计划任务执行 `python main.py -a -f -s`，会强制运行所有已启用任务并推送 Server 酱。MAA 和 MaaEnd 任务都不负责启动游戏，也不改变计划任务权限。
+已有 AutoGame 计划任务只更新执行入口，保留当前电脑的触发器、账户、运行级别和其他设置；新电脑默认创建 07:00 和 19:00 两个触发时间。计划任务执行 `python main.py -a -f -s`，会尝试运行所有仍有每日次数的已启用任务并推送 Server 酱。MAA 和 MaaEnd 任务都不负责启动游戏，也不改变计划任务权限。
 
 ## 文档
 

@@ -13,6 +13,13 @@ from autogame.models import TaskRuntime, TaskState, format_datetime
 from autogame.registry import get_task_definition
 from autogame.runtime.execution_lock import ExecutionLease, ExecutionLock
 from autogame.runtime.state_store import StateStore
+from autogame.task_policy import (
+    BEIJING_TIME,
+    daily_quota,
+    next_quota_reset,
+    quota_cycle_key,
+    quota_cycle_start,
+)
 from autogame.tasks.core.base import AdapterResult, TaskAdapter, TaskContext
 
 
@@ -44,11 +51,14 @@ class TaskManager:
         self._state_store = StateStore(config.db_path)
         self._execution_lock = ExecutionLock(config.paths.lock_dir)
         self._state = self._state_store.load()
+        self._daily_success_counts: dict[str, int] = {}
+        self._daily_cycle_keys: dict[str, str] = {}
         self._runtime: dict[str, TaskRuntime] = {}
         self._active: dict[str, ActiveTask] = {}
         self._task_report_lines: dict[str, list[str]] = {}
         self._started_at = datetime.now(tz=timezone.utc)
         self._monitor_interval_seconds = 2.0
+        self._restore_daily_counts()
         self._initialize_runtime_state()
 
     @property
@@ -62,28 +72,32 @@ class TaskManager:
 
         now = datetime.now(tz=timezone.utc)
         tasks: list[dict[str, object]] = []
+        self._reload_daily_counts(now)
+        self._refresh_daily_cycles(now)
+        ordered_names = self.config.ordered_task_names
         enabled_names = [
-            name for name, task in self.config.tasks.items() if task.enabled
+            name for name in ordered_names if self.config.tasks[name].enabled
         ]
         completed = 0
-        for name, task_config in self.config.tasks.items():
+        for name in ordered_names:
+            task_config = self.config.tasks[name]
             runtime = self._runtime[name]
             if task_config.enabled and runtime.state in {"completed", "cooldown"}:
                 completed += 1
             definition = get_task_definition(name)
-            next_eligible_at = None
-            if runtime.last_success_at is not None:
-                next_eligible_at = datetime.fromtimestamp(
-                    runtime.last_success_at.timestamp()
-                    + task_config.interval_hours * 3600,
-                    tz=timezone.utc,
-                ).isoformat()
 
             item = runtime.as_dict()
             item.update(
                 {
                     "enabled": task_config.enabled,
-                    "interval_hours": task_config.interval_hours,
+                    "daily_success_count": self._daily_success_counts.get(name, 0),
+                    "daily_success_limit": self._daily_limit(name),
+                    "daily_reset_at": (
+                        next_quota_reset(name, now).astimezone(timezone.utc).isoformat()
+                        if daily_quota(name, task_config.daily_success_limit)
+                        else None
+                    ),
+                    "start_delay_seconds": task_config.start_delay_seconds,
                     "script_path": task_config.script_path,
                     "task_type": definition.name if definition else None,
                     "requires_script": definition.requires_script if definition else False,
@@ -91,13 +105,18 @@ class TaskManager:
                         definition.description if definition else "任务未注册"
                     ),
                     "elapsed_seconds": runtime.elapsed_seconds(now),
-                    "next_eligible_at": next_eligible_at,
                 }
             )
             if name == "skyland_sign" and task_config.account is not None:
                 item["account_phone"] = task_config.account.phone
                 item["account_password_configured"] = bool(
                     task_config.account.password.get_secret_value()
+                )
+            if name == "maaend":
+                item["failure_timeout_minutes"] = (
+                    task_config.failure_timeout_minutes
+                    if task_config.failure_timeout_minutes is not None
+                    else 15
                 )
             tasks.append(item)
 
@@ -134,6 +153,20 @@ class TaskManager:
         self._apply_config(config)
         return self._find_task_snapshot(task_name)
 
+    def update_task_order(
+        self,
+        order: list[str],
+        expected_revision: str | None = None,
+    ) -> dict[str, object]:
+        """保存首页任务顺序并立即应用到运行顺序。"""
+
+        config = self._config_store.update_task_order(
+            order,
+            expected_revision=expected_revision,
+        )
+        self._apply_config(config)
+        return self.get_status_snapshot()
+
     def update_system_config(
         self,
         patch: dict[str, object],
@@ -156,7 +189,7 @@ class TaskManager:
         return self.get_status_snapshot()
 
     def should_run(self, task_name: str) -> bool:
-        """判断任务是否启用且已超过间隔冷却。"""
+        """判断任务是否启用且仍有当前额度周期的运行次数。"""
 
         task_config = self.config.tasks.get(task_name)
         return bool(task_config and task_config.enabled and self._should_run_raw(task_name))
@@ -179,8 +212,13 @@ class TaskManager:
             "lines": list(self._task_report_lines.get(task_name, ())),
         }
 
-    async def run_task(self, task_name: str, force: bool = False) -> bool:
-        """通过注册任务启动一次运行；强制运行可跳过冷却。"""
+    async def run_task(
+        self,
+        task_name: str,
+        force: bool = False,
+        allow_over_quota: bool = False,
+    ) -> bool:
+        """启动注册任务；仅详情页的单任务强制入口可越过每日额度。"""
 
         task_config = self.config.tasks.get(task_name)
         definition = get_task_definition(task_name)
@@ -201,9 +239,17 @@ class TaskManager:
         if task_name in self._active:
             get_task_logger(task_name).warning("已经在当前进程运行，忽略重复触发")
             return False
+        if (
+            daily_quota(task_name, task_config.daily_success_limit) is not None
+            and not self._should_run_raw(task_name)
+            and not allow_over_quota
+        ):
+            self._set_runtime_state(task_name, "cooldown")
+            get_task_logger(task_name).debug("当期成功次数已达上限，跳过执行")
+            return False
         if not force and not self.should_run(task_name):
             self._set_runtime_state(task_name, "cooldown")
-            get_task_logger(task_name).debug("仍在冷却中，跳过执行")
+            get_task_logger(task_name).debug("当前没有可运行额度，跳过执行")
             return False
 
         lease = self._execution_lock.acquire(f"task-{task_name}")
@@ -214,6 +260,19 @@ class TaskManager:
                 error="另一个 AutoGame 进程正在运行此任务",
             )
             return False
+
+        if daily_quota(
+            task_name,
+            task_config.daily_success_limit,
+        ) is not None:
+            now = datetime.now(tz=timezone.utc)
+            self._reload_daily_counts(now, task_name)
+            self._refresh_daily_cycles(now)
+            if not allow_over_quota and not self._should_run_raw(task_name):
+                lease.release()
+                self._set_runtime_state(task_name, "cooldown")
+                get_task_logger(task_name).debug("当期成功次数已达上限，跳过执行")
+                return False
 
         runtime = self._runtime[task_name]
         runtime.started_at = datetime.now(tz=timezone.utc)
@@ -257,6 +316,16 @@ class TaskManager:
             self._set_runtime_state(task_name, "running")
             task_log.info("已进入运行中，等待任务完成")
             return True
+        except asyncio.CancelledError:
+            runtime.last_error = "任务启动超过自动化会话时间限制"
+            await self._finish_task(
+                task_name,
+                lease=lease,
+                success=False,
+                final_state="timed_out",
+                error=runtime.last_error,
+            )
+            raise
         except Exception as exc:
             runtime.last_error = str(exc)
             task_log.exception("任务启动异常")
@@ -398,7 +467,28 @@ class TaskManager:
 
         if success:
             completed_at = runtime.finished_at
-            self._state_store.record_success(task_name, completed_at)
+            quota = daily_quota(
+                task_name,
+                self.config.tasks[task_name].daily_success_limit,
+            )
+            cycle_key: str | None = None
+            daily_count: int | None = None
+            if quota is not None:
+                cycle_key = quota_cycle_key(task_name, completed_at)
+                previous_count = (
+                    self._daily_success_counts.get(task_name, 0)
+                    if self._daily_cycle_keys.get(task_name) == cycle_key
+                    else 0
+                )
+                daily_count = previous_count + 1
+                self._daily_cycle_keys[task_name] = cycle_key
+                self._daily_success_counts[task_name] = daily_count
+            self._state_store.record_success(
+                task_name,
+                completed_at,
+                daily_cycle_key=cycle_key,
+                daily_success_count=daily_count,
+            )
             self._state[task_name] = completed_at.isoformat()
             runtime.last_success_at = completed_at
             runtime.last_error = None
@@ -421,7 +511,8 @@ class TaskManager:
     def _initialize_runtime_state(self) -> None:
         """根据配置和历史成功时间初始化状态。"""
 
-        for name, task_config in self.config.tasks.items():
+        for name in self.config.ordered_task_names:
+            task_config = self.config.tasks[name]
             last_success = self._parse_time(self._state.get(name))
             if not task_config.enabled:
                 state: TaskState = "disabled"
@@ -441,8 +532,10 @@ class TaskManager:
 
         previous_runtime = self._runtime
         self.config = config
+        self._restore_daily_counts()
         self._runtime = {}
-        for name, task_config in config.tasks.items():
+        for name in config.ordered_task_names:
+            task_config = config.tasks[name]
             runtime = previous_runtime.get(name) or TaskRuntime(name=name, state="pending")
             self._runtime[name] = runtime
             self._task_report_lines.setdefault(name, [])
@@ -454,16 +547,144 @@ class TaskManager:
                 runtime.state = "pending" if self._should_run_raw(name) else "cooldown"
 
     def _should_run_raw(self, task_name: str) -> bool:
-        """仅按最近成功时间和间隔判断是否到期。"""
+        """检查任务是否在当前每日额度周期内仍有成功次数。"""
 
         task = self.config.tasks.get(task_name)
         if task is None:
             return False
-        last_success = self._parse_time(self._state.get(task_name))
-        if last_success is None:
+        limit = self._daily_limit(task_name)
+        if limit is None:
             return True
-        elapsed = datetime.now(tz=timezone.utc) - last_success
-        return elapsed.total_seconds() >= task.interval_hours * 3600
+        now = datetime.now(tz=timezone.utc)
+        self._refresh_daily_cycles(now)
+        return self._daily_success_counts.get(task_name, 0) < limit
+
+    def _daily_limit(self, task_name: str) -> int | None:
+        """返回任务的配置化每日成功次数上限。"""
+
+        task = self.config.tasks.get(task_name)
+        quota = daily_quota(
+            task_name,
+            task.daily_success_limit if task is not None else None,
+        )
+        return quota.limit if quota is not None else None
+
+    def _refresh_daily_cycles(self, now: datetime) -> None:
+        """切换到新周期时将内存计数清零。"""
+
+        for name, task in self.config.tasks.items():
+            if daily_quota(name, task.daily_success_limit) is None:
+                continue
+            cycle_key = quota_cycle_key(name, now)
+            if self._daily_cycle_keys.get(name) != cycle_key:
+                self._daily_cycle_keys[name] = cycle_key
+                self._daily_success_counts[name] = 0
+            count = self._daily_success_counts.get(name, 0)
+            limit = self._daily_limit(name)
+            runtime = self._runtime.get(name)
+            if runtime is None or limit is None:
+                continue
+            if runtime.state in {"starting", "running", "failed", "timed_out", "disabled"}:
+                continue
+            if count >= limit and runtime.state == "pending":
+                runtime.state = "cooldown"
+            elif count < limit and runtime.state == "cooldown":
+                runtime.state = "pending"
+
+    def _restore_daily_counts(self) -> None:
+        """恢复当前周期计数；旧版状态从成功日志和最近成功时间迁移。"""
+
+        now = datetime.now(tz=timezone.utc)
+        stored_counts = self._state_store.load_daily_counts()
+        for name, task in self.config.tasks.items():
+            if daily_quota(name, task.daily_success_limit) is None:
+                continue
+            cycle_key = quota_cycle_key(name, now)
+            stored = stored_counts.get(name)
+            if stored is not None:
+                if stored.get("cycle_key") == cycle_key:
+                    try:
+                        count = max(0, int(stored.get("count", 0)))
+                    except (TypeError, ValueError):
+                        count = 0
+                else:
+                    count = 0
+            else:
+                cycle_start = quota_cycle_start(name, now)
+                count = self._count_legacy_successes(name, cycle_start)
+                last_success = self._parse_time(self._state.get(name))
+                if (
+                    count == 0
+                    and last_success is not None
+                    and last_success.astimezone(BEIJING_TIME) >= cycle_start
+                ):
+                    count = 1
+            if stored is None or stored.get("cycle_key") != cycle_key:
+                self._state_store.record_daily_count(name, cycle_key, count)
+            self._daily_cycle_keys[name] = cycle_key
+            self._daily_success_counts[name] = count
+
+    def _reload_daily_counts(
+        self,
+        now: datetime,
+        task_name: str | None = None,
+    ) -> None:
+        """合并其它 AutoGame 进程刚写入的每日计数。"""
+
+        self._state = self._state_store.load()
+        for name, runtime in self._runtime.items():
+            if name not in self._active:
+                runtime.last_success_at = self._parse_time(self._state.get(name))
+        stored_counts = self._state_store.load_daily_counts()
+        names = [task_name] if task_name is not None else list(self.config.tasks)
+        for name in names:
+            task = self.config.tasks.get(name)
+            if task is None or daily_quota(name, task.daily_success_limit) is None:
+                continue
+            cycle_key = quota_cycle_key(name, now)
+            stored = stored_counts.get(name)
+            if stored is None or stored.get("cycle_key") != cycle_key:
+                continue
+            try:
+                local_count = (
+                    self._daily_success_counts.get(name, 0)
+                    if self._daily_cycle_keys.get(name) == cycle_key
+                    else 0
+                )
+                self._daily_success_counts[name] = max(
+                    local_count,
+                    int(stored.get("count", 0)),
+                )
+                self._daily_cycle_keys[name] = cycle_key
+            except (TypeError, ValueError):
+                continue
+
+    def _count_legacy_successes(self, task_name: str, cycle_start: datetime) -> int:
+        """统计当前周期日志中的成功完成事件，迁移旧状态时使用。"""
+
+        count = 0
+        for path in self.config.log_dir.glob("*.log"):
+            if path.name.startswith("notify-"):
+                continue
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                parts = line.split(" | ", 3)
+                if len(parts) != 4 or parts[2].strip() != task_name:
+                    continue
+                if not parts[3].startswith("任务完成，耗时 "):
+                    continue
+                try:
+                    completed_at = datetime.fromisoformat(parts[0].strip())
+                except ValueError:
+                    continue
+                if completed_at.tzinfo is None:
+                    completed_at = completed_at.replace(tzinfo=BEIJING_TIME)
+                if completed_at.astimezone(BEIJING_TIME) >= cycle_start:
+                    count += 1
+        return count
 
     @staticmethod
     def _parse_time(value: str | None) -> datetime | None:

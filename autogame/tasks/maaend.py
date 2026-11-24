@@ -20,7 +20,7 @@ from autogame.tasks.core.process_script import (
 class MaaEndAdapter(ProcessScriptAdapter):
     """启动 MaaEnd，以前段业务任务 ID 全部终态作为完成信号。"""
 
-    description = "监听 MaaEnd 业务日志，等待任务完成；连续 5 分钟无日志判定失败"
+    description = "监听 MaaEnd 业务日志，按配置时长判定失败"
 
     _control_entry_names = {  # noqa: RUF012
         "EndProcess": "结束进程",
@@ -39,7 +39,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
         r"(?:^|\[)(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)"
     )
 
-    def __init__(self) -> None:
+    def __init__(self, failure_timeout_minutes: int = 15) -> None:
         super().__init__(
             ProcessScriptSpec(
                 process_name="MaaEnd.exe",
@@ -58,9 +58,9 @@ class MaaEndAdapter(ProcessScriptAdapter):
                 # 必须先安全重启，不能只接管后等待，否则不会产生本轮日志。
                 restart_existing=True,
                 allow_existing=False,
-                # 手动停止不再单独解析；如果停止后日志持续 5 分钟没有刷新，
+                # 手动停止不再单独解析；如果停止后日志持续配置时长没有刷新，
                 # 由通用监控逻辑结束本轮任务。
-                inactivity_completion_seconds=5 * 60,
+                inactivity_completion_seconds=failure_timeout_minutes * 60,
             )
         )
         self._entry_names = dict(self._control_entry_names)
@@ -68,6 +68,8 @@ class MaaEndAdapter(ProcessScriptAdapter):
         self._terminal_task_ids: set[int] = set()
         self._failed_task_ids: set[int] = set()
         self._completion_logged = False
+        self._completion_started_seen = False
+        self._completion_succeeded_seen = False
 
     async def start(self, context: TaskContext) -> StartResult:
         """先读取 MaaEnd 自己的任务名称映射，再启动并监听脚本。"""
@@ -223,6 +225,13 @@ class MaaEndAdapter(ProcessScriptAdapter):
 
             if "GetWindowRect failed" in line and "1400" in line:
                 activity = True
+                if (
+                    completion_started
+                    or completion_seen
+                    or self._completion_started_seen
+                    or self._completion_succeeded_seen
+                ):
+                    continue
                 failure_message = (
                     "MaaEnd 截图失败：目标窗口句柄已失效（Win32 1400）；"
                     "请确认游戏窗口仍在运行并已进入可操作界面"
@@ -253,6 +262,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
                 if action == "Starting":
                     if is_control:
                         completion_started = True
+                        self._completion_started_seen = True
                         messages.append(
                             TaskLogLine(
                                 event_key,
@@ -272,6 +282,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
                 elif action == "Succeeded":
                     if is_control:
                         completion_seen = True
+                        self._completion_succeeded_seen = True
                         messages.append(
                             TaskLogLine(
                                 event_key,
