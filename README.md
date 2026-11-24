@@ -26,13 +26,13 @@ uv run python main.py
 uv run python main.py -a
 ```
 
-尝试运行所有启用且当期仍有成功次数的任务：
+尝试运行所有启用且每日次数尚未用完的任务：
 
 ```powershell
 uv run python main.py -a -f
 ```
 
-`-f` 也可以写成 `--force`；禁用的任务和当期次数已用完的任务仍会跳过。桌面任务详情中的单任务“强制运行”可超过每日次数。
+`-f` 也可以写成 `--force`；禁用的任务和每日次数已用完的任务仍会跳过。桌面任务详情中的单任务“运行”无论今日次数是否用完都会执行，成功才计数。
 
 使用 `-s` 或 `--server-chan` 可强制推送本次自动化报告到 Server 酱；需要先在 `config.yaml` 配置 `system.server_chan_key`。
 
@@ -113,7 +113,7 @@ running / completed / failed / timed_out
 桌面可以执行：
 
 - 查看任务状态和近期日志；
-- 手动运行或强制运行任务；
+- 手动运行任务；
 - 修改任务启用状态、间隔和脚本路径；
 - 修改日志、通知和自动化完成策略；
 - 重载根目录的 `config.yaml`。

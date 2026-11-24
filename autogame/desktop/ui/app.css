@@ -367,6 +367,24 @@ body.is-pane-resizing, body.is-pane-resizing * { cursor: col-resize !important; 
 .status-badge.status-red { color: #9e5b57; background: #f8e8e6; }
 .status-badge.status-gray { color: #777571; background: #efeeeb; }
 .status-badge.status-blue { color: #597790; background: #e7eef4; }
+.status-help, .inline-help {
+  display: inline-grid;
+  flex: 0 0 16px;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+}
+.status-help { margin-left: 5px; }
+.inline-help:focus-visible, .status-help:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.task-sidebar-footer #topRunButton { position: relative; display: flex; align-items: center; justify-content: center; padding-right: 38px; }
+.task-sidebar-footer #topRunButton .inline-help { position: absolute; right: 11px; }
+.detail-run-actions #detailRun { display: inline-flex; align-items: center; justify-content: center; gap: 9px; }
 
 .primary-button, .secondary-button, .icon-button {
   min-height: 34px;
@@ -676,11 +694,10 @@ body.is-pane-resizing, body.is-pane-resizing * { cursor: col-resize !important; 
 .last-run-entry { grid-template-columns:58px minmax(0,1fr); }
 .schedule-rules .check-field input[type="checkbox"] { width:34px; height:19px; min-height:19px; padding:0; }
 
-.task-item[draggable="true"] { cursor:default; }
-.task-drag-handle { display:grid; flex:0 0 12px; place-items:center; color:#99a7a0; cursor:grab; font-size:15px; line-height:1; }
+.task-drag-handle { display:grid; flex:0 0 16px; place-items:center; color:#72847b; cursor:grab; font-size:17px; line-height:1; touch-action:none; user-select:none; }
 .task-drag-handle:active { cursor:grabbing; }
-.task-item.dragging { opacity:.45; }
-.task-item.drop-target { outline:2px solid #9ab8aa; outline-offset:-2px; }
+.task-item.dragging { opacity:.55; }
+.task-item.drop-target { outline:2px dashed #6f9d88; outline-offset:-2px; background:#f1f7f3; }
 .task-item-copy .task-daily-count { color:var(--yellow); font-size:10px; white-space:nowrap; }
 .task-item-copy .task-daily-count.status-green { color:var(--green); }
 .overview-stat strong.status-value.status-green { color:var(--green); }

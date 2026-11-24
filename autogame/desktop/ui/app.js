@@ -157,6 +157,12 @@ const lastRunScrollPositions = {};
 const detailScrollPositions = {};
 let currentConfigOptions = [];
 let draggedTaskName = null;
+let renderedTaskTableKey = null;
+let renderedTaskDetailKey = null;
+let taskDragPointerId = null;
+let taskDragOriginY = 0;
+let taskDragActive = false;
+let renderedBatchButtonKey = null;
 
 function hasDesktopApi() {
   return Boolean(window.pywebview?.api);
@@ -239,7 +245,7 @@ function intervalStatusClass(task) {
 function taskQuotaTooltip(task) {
   if (!task.daily_success_limit) return "";
   const reset = task.name === "skyland_sign" ? "北京时间 00:00" : "北京时间 04:00";
-  return `本周期成功次数；${reset} 重置`;
+  return `每日成功次数；${reset} 刷新`;
 }
 
 function showToast(message, error = false) {
@@ -276,12 +282,19 @@ function taskStateLabel(task) {
     : stateLabels[state] || state;
 }
 
+function renderHelpIcon(message, className = "inline-help") {
+  return `<span class="${className}" tabindex="0" title="${escapeHtml(message)}" aria-label="${escapeHtml(message)}">?</span>`;
+}
+
+function renderStatusBadgeContent(task) {
+  const state = task.state || "pending";
+  const runningHint = "运行中表示任务已启动；只有成功完成才计入每日次数，失败或超时不计数。";
+  return `${escapeHtml(taskStateLabel(task))}${state === "running" ? renderHelpIcon(runningHint, "status-help") : ""}`;
+}
+
 function renderStatusBadge(task) {
   const state = task.state || "pending";
-  const tooltip = state === "running"
-    ? "任务执行中。每日额度按成功次数统计；单任务强制运行可超过额度。"
-    : "";
-  return `<span class="status-badge ${stateClasses[state] || "status-gray"}" title="${escapeHtml(tooltip)}">${taskStateLabel(task)}</span>`;
+  return `<span class="status-badge ${stateClasses[state] || "status-gray"}">${renderStatusBadgeContent(task)}</span>`;
 }
 
 function renderSummary() {
@@ -296,24 +309,40 @@ function renderBatchButton() {
   const button = document.getElementById("topRunButton");
   if (!button) return;
   const stopping = batchRunActive;
-  button.textContent = stopping ? "■ 全部停止" : "▶ 全部开始";
+  const label = stopping ? "■ 全部停止" : "▶ 全部运行";
   button.classList.toggle("primary-button", !stopping);
   button.classList.toggle("stop-button", stopping);
-  const quotaHint = "按任务每日成功次数运行：森空岛北京时间 00:00 重置，MAA 和 MaaEnd 04:00 重置。单任务详情中的运行按钮可强制超额。";
-  button.title = stopping ? `停止全部运行中的任务。${quotaHint}` : `全部运行只启动当期仍有次数的任务。${quotaHint}`;
-  button.setAttribute("aria-label", button.title);
+  const hint = stopping
+    ? "停止全部运行中的任务。"
+    : "全部运行只启动已启用且每日次数尚未用完的任务。森空岛北京时间 00:00 重置；MAA 和 MaaEnd 04:00 重置。失败或超时不计数。";
+  const renderKey = `${stopping}:${label}:${hint}`;
+  if (renderedBatchButtonKey === renderKey) return;
+  renderedBatchButtonKey = renderKey;
+  button.innerHTML = `<span>${label}</span>${renderHelpIcon(hint)}`;
+  button.querySelector(".inline-help")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  button.title = hint;
+  button.setAttribute("aria-label", `${label}。${hint}`);
 }
 
 function renderTaskTable() {
   if (draggedTaskName) return;
   const body = document.getElementById("taskTable");
   const tasks = currentState?.tasks || [];
+  const renderKey = JSON.stringify([
+    currentTaskName,
+    tasks.map((task) => [task.name, task.state, task.enabled, task.daily_success_count, task.daily_success_limit]),
+  ]);
+  if (renderKey === renderedTaskTableKey) return;
+  renderedTaskTableKey = renderKey;
   body.innerHTML = tasks.map((task) => {
     const selected = task.name === currentTaskName ? "selected" : "";
     const dailyCount = task.daily_success_limit
-      ? `<small class="task-daily-count ${task.daily_success_count >= task.daily_success_limit ? "status-green" : "status-yellow"}" title="${escapeHtml(taskQuotaTooltip(task))}">本期 ${task.daily_success_count}/${task.daily_success_limit} 次</small>`
+      ? `<small class="task-daily-count ${task.daily_success_count >= task.daily_success_limit ? "status-green" : "status-yellow"}" title="${escapeHtml(taskQuotaTooltip(task))}">每日 ${task.daily_success_count}/${task.daily_success_limit} 次</small>`
       : "";
-    return `<div class="task-item ${selected}" data-action="select" data-task="${escapeHtml(task.name)}" role="button" tabindex="0" draggable="true">
+    return `<div class="task-item ${selected}" data-action="select" data-task="${escapeHtml(task.name)}" role="button" tabindex="0">
       <span class="task-drag-handle" title="拖动调整任务顺序" aria-hidden="true">⠿</span>
       <div class="task-item-main">
         <span class="task-icon">${renderTaskIcon(task.name)}</span>
@@ -358,7 +387,8 @@ function renderSkylandAccountForm(task) {
 
 function renderDailyQuotaForm(task) {
   if (!["maa", "maaend"].includes(task.name)) return "";
-  return `<div class="detail-field"><label for="taskDailyLimit">每日成功次数</label><input id="taskDailyLimit" type="number" min="1" step="1" value="${task.daily_success_limit ?? 2}"></div>`;
+  const hint = "只有成功完成才计入每日次数；失败或超时不计数。";
+  return `<div class="detail-field"><label for="taskDailyLimit">每日次数 ${renderHelpIcon(hint, "field-help")}</label><input id="taskDailyLimit" type="number" min="1" step="1" value="${task.daily_success_limit ?? 2}"></div>`;
 }
 
 function renderStartDelayForm(task) {
@@ -377,6 +407,7 @@ function renderTaskDetails() {
   const task = (currentState?.tasks || []).find((item) => item.name === currentTaskName);
   const title = document.getElementById("detailTitle");
   if (!task) {
+    renderedTaskDetailKey = null;
     title.textContent = "";
     document.getElementById("detailStatus").hidden = true;
     content.className = "detail-content detail-empty";
@@ -386,8 +417,6 @@ function renderTaskDetails() {
   }
 
   title.textContent = taskDisplayName(task.name);
-  content.className = "detail-content";
-  content.dataset.taskName = task.name;
   const isRunning = ["starting", "running"].includes(task.state);
   const intervalText = formatElapsedHours(task.last_success_at);
   const intervalClass = intervalStatusClass(task);
@@ -397,14 +426,37 @@ function renderTaskDetails() {
   const lastRunTimestamp = latestRun?.startedAt?.timestamp || task.started_at || task.finished_at;
   const lastRunTime = formatStatusDateTime(lastRunTimestamp);
   const lastRunClass = dateStatusClass(lastRunTimestamp);
-  const configWasOpen = taskConfigOpenByName[task.name] === true;
+  const detailKey = JSON.stringify([
+    task.name, task.state, task.enabled, task.daily_success_count, task.daily_success_limit,
+    task.start_delay_seconds, task.script_path, task.requires_script, task.failure_timeout_minutes,
+    task.account_phone, task.account_password_configured, task.last_success_at,
+    task.started_at, task.finished_at, task.completion_description,
+  ]);
+  const sameDetail = content.dataset.taskName === task.name && detailKey === renderedTaskDetailKey;
+  if (sameDetail) {
+    const interval = content.querySelector('[data-status-value="interval"]');
+    const lastSuccess = content.querySelector('[data-status-value="last-success"]');
+    if (interval) {
+      interval.textContent = intervalText;
+      interval.className = `status-value ${intervalClass}`;
+    }
+    if (lastSuccess) {
+      lastSuccess.textContent = lastSuccessText;
+      lastSuccess.className = `status-value ${lastSuccessClass}`;
+    }
+    return;
+  }
   const status = document.getElementById("detailStatus");
   status.className = `status-badge ${stateClasses[task.state] || "status-gray"}`;
-  status.textContent = taskStateLabel(task);
+  status.innerHTML = renderStatusBadgeContent(task);
   status.hidden = false;
+  renderedTaskDetailKey = detailKey;
+  content.className = "detail-content";
+  content.dataset.taskName = task.name;
+  const configWasOpen = taskConfigOpenByName[task.name] === true;
   content.innerHTML = `<div class="task-overview-stats">
-      <div class="overview-stat"><span>执行间隔</span><strong class="status-value ${intervalClass}">${escapeHtml(intervalText)}</strong></div>
-      <div class="overview-stat"><span>最近成功运行时间</span><strong class="status-value ${lastSuccessClass}">${escapeHtml(lastSuccessText)}</strong></div>
+      <div class="overview-stat"><span>执行间隔</span><strong data-status-value="interval" class="status-value ${intervalClass}">${escapeHtml(intervalText)}</strong></div>
+      <div class="overview-stat"><span>最近成功运行时间</span><strong data-status-value="last-success" class="status-value ${lastSuccessClass}">${escapeHtml(lastSuccessText)}</strong></div>
       <div class="overview-stat"><span>最后运行时间</span><strong id="lastRunTime" class="status-value ${lastRunClass}">${escapeHtml(lastRunTime)}</strong></div>
     </div>
     <details class="config-section">
@@ -413,13 +465,12 @@ function renderTaskDetails() {
         <div class="detail-field"><label>是否启用</label><select id="taskEnabled"><option value="true" ${task.enabled ? "selected" : ""}>启用</option><option value="false" ${!task.enabled ? "selected" : ""}>禁用</option></select></div>
         ${renderDailyQuotaForm(task)}
         ${renderStartDelayForm(task)}
-        ${task.name === "maaend" ? `<div class="detail-field"><label>失败判定时长（分钟）</label><input id="maaendFailureTimeout" type="number" min="1" max="1440" step="1" value="${task.failure_timeout_minutes ?? 15}"></div>` : ""}
         ${renderScriptForm(task)}
         ${renderSkylandAccountForm(task)}
       </div>
     </details>
     <section class="last-run-section"><h3>最后运行情况</h3><div id="lastRunContent" data-task-name="${escapeHtml(task.name)}" class="last-run-content">${renderLatestTaskRun(task.name)}</div></section>
-    <div class="detail-actions"><div class="detail-run-actions"><button class="secondary-button" id="detailRun" title="${isRunning ? "暂停当前任务" : "手动强制运行，可超过每日次数；成功仍计入次数"}">${isRunning ? "⏸ 暂停" : "▶ 强制运行"}</button></div></div>`;
+    <div class="detail-actions"><div class="detail-run-actions"><button class="secondary-button" id="detailRun" title="${isRunning ? "暂停当前任务" : "无论今日次数是否完成都运行；成功才计入每日次数，失败或超时不计数。"}"><span>${isRunning ? "⏸ 暂停" : "▶ 运行"}</span>${isRunning ? "" : renderHelpIcon("无论今日次数是否完成都运行；成功才计入每日次数，失败或超时不计数。")}</button></div></div>`;
   content.scrollTop = detailScrollPositions[task.name] || 0;
   const lastRunContent = document.getElementById("lastRunContent");
   restoreLastRunScroll(lastRunContent, task.name);
@@ -431,10 +482,15 @@ function renderTaskDetails() {
       taskConfigOpenByName[task.name] = configSection.open;
     });
   }
-  document.getElementById("detailRun").title = isRunning
+  const detailRunButton = document.getElementById("detailRun");
+  detailRunButton.title = isRunning
     ? "暂停当前任务"
-    : "手动强制运行，可超过每日次数；成功仍计入次数";
-  document.getElementById("detailRun").onclick = () => (isRunning ? stopTask(task.name) : runTask(task.name, true));
+    : "无论今日次数是否完成都运行；成功才计入每日次数，失败或超时不计数。";
+  detailRunButton.querySelector(".inline-help")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  detailRunButton.onclick = () => (isRunning ? stopTask(task.name) : runTask(task.name, true));
   content.querySelectorAll(".config-section input, .config-section select").forEach((field) => {
     field.addEventListener("input", () => queueAutosave("task", saveTask));
     field.addEventListener("change", () => queueAutosave("task", saveTask, 0));
@@ -635,9 +691,6 @@ async function saveTask() {
     patch.daily_success_limit = Number(document.getElementById("taskDailyLimit").value);
   }
   if (task.requires_script) patch.script_path = document.getElementById("scriptPath").value.trim();
-  if (task.name === "maaend") {
-    patch.failure_timeout_minutes = Number(document.getElementById("maaendFailureTimeout").value);
-  }
   if (task.name === "skyland_sign") {
     const account = { phone: document.getElementById("skylandPhone").value.trim() };
     const password = document.getElementById("skylandPassword").value;
@@ -1203,44 +1256,76 @@ document.querySelectorAll(".pane-resizer").forEach((resizer) => {
 });
 
 const taskTableElement = document.getElementById("taskTable");
-taskTableElement.addEventListener("dragstart", (event) => {
-  const item = event.target.closest(".task-item");
-  if (!item || !event.target.closest(".task-drag-handle")) {
-    event.preventDefault();
-    return;
-  }
+taskTableElement.addEventListener("pointerdown", (event) => {
+  const handle = event.target.closest(".task-drag-handle");
+  const item = handle?.closest(".task-item");
+  if (!item || event.button !== 0) return;
+  event.preventDefault();
   draggedTaskName = item.dataset.task;
-  item.classList.add("dragging");
-  event.dataTransfer.effectAllowed = "move";
-  event.dataTransfer.setData("text/plain", draggedTaskName);
+  taskDragPointerId = event.pointerId;
+  taskDragOriginY = event.clientY;
+  taskDragActive = false;
+  try { handle.setPointerCapture(event.pointerId); } catch {}
 });
-taskTableElement.addEventListener("dragover", (event) => {
-  const target = event.target.closest(".task-item");
-  if (!draggedTaskName || !target || target.dataset.task === draggedTaskName) return;
-  event.preventDefault();
-  taskTableElement.querySelectorAll(".task-item.drop-target").forEach((item) => item.classList.remove("drop-target"));
-  target.classList.add("drop-target");
-});
-taskTableElement.addEventListener("drop", async (event) => {
-  const target = event.target.closest(".task-item");
-  if (!draggedTaskName || !target || target.dataset.task === draggedTaskName) return;
-  event.preventDefault();
-  const order = (currentState?.tasks || []).map((task) => task.name);
-  const from = order.indexOf(draggedTaskName);
-  const to = order.indexOf(target.dataset.task);
-  if (from < 0 || to < 0) return;
-  const [moved] = order.splice(from, 1);
-  const rect = target.getBoundingClientRect();
-  let insertAt = to + (event.clientY > rect.top + rect.height / 2 ? 1 : 0);
-  if (from < insertAt) insertAt -= 1;
-  order.splice(insertAt, 0, moved);
+
+function resetTaskDrag() {
   draggedTaskName = null;
-  await persistTaskOrder(order);
-});
-taskTableElement.addEventListener("dragend", () => {
-  draggedTaskName = null;
+  taskDragPointerId = null;
+  taskDragActive = false;
   taskTableElement.querySelectorAll(".task-item").forEach((item) => item.classList.remove("dragging", "drop-target"));
+}
+
+document.addEventListener("pointermove", (event) => {
+  if (taskDragPointerId !== event.pointerId || !draggedTaskName) return;
+  if (!taskDragActive && Math.abs(event.clientY - taskDragOriginY) < 4) return;
+  event.preventDefault();
+  taskDragActive = true;
+  [...taskTableElement.querySelectorAll(".task-item")]
+    .find((item) => item.dataset.task === draggedTaskName)
+    ?.classList.add("dragging");
+  const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".task-item");
+  taskTableElement.querySelectorAll(".task-item.drop-target").forEach((item) => item.classList.remove("drop-target"));
+  if (target && target.dataset.task !== draggedTaskName) {
+    target.classList.add("drop-target");
+  }
+});
+
+document.addEventListener("pointerup", async (event) => {
+  if (taskDragPointerId !== event.pointerId || !draggedTaskName) return;
+  const wasDragging = taskDragActive;
+  const sourceName = draggedTaskName;
+  const pointedItem = document.elementFromPoint(event.clientX, event.clientY)?.closest(".task-item");
+  const targetName = pointedItem?.dataset.task || null;
+  let order = (currentState?.tasks || []).map((task) => task.name);
+  const from = order.indexOf(sourceName);
+  const to = order.indexOf(targetName);
+  if (wasDragging && from >= 0 && to >= 0 && from !== to) {
+    const [moved] = order.splice(from, 1);
+    const target = [...taskTableElement.querySelectorAll(".task-item")]
+      .find((item) => item.dataset.task === targetName);
+    const rect = target?.getBoundingClientRect();
+    let insertAt = rect
+      ? to + (event.clientY > rect.top + rect.height / 2 ? 1 : 0)
+      : to;
+    if (from < insertAt) insertAt -= 1;
+    order.splice(insertAt, 0, moved);
+  }
+  resetTaskDrag();
+  if (wasDragging && order.some((name, index) => name !== currentState?.tasks?.[index]?.name)) {
+    await persistTaskOrder(order);
+  } else {
+    renderTaskTable();
+  }
+});
+
+document.addEventListener("pointercancel", (event) => {
+  if (taskDragPointerId !== event.pointerId) return;
+  resetTaskDrag();
   renderTaskTable();
+});
+
+taskTableElement.addEventListener("click", (event) => {
+  if (event.target.closest(".task-drag-handle")) event.stopPropagation();
 });
 
 document.addEventListener("click", (event) => {

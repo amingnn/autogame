@@ -187,7 +187,7 @@ class DesktopBridge:
                 return {
                     "ok": True,
                     "accepted": False,
-                    "message": "当前周期没有可运行次数",
+                    "message": "今日没有剩余次数可运行",
                 }
             accepted = self._backend.start_batch(action or None, force=False)
             return {
