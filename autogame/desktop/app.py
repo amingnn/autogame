@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Coroutine
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from ctypes import wintypes
@@ -16,6 +17,7 @@ from autogame.config import Config
 from autogame.desktop.bridge import DesktopBridge
 from autogame.logger import mlog
 from autogame.notify import clear_report, push_wechat, report_sections
+from autogame.report_time import format_report_datetime
 from autogame.runtime.power import PowerController
 from autogame.runtime.volume import RuntimeMuteController
 from autogame.task_manager import TaskManager
@@ -200,6 +202,7 @@ class DesktopBackend:
             clear_report()
         mute_controller = RuntimeMuteController()
         started_at = time.monotonic()
+        batch_started_at = datetime.now(tz=timezone.utc)
         mlog.info("桌面批量运行开始：{}", "、".join(targets))
         try:
             if config.system.mute_during_automation:
@@ -289,6 +292,7 @@ class DesktopBackend:
             return
 
         results = [manager.get_task_result(name) for name in targets]
+        batch_finished_at = datetime.now(tz=timezone.utc)
         completed_count = sum(result["state"] == "completed" for result in results)
         mlog.info("桌面批量运行结束：{}/{} 个任务成功", completed_count, len(targets))
         if should_send_server_chan:
@@ -298,6 +302,8 @@ class DesktopBackend:
                     int(time.monotonic() - started_at),
                     action,
                     config.system.completion_action_delay_seconds,
+                    started_at=batch_started_at,
+                    finished_at=batch_finished_at,
                 )
             )
             await asyncio.to_thread(push_wechat, config.system.server_chan_key)
@@ -339,6 +345,8 @@ class DesktopBackend:
         elapsed_seconds: int,
         completion_action: str,
         completion_action_delay_seconds: int,
+        started_at: datetime | None = None,
+        finished_at: datetime | None = None,
     ) -> list[str]:
         """为桌面“全部开始”构造 Server 酱报告。"""
 
@@ -349,7 +357,14 @@ class DesktopBackend:
             "cooldown": "次数已满",
             "disabled": "已关闭",
         }
-        summary = ["任务总结", "任务列表："]
+        summary = ["任务总结"]
+        start_text = format_report_datetime(started_at)
+        finish_text = format_report_datetime(finished_at)
+        if start_text:
+            summary.append(f"开始时间：{start_text}")
+        if finish_text:
+            summary.append(f"结束时间：{finish_text}")
+        summary.append("任务列表：")
         details: list[str] = []
         for result in results:
             name = str(result["name"])
@@ -358,7 +373,17 @@ class DesktopBackend:
             minutes, seconds = divmod(elapsed, 60)
             duration = f"{minutes} 分 {seconds} 秒"
             lines = [str(line) for line in result.get("lines", [])]
-            summary.append(f"- {name}：{state}（用时 {duration}）")
+            error = result.get("error")
+            error_suffix = (
+                f"，原因：{error}"
+                if (
+                    name == "maaend"
+                    and error
+                    and str(result["state"]) in {"failed", "timed_out"}
+                )
+                else ""
+            )
+            summary.append(f"- {name}：{state}（用时 {duration}{error_suffix}）")
             body = [f"{name}：{state} ({duration})", *lines]
             error = result.get("error")
             if error:

@@ -6,6 +6,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from autogame.report_time import to_beijing_time
 from autogame.tasks.core.process_script import (
     LogObservation,
     ProcessScriptAdapter,
@@ -61,8 +62,11 @@ class MaaAdapter(ProcessScriptAdapter):
             timestamp = None
             if timestamp_match:
                 try:
-                    timestamp = datetime.strptime(
-                        timestamp_match.group("timestamp"), "%Y-%m-%d %H:%M:%S.%f"
+                    timestamp = to_beijing_time(
+                        datetime.strptime(
+                            timestamp_match.group("timestamp"),
+                            "%Y-%m-%d %H:%M:%S.%f",
+                        )
                     )
                 except ValueError:
                     pass
@@ -90,22 +94,30 @@ class MaaAdapter(ProcessScriptAdapter):
 
             if "任务已全部完成" in message or "All tasks completed" in message:
                 completed = True
-                messages.append(TaskLogLine(key, "任务已全部完成"))
+                messages.append(
+                    TaskLogLine(key, "任务已全部完成", event_at=timestamp)
+                )
             elif "任务出错" in message:
                 self._failed_task_count += 1
                 detail = self._extract_detail(message, "任务出错")
-                messages.append(TaskLogLine(key, f"[ERR] 任务出错: {detail}"))
+                messages.append(
+                    TaskLogLine(
+                        key,
+                        f"[ERR] 任务出错: {detail}",
+                        event_at=timestamp,
+                    )
+                )
             elif "任务跳过" in message:
-                messages.append(TaskLogLine(key, f"[SKIP] {message}"))
+                messages.append(
+                    TaskLogLine(key, f"[SKIP] {message}", event_at=timestamp)
+                )
             elif "完成任务" in message:
                 self._successful_task_count += 1
                 task_match = re.search(r"完成任务: (?P<task>.+)$", message)
                 task_name = task_match.group("task").strip() if task_match else ""
                 details: list[str] = []
                 if task_name.startswith("剿灭") or task_name.startswith("活动关"):
-                    started_at = self._task_started_at.pop(task_name, None)
-                    if timestamp and started_at:
-                        details.append(f"用时 {self._format_duration(timestamp - started_at)}")
+                    self._task_started_at.pop(task_name, None)
                     if task_name.startswith("活动关") and self._activity_stage:
                         details.insert(0, self._activity_stage)
                     if task_name.startswith("活动关"):
@@ -118,12 +130,12 @@ class MaaAdapter(ProcessScriptAdapter):
                     if detail:
                         details.insert(0, detail)
                 enriched = f"{message}（{'，'.join(details)}）" if details else message
-                messages.append(TaskLogLine(key, enriched))
+                messages.append(TaskLogLine(key, enriched, event_at=timestamp))
             elif "专精等级" in message:
                 mastery = message
                 if self._previous_message and "专精等级" not in self._previous_message:
                     mastery = f"{self._previous_message}，{message}"
-                messages.append(TaskLogLine(key, mastery))
+                messages.append(TaskLogLine(key, mastery, event_at=timestamp))
             self._previous_message = message
 
         failure_message = None
@@ -153,13 +165,3 @@ class MaaAdapter(ProcessScriptAdapter):
 
         detail = message.split(marker, 1)[1].lstrip("：: ")
         return detail or "未提供错误说明"
-
-    @staticmethod
-    def _format_duration(duration) -> str:
-        """用短格式展示 MAA 任务实际开始到完成的耗时。"""
-
-        seconds = max(0, int(duration.total_seconds()))
-        minutes, seconds = divmod(seconds, 60)
-        if minutes:
-            return f"{minutes}分{seconds}秒" if seconds else f"{minutes}分"
-        return f"{seconds}秒"

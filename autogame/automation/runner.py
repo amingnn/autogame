@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from autogame.config import Config
 from autogame.logger import mlog
 from autogame.notify import clear_report, push_wechat, report_sections
+from autogame.report_time import format_report_datetime
 from autogame.runtime.execution_lock import ExecutionLock
 from autogame.runtime.power import PowerController
 from autogame.runtime.volume import RuntimeMuteController
@@ -170,7 +171,8 @@ class AutomationRunner:
                 mute_controller.restore()
                 lease.release()
 
-        elapsed = int((datetime.now(tz=timezone.utc) - started_at).total_seconds())
+        finished_at = datetime.now(tz=timezone.utc)
+        elapsed = int((finished_at - started_at).total_seconds())
         results = [self.manager.get_task_result(name) for name in targets]
         all_succeeded = bool(targets) and all(
             result["state"] == "completed" for result in results
@@ -182,6 +184,8 @@ class AutomationRunner:
             completion_action_enabled=(
                 bool(targets) and self.completion_action != "none"
             ),
+            started_at=started_at,
+            finished_at=finished_at,
         )
         report_sections(notification_sections)
 
@@ -232,6 +236,8 @@ class AutomationRunner:
         elapsed_seconds: int,
         timed_out: bool,
         completion_action_enabled: bool,
+        started_at: datetime | None = None,
+        finished_at: datetime | None = None,
     ) -> list[str]:
         """生成需要分别包装为 Markdown 代码块的通知段落。"""
 
@@ -260,7 +266,14 @@ class AutomationRunner:
         task_names.extend(
             name for name in results_by_name if name not in self.config.tasks
         )
-        summary_section = ["任务总结", "任务列表："]
+        summary_section = ["任务总结"]
+        start_text = format_report_datetime(started_at)
+        finish_text = format_report_datetime(finished_at)
+        if start_text:
+            summary_section.append(f"开始时间：{start_text}")
+        if finish_text:
+            summary_section.append(f"结束时间：{finish_text}")
+        summary_section.append("任务列表：")
         for name in task_names:
             result = results_by_name.get(name)
             if result is not None:
@@ -271,6 +284,13 @@ class AutomationRunner:
                 duration = self._format_duration(float(result["elapsed_seconds"]))
                 error_count = self._count_error_lines(result.get("lines", ()))
                 error_suffix = f"，有 {error_count} 个 [ERR]" if error_count else ""
+                error = result.get("error")
+                if (
+                    name == "maaend"
+                    and error
+                    and str(result["state"]) in {"failed", "timed_out"}
+                ):
+                    error_suffix += f"，原因：{error}"
                 summary_section.append(
                     f"- {name}：{state}（用时 {duration}{error_suffix}）"
                 )

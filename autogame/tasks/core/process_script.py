@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
 from autogame.logger import get_task_logger
+from autogame.report_time import format_report_clock
 from autogame.runtime.log_reader import IncrementalLogReader
 from autogame.runtime.process import (
     ProcessHandle,
@@ -45,6 +47,7 @@ class TaskLogLine:
     key: str
     message: str
     reportable: bool = True
+    event_at: datetime | None = None
 
 
 @dataclass
@@ -71,6 +74,7 @@ class LogObservation:
     completion_started: bool = False
     completion_seen: bool = False
     failure_message: str | None = None
+    stop_process: bool = False
     messages: tuple[TaskLogLine, ...] = ()
 
 
@@ -166,9 +170,14 @@ class ProcessScriptAdapter:
             handle.logged_lines.add(item.key)
             task_log.info("{}", item.message)
             if item.reportable:
-                report_lines.append(item.message)
+                event_time = format_report_clock(item.event_at)
+                report_lines.append(
+                    f"{event_time} {item.message}" if event_time else item.message
+                )
 
         if handle.failure_message:
+            if observation.stop_process:
+                await self.stop(context, handle)
             return AdapterResult(
                 "failed",
                 handle.failure_message,

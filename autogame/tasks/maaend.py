@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
 from autogame.logger import get_task_logger
+from autogame.report_time import to_beijing_time
 from autogame.tasks.core.base import StartResult, TaskContext
 from autogame.tasks.core.process_script import (
     LogObservation,
@@ -38,6 +40,13 @@ class MaaEndAdapter(ProcessScriptAdapter):
     _timestamp_pattern = re.compile(
         r"(?:^|\[)(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)"
     )
+    _maintenance_date_pattern = re.compile(
+        r"(?<!\d)(?P<year>20\d{2})[/-](?P<month>\d{1,2})[/-](?P<day>\d{1,2})(?!\d)"
+    )
+    _maintenance_time_pattern = re.compile(
+        r"(?<!\d)(?P<hour>[01]?\d|2[0-3]):(?P<minute>[0-5]\d)(?!\d)"
+    )
+    _maintenance_message = "服务器正在维护中"
 
     def __init__(self, failure_timeout_minutes: int = 15) -> None:
         super().__init__(
@@ -184,6 +193,8 @@ class MaaEndAdapter(ProcessScriptAdapter):
         completion_started = False
         completion_seen = False
         failure_message = None
+        maintenance_detected = False
+        last_event_at: datetime | None = None
         messages: list[TaskLogLine] = []
 
         ordered_records = self._sort_records(records)
@@ -209,6 +220,19 @@ class MaaEndAdapter(ProcessScriptAdapter):
             )
 
         for _, line in ordered_records:
+            if self._maintenance_message in line:
+                activity = True
+                maintenance_detected = True
+                failure_message = self._maintenance_failure_message(line)
+                messages.append(
+                    TaskLogLine(
+                        f"server-maintenance:{line}",
+                        failure_message,
+                        reportable=False,
+                    )
+                )
+                break
+
             if "检测到电脑处于锁屏状态" in line:
                 activity = True
                 failure_message = (
@@ -248,6 +272,9 @@ class MaaEndAdapter(ProcessScriptAdapter):
             event = self._task_event_pattern.search(line)
             if event:
                 action, payload = event.groups()
+                event_at = self._parse_event_time(line)
+                if event_at is not None:
+                    last_event_at = event_at
                 try:
                     details = json.loads(payload)
                 except json.JSONDecodeError:
@@ -277,6 +304,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
                             TaskLogLine(
                                 event_key,
                                 f"任务开始: {label}",
+                                reportable=False,
                             )
                         )
                 elif action == "Succeeded":
@@ -293,7 +321,13 @@ class MaaEndAdapter(ProcessScriptAdapter):
                     else:
                         if is_primary:
                             self._terminal_task_ids.add(task_id)
-                        messages.append(TaskLogLine(event_key, f"任务完成: {label}"))
+                        messages.append(
+                            TaskLogLine(
+                                event_key,
+                                f"任务完成: {label}",
+                                event_at=event_at,
+                            )
+                        )
                 else:
                     if is_primary:
                         # MaaEnd 的单个 Tasker 任务失败不代表整轮 MaaEnd 失败。
@@ -301,7 +335,13 @@ class MaaEndAdapter(ProcessScriptAdapter):
                         self._terminal_task_ids.add(task_id)
                         self._failed_task_ids.add(task_id)
                     if not is_control:
-                        messages.append(TaskLogLine(event_key, f"[ERR] 任务出错: {label}"))
+                        messages.append(
+                            TaskLogLine(
+                                event_key,
+                                f"[ERR] 任务出错: {label}",
+                                event_at=event_at,
+                            )
+                        )
                 continue
 
             if self._is_detail_line(line):
@@ -315,7 +355,11 @@ class MaaEndAdapter(ProcessScriptAdapter):
             and self._primary_task_ids <= self._terminal_task_ids
         )
         completed = business_completed or completion_seen
-        if business_completed and not self._completion_logged:
+        if (
+            business_completed
+            and not self._completion_logged
+            and not maintenance_detected
+        ):
             failed_count = len(self._failed_task_ids & self._primary_task_ids)
             suffix = f"，包含 {failed_count} 个子任务错误" if failed_count else ""
             if failed_count == len(self._primary_task_ids):
@@ -327,6 +371,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
                 TaskLogLine(
                     "primary-complete",
                     f"业务阶段完成：{len(self._primary_task_ids)} 个前段任务已进入终态{suffix}",
+                    event_at=last_event_at,
                 )
             )
             self._completion_logged = True
@@ -336,8 +381,57 @@ class MaaEndAdapter(ProcessScriptAdapter):
             completion_started=completion_started,
             completion_seen=completed,
             failure_message=failure_message,
+            stop_process=maintenance_detected,
             messages=tuple(messages),
         )
+
+    @classmethod
+    def _maintenance_failure_message(cls, line: str) -> str:
+        """从维护提示的 OCR 文本中提取预计结束时间。"""
+
+        maintenance_tail = line.split(cls._maintenance_message, 1)[1]
+        date_match = cls._maintenance_date_pattern.search(maintenance_tail)
+        if not date_match:
+            return "MaaEnd 检测到服务器正在维护中"
+
+        time_match = cls._maintenance_time_pattern.search(
+            maintenance_tail[date_match.end() :]
+        )
+        if not time_match:
+            return "MaaEnd 检测到服务器正在维护中"
+
+        try:
+            end_at = datetime(
+                int(date_match.group("year")),
+                int(date_match.group("month")),
+                int(date_match.group("day")),
+                int(time_match.group("hour")),
+                int(time_match.group("minute")),
+            )
+        except ValueError:
+            return "MaaEnd 检测到服务器正在维护中"
+
+        return (
+            "MaaEnd 检测到服务器正在维护中，预计于 "
+            f"{end_at:%Y-%m-%d %H:%M} (UTC+8) 结束"
+        )
+
+    @classmethod
+    def _parse_event_time(cls, line: str) -> datetime | None:
+        """解析 MaaEnd 日志前缀中的事件时间。"""
+
+        match = cls._timestamp_pattern.search(line)
+        if not match:
+            return None
+        timestamp = match.group(1)
+        try:
+            try:
+                parsed = datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S.%f")
+            except ValueError:
+                parsed = datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+        return to_beijing_time(parsed)
 
     def _inactivity_outcome(
         self,
@@ -398,7 +492,6 @@ class MaaEndAdapter(ProcessScriptAdapter):
                 "检查物资",
                 "不匹配",
                 "价格变动较大",
-                "任务开始:",
                 "任务完成:",
             )
         ) or bool(re.search(r"\d+\s*>=\s*\d+", cleaned))
