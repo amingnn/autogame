@@ -41,12 +41,15 @@ class MaaEndAdapter(ProcessScriptAdapter):
         r"(?:^|\[)(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)"
     )
     _maintenance_date_pattern = re.compile(
-        r"(?<!\d)(?P<year>20\d{2})[/-](?P<month>\d{1,2})[/-](?P<day>\d{1,2})(?!\d)"
+        r"(?<!\d)(?P<year>20\d{2})\s*[./-]\s*(?P<month>\d{1,2})\s*[./-]\s*(?P<day>\d{1,2})(?!\d)"
     )
     _maintenance_time_pattern = re.compile(
         r"(?<!\d)(?P<hour>[01]?\d|2[0-3]):(?P<minute>[0-5]\d)(?!\d)"
     )
-    _maintenance_message = "服务器正在维护中"
+    _maintenance_node = "__ScenePrivateLoginMaintenance"
+    _recognition_success = re.compile(
+        r"\[(?:msg|message)=Node\.Recognition\.Succeeded\]\s+\[(?:details|details_json)=(\{.*\})\]"
+    )
 
     def __init__(self, failure_timeout_minutes: int = 15) -> None:
         super().__init__(
@@ -220,10 +223,11 @@ class MaaEndAdapter(ProcessScriptAdapter):
             )
 
         for _, line in ordered_records:
-            if self._maintenance_message in line:
+            maintenance = self._maintenance_failure_message(line)
+            if maintenance is not None:
                 activity = True
                 maintenance_detected = True
-                failure_message = self._maintenance_failure_message(line)
+                failure_message = maintenance
                 messages.append(
                     TaskLogLine(
                         f"server-maintenance:{line}",
@@ -386,16 +390,42 @@ class MaaEndAdapter(ProcessScriptAdapter):
         )
 
     @classmethod
-    def _maintenance_failure_message(cls, line: str) -> str:
-        """从维护提示的 OCR 文本中提取预计结束时间。"""
+    def _maintenance_failure_message(cls, line: str) -> str | None:
+        """只采信维护弹窗节点识别成功的事件，从实际 OCR 结果提取结束时间。"""
 
-        maintenance_tail = line.split(cls._maintenance_message, 1)[1]
-        date_match = cls._maintenance_date_pattern.search(maintenance_tail)
+        if cls._maintenance_node not in line:
+            return None
+        match = cls._recognition_success.search(line)
+        if not match:
+            return None
+        try:
+            event = json.loads(match[1])
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(event, dict) or event.get("name") != cls._maintenance_node:
+            return None
+
+        # 此节点同时验证维护文字和确认按钮。expected 中的文字在识别失败时也会打印。
+        recognition = event.get("reco_details") or {}
+        children = recognition.get("detail") if isinstance(recognition, dict) else None
+        ocr_words: list[str] = []
+        for child in children if isinstance(children, list) else ():
+            if not isinstance(child, dict) or child.get("name") != cls._maintenance_node + "Text":
+                continue
+            detail = child.get("detail")
+            words = detail.get("all") if isinstance(detail, dict) else None
+            if isinstance(words, list):
+                ocr_words.extend(
+                    word["text"] for word in words
+                    if isinstance(word, dict) and isinstance(word.get("text"), str)
+                )
+        ocr_text = " ".join(ocr_words)
+        date_match = cls._maintenance_date_pattern.search(ocr_text)
         if not date_match:
             return "MaaEnd 检测到服务器正在维护中"
 
         time_match = cls._maintenance_time_pattern.search(
-            maintenance_tail[date_match.end() :]
+            ocr_text[date_match.end() :]
         )
         if not time_match:
             return "MaaEnd 检测到服务器正在维护中"

@@ -57,6 +57,7 @@ class SystemConfig(BaseModel):
     automation_timeout_minutes: int = Field(default=90, gt=0, le=10080)
     automation_start_delay_seconds: int = Field(default=10, ge=0, le=3600)
     task_execution_mode: Literal["parallel", "sequential"] = "parallel"
+    stop_processes_after_completion: bool = True
     completion_action: Literal["shutdown", "sleep", "none", "hibernate"] = "sleep"
     completion_action_delay_seconds: int = Field(default=60, ge=0, le=86400)
     mute_during_automation: bool = True

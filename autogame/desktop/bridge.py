@@ -202,16 +202,28 @@ class DesktopBridge:
         """停止桌面模式当前启动的全部任务及其进程树。"""
 
         try:
-            cancel_batch = getattr(self._backend, "cancel_batch", None)
-            if callable(cancel_batch):
-                cancel_batch()
-            stopped = self._backend.submit(
-                self._backend.manager.stop_active_tasks("用户点击全部停止")
-            )
+            stopped, _ = self._backend.submit(self._backend.stop_batch())
             return {
                 "ok": True,
                 "stopped": stopped,
                 "message": f"已停止 {stopped} 个运行中的任务",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def stop_target_processes(self) -> dict[str, object]:
+        """取消桌面批次，关闭全部目标进程。"""
+
+        try:
+            stopped, remaining = self._backend.submit(self._backend.stop_batch(close_processes=True))
+            message = f"已停止 {stopped} 个目标进程"
+            if remaining:
+                message += "；未能停止：" + "、".join(remaining)
+            return {
+                "ok": True,
+                "stopped": stopped,
+                "remaining": list(remaining),
+                "message": message,
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}

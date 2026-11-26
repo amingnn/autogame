@@ -21,6 +21,7 @@ from autogame.runtime.process import (
     find_processes,
     process_is_running,
     start_process,
+    stop_processes_by_name,
 )
 from autogame.runtime.state_store import StateStore
 from autogame.tasks.core.base import TaskContext
@@ -77,6 +78,38 @@ class RuntimeTests(unittest.TestCase):
             result = find_processes("MaaEnd.exe", expected)
 
         self.assertEqual(result, [matching])
+
+    def test_stop_processes_by_name_uses_exact_names_and_verifies_exit(self) -> None:
+        target = SimpleNamespace(pid=101, info={"name": "Endfield.exe"})
+        unrelated = SimpleNamespace(pid=102, info={"name": "cloudmusic.exe"})
+
+        with (
+            patch(
+                "autogame.runtime.process.psutil.process_iter",
+                side_effect=[[target, unrelated], []],
+            ),
+            patch("autogame.runtime.process._terminate_process_tree") as terminate,
+        ):
+            stopped, remaining = stop_processes_by_name(["Endfield.exe"])
+
+        self.assertEqual(stopped, 1)
+        self.assertEqual(remaining, ())
+        terminate.assert_called_once_with(target)
+
+    def test_stop_processes_by_name_reports_remaining_target(self) -> None:
+        target = SimpleNamespace(pid=101, info={"name": "MaaEnd.exe"})
+
+        with (
+            patch(
+                "autogame.runtime.process.psutil.process_iter",
+                side_effect=[[target], [target]],
+            ),
+            patch("autogame.runtime.process._terminate_process_tree"),
+        ):
+            stopped, remaining = stop_processes_by_name(["MaaEnd.exe"])
+
+        self.assertEqual(stopped, 0)
+        self.assertEqual(remaining, ("MaaEnd.exe (PID 101)",))
 
     def test_process_lookup_ignores_process_that_exits_during_lookup(self) -> None:
         class VanishedProcess:
@@ -349,7 +382,7 @@ class RuntimeTests(unittest.TestCase):
         report_lines = [item.message for item in observation.messages if item.reportable]
         self.assertEqual(
             report_lines,
-            ["任务开始: CreditShoppingMain", "任务完成: CreditShoppingMain"],
+            ["任务完成: CreditShoppingMain"],
         )
         self.assertFalse(observation.completion_seen)
 
@@ -611,7 +644,7 @@ class ProcessAdapterTests(unittest.IsolatedAsyncioTestCase):
         start_process.assert_awaited_once_with(
             script_path,
             "MAA.exe",
-            15.0,
+            60.0,
             allow_existing=False,
             restart_existing=True,
             launch_via_shell=False,

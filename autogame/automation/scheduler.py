@@ -26,6 +26,7 @@ CONFIG_FIELD_LABELS = {
     "automation_timeout_minutes": "自动化超时（分钟）",
     "automation_start_delay_seconds": "启动前等待（秒）",
     "task_execution_mode": "任务执行方式",
+    "stop_processes_after_completion": "完成后停止全部进程",
     "completion_action": "完成后动作",
     "completion_action_delay_seconds": "完成后动作延时（秒）",
     "mute_during_automation": "运行时静音",

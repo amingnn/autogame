@@ -18,6 +18,8 @@ from autogame.desktop.bridge import DesktopBridge
 from autogame.logger import mlog
 from autogame.notify import clear_report, push_wechat, report_sections
 from autogame.report_time import format_report_datetime
+from autogame.runtime.completion import stop_completion_processes
+from autogame.runtime.execution_lock import ExecutionLease, ExecutionLock
 from autogame.runtime.power import PowerController
 from autogame.runtime.volume import RuntimeMuteController
 from autogame.task_manager import TaskManager
@@ -65,6 +67,9 @@ class DesktopBackend:
         self._batch_cancel_requested = threading.Event()
         self._batch_cancel_event: asyncio.Event | None = None
         self._batch_target_names: set[str] = set()
+        self._instance_lock = ExecutionLock(config.paths.lock_dir)
+        self._batch_lease: ExecutionLease | None = None
+        self._stop_lock = asyncio.Lock()
         self._power = PowerController()
 
     @property
@@ -118,7 +123,7 @@ class DesktopBackend:
         """在后台循环中启动桌面任务，不阻塞页面调用。"""
 
         async def launch() -> bool:
-            if self._batch_running:
+            if self._batch_running or self._stop_lock.locked():
                 return False
             if completion_action not in {
                 None,
@@ -128,6 +133,9 @@ class DesktopBackend:
                 "shutdown",
             }:
                 raise ValueError("无效的完成后动作")
+            self._batch_lease = self._instance_lock.acquire("automation-instance")
+            if self._batch_lease is None:
+                raise RuntimeError("另一个自动化批次正在运行，请等待其结束")
             self._batch_cancel_requested.clear()
             self._batch_cancel_event = asyncio.Event()
             self._batch_running = True
@@ -166,6 +174,31 @@ class DesktopBackend:
 
         if self._batch_running and self._batch_target_names == {task_name}:
             self.cancel_batch()
+
+    async def stop_batch(self, *, close_processes: bool = False) -> tuple[int, tuple[str, ...]]:
+        """取消当前桌面批次；在最后一个启动请求返回后再清理目标。"""
+
+        async with self._stop_lock:
+            lease = self._batch_lease
+            if close_processes and lease is None:
+                lease = self._instance_lock.acquire("automation-instance")
+                if lease is None:
+                    raise RuntimeError("另一个自动化实例正在运行，未关闭其目标进程")
+            try:
+                self.cancel_batch()
+                reason = "用户立即停止目标进程" if close_processes else "用户点击全部停止"
+                stopped = await self.manager.stop_active_tasks(reason)
+                if self._batch_task and not self._batch_task.done():
+                    await self._batch_task
+                # 停止请求可能正好到达 adapter.start() 注册进程句柄之前。
+                stopped += await self.manager.stop_active_tasks(reason)
+                if close_processes:
+                    return await asyncio.to_thread(stop_completion_processes)
+                return stopped, ()
+            finally:
+                if lease is not None:
+                    lease.release()
+                    self._batch_lease = None
 
     async def _run_batch(
         self,
@@ -230,6 +263,8 @@ class DesktopBackend:
                         force=force,
                         allow_over_quota=allow_over_quota,
                     )
+                    if self._batch_cancel_requested.is_set():
+                        break
                     remaining = max(
                         0.0,
                         timeout_seconds - (time.monotonic() - started_at),
@@ -270,6 +305,8 @@ class DesktopBackend:
                 except asyncio.TimeoutError:
                     await manager.timeout_tasks(set(targets))
                 else:
+                    if self._batch_cancel_requested.is_set():
+                        return
                     remaining = max(
                         0.0,
                         timeout_seconds - (time.monotonic() - started_at),
@@ -291,6 +328,14 @@ class DesktopBackend:
             mlog.info("桌面批量运行已停止，不执行完成后动作")
             return
 
+        if task_names is not None:
+            return
+        if config.system.stop_processes_after_completion:
+            await asyncio.to_thread(stop_completion_processes)
+        if self._batch_cancel_requested.is_set():
+            mlog.info("桌面批量运行已停止，跳过剩余完成后动作")
+            return
+
         results = [manager.get_task_result(name) for name in targets]
         batch_finished_at = datetime.now(tz=timezone.utc)
         completed_count = sum(result["state"] == "completed" for result in results)
@@ -302,6 +347,7 @@ class DesktopBackend:
                     int(time.monotonic() - started_at),
                     action,
                     config.system.completion_action_delay_seconds,
+                    stop_processes_after_completion=config.system.stop_processes_after_completion,
                     started_at=batch_started_at,
                     finished_at=batch_finished_at,
                 )
@@ -313,8 +359,11 @@ class DesktopBackend:
             and not config.system.server_chan_key
         ):
             mlog.warning("已启用 Server 酱通知，但未配置推送 Key")
+        if self._batch_cancel_requested.is_set():
+            mlog.info("桌面批量运行已停止，跳过电源动作")
+            return
         if action == "none":
-            mlog.info("完成后动作设为不执行")
+            mlog.info("电源动作设为不执行")
             return
         await self._power.execute(
             action,
@@ -347,6 +396,7 @@ class DesktopBackend:
         completion_action_delay_seconds: int,
         started_at: datetime | None = None,
         finished_at: datetime | None = None,
+        stop_processes_after_completion: bool = False,
     ) -> list[str]:
         """为桌面“全部开始”构造 Server 酱报告。"""
 
@@ -392,19 +442,25 @@ class DesktopBackend:
 
         minutes, seconds = divmod(max(0, elapsed_seconds), 60)
         summary.append(f"总用时：{minutes} 分 {seconds} 秒")
-        if completion_action == "none":
-            summary.append("完成后动作：不执行")
-        else:
-            summary.append(
-                f"完成后动作：{completion_action}，延迟 "
-                f"{completion_action_delay_seconds} 秒"
+        completion_steps: list[str] = []
+        if stop_processes_after_completion:
+            completion_steps.append("停止全部进程")
+        if completion_action != "none":
+            completion_steps.append(
+                f"{completion_action}，延迟 {completion_action_delay_seconds} 秒"
             )
+        summary.append(
+            "完成后动作：" + (" → ".join(completion_steps) if completion_steps else "不执行")
+        )
         return ["\n".join(summary), *details]
 
     def _batch_task_finished(self, task: asyncio.Task[None]) -> None:
         """回收后台批量任务并记录未处理异常。"""
 
         self._batch_running = False
+        if self._batch_lease is not None and not self._stop_lock.locked():
+            self._batch_lease.release()
+            self._batch_lease = None
         self._batch_target_names.clear()
         if task.cancelled():
             return

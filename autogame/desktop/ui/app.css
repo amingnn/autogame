@@ -673,6 +673,11 @@ body.is-pane-resizing, body.is-pane-resizing * { cursor: col-resize !important; 
 .last-run-entry { display:grid; grid-template-columns:52px minmax(0,1fr); gap:10px; color:#4c5c56; font-size:12px; line-height:1.45; }
 .last-run-entry time { color:#89928e; font:11px Consolas,"Microsoft YaHei",monospace; }
 .last-run-entry span { min-width:0; overflow-wrap:anywhere; }
+.last-run-entry .log-message.subtask-status.status-green { color:var(--green); }
+.last-run-entry .log-message.subtask-status.status-blue { color:var(--blue); }
+.last-run-entry .log-message.subtask-status.status-yellow { color:var(--yellow); }
+.last-run-entry .log-message.subtask-status.status-red { color:#a85f59; }
+.last-run-entry .log-message.subtask-status.status-gray { color:var(--muted-text); }
 .last-run-empty { color:var(--muted-text); font-size:12px; }
 .detail-panel > .panel-header h2 { margin:0; }
 .detail-panel > .panel-header .status-badge { flex:0 0 auto; padding:5px 9px; font-size:12px; }
@@ -681,7 +686,11 @@ body.is-pane-resizing, body.is-pane-resizing * { cursor: col-resize !important; 
 .task-overview-stats .overview-stat span { font-size:11px; }
 .task-sidebar .task-global-config select { border-color:#dce4e9; background:transparent; }
 .task-sidebar .task-global-config select:hover,.task-sidebar .task-global-config select:focus { border-color:#c8d8d0; background:transparent; }
-.task-sidebar .task-global-config > label.check-field:not(.one-time-field) { box-sizing:border-box; min-height:34px; padding:6px 8px; border:1px solid #dfe6eb; border-radius:8px; background:transparent; }
+.task-sidebar .task-global-config > label.check-field:not(.one-time-field),
+.stop-process-row { box-sizing:border-box; min-height:34px; padding:6px 8px; border:1px solid #dfe6eb; border-radius:8px; background:transparent; }
+.stop-process-row { display:flex; align-items:center; gap:6px; }
+.task-sidebar .stop-process-row .check-field { min-height:0; padding:0; }
+.stop-process-row .secondary-button { margin-left:auto; min-height:24px; padding:2px 8px; font-size:11px; white-space:nowrap; }
 .schedule-times-layout { display:flex; flex-wrap:wrap; align-items:center; gap:8px; width:min(100%,680px); margin-top:10px; }
 .schedule-times-layout #scheduleTimes { display:contents; }
 .page-scroll .schedule-times { width:auto; max-width:none; margin:0; }

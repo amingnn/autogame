@@ -9,17 +9,6 @@ const stateLabels = {
   timed_out: "已超时",
 };
 
-const stateClasses = {
-  disabled: "status-gray",
-  cooldown: "status-yellow",
-  pending: "status-blue",
-  starting: "status-yellow",
-  running: "status-blue",
-  completed: "status-green",
-  failed: "status-red",
-  timed_out: "status-red",
-};
-
 const taskDisplayNames = {
   skyland_sign: "森空岛签到",
   maa: "MAA",
@@ -42,6 +31,7 @@ const previewState = {
     automation_start_delay_seconds: 10,
     completion_action_delay_seconds: 60,
     automation_timeout_minutes: 40,
+    stop_processes_after_completion: true,
     completion_action: "hibernate",
     mute_during_automation: true,
     server_chan_enabled: false,
@@ -114,6 +104,7 @@ const previewConfigOptions = [
   { path: "system.automation_start_delay_seconds", label: "启动前等待（秒）", value: 10, type: "number" },
   { path: "system.task_execution_mode", label: "任务执行方式", value: "parallel", type: "string" },
   { path: "system.completion_action", label: "完成后动作", value: "hibernate", type: "string" },
+  { path: "system.stop_processes_after_completion", label: "完成后停止进程", value: true, type: "boolean" },
   { path: "system.completion_action_delay_seconds", label: "完成后动作延时（秒）", value: 60, type: "number" },
   { path: "system.mute_during_automation", label: "运行时静音", value: true, type: "boolean" },
   { path: "system.server_chan_enabled", label: "Server 酱通知", value: false, type: "boolean" },
@@ -184,10 +175,7 @@ function parseStatusDate(value) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function beijingDateParts(value = new Date()) {
-  const date = value instanceof Date ? value : parseStatusDate(value);
-  if (!date) return null;
-  const parts = new Intl.DateTimeFormat("en-GB", {
+const beijingFormatter = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Shanghai",
     year: "numeric",
     month: "2-digit",
@@ -195,7 +183,12 @@ function beijingDateParts(value = new Date()) {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-  }).formatToParts(date);
+});
+
+function beijingDateParts(value = new Date()) {
+  const date = value instanceof Date ? value : parseStatusDate(value);
+  if (!date) return null;
+  const parts = beijingFormatter.formatToParts(date);
   return Object.fromEntries(parts.filter((part) => part.type !== "literal").map((part) => [part.type, Number(part.value)]));
 }
 
@@ -216,30 +209,86 @@ function formatStatusDateTime(value) {
   return `${parts.month}月${parts.day}日 ${clock}`;
 }
 
-function dateStatusClass(value) {
-  const parts = beijingDateParts(parseStatusDate(value));
-  if (!parts) return "status-gray";
-  const daysAgo = beijingDayNumber(beijingDateParts(new Date())) - beijingDayNumber(parts);
-  if (daysAgo === 0) return "status-green";
-  if (daysAgo === 1) return "status-blue";
-  if (daysAgo === 2) return "status-yellow";
-  return "status-red";
-}
-
 function formatElapsedHours(value) {
   const date = parseStatusDate(value);
   if (!date) return "—";
   return `${Math.max(0, (Date.now() - date.getTime()) / 3600000).toFixed(1)} 小时`;
 }
 
-function intervalStatusClass(task) {
-  const date = parseStatusDate(task.last_success_at);
-  if (!date) return "status-gray";
-  const elapsedHours = Math.max(0, (Date.now() - date.getTime()) / 3600000);
-  if (elapsedHours > 72) return "status-red";
-  if (elapsedHours > 48) return "status-yellow";
-  if (elapsedHours > 24) return "status-blue";
-  return "status-green";
+function taskTimeStatusClass(task, value, now = new Date()) {
+  const timestamp = parseStatusDate(value);
+  if (!timestamp) return "status-gray";
+  const parts = beijingDateParts(timestamp);
+  const nowParts = beijingDateParts(now);
+  const daysAgo = beijingDayNumber(nowParts) - beijingDayNumber(parts);
+  if (task.name === "skyland_sign") {
+    if (daysAgo <= 0) return "status-green";
+    if (daysAgo === 1) return "status-blue";
+    if (daysAgo === 2) return "status-yellow";
+    return "status-red";
+  }
+  if (now - timestamp < 12 * 3600000) return "status-green";
+  const resets = daysAgo - Number(nowParts.hour < 4) + Number(parts.hour < 4);
+  if (resets < 3) return "status-blue";
+  if (resets < 5) return "status-yellow";
+  return "status-red";
+}
+
+function taskStatusPresentation(task, now = new Date()) {
+  const state = task.state || "pending";
+  const limit = Number(task.daily_success_limit || 0);
+  const count = Number(task.daily_success_count || 0);
+  const quotaFull = limit > 0 && count >= limit;
+
+  if (!task.enabled || state === "disabled") {
+    return { label: "已禁用", className: "status-gray" };
+  }
+  if (["failed", "timed_out"].includes(state)) {
+    return { label: stateLabels[state], className: "status-red" };
+  }
+  if (state === "starting") {
+    return { label: stateLabels.starting, className: "status-yellow" };
+  }
+  if (state === "running") {
+    return { label: stateLabels.running, className: "status-blue" };
+  }
+  if (quotaFull) {
+    return { label: "已完成", className: "status-green" };
+  }
+
+  const ageClass = taskTimeStatusClass(task, task.last_success_at, now);
+  if (ageClass === "status-green") return { label: "已运行", className: ageClass };
+  return {
+    label: "等待执行",
+    className: ageClass === "status-gray" ? "status-blue" : ageClass,
+  };
+}
+
+function taskStatusTooltip(task) {
+  return "次数已满显示绿色“已完成”。次数未满时，最近成功时间为绿色显示“已运行”，蓝、黄、红均显示“等待执行”。没有成功记录时为蓝色。\n"
+    + taskTimeTooltip(task, "最近成功时间")
+    + "\n启动中黄色，运行中蓝色，失败或超时红色，已禁用灰色。";
+}
+
+function taskTimeTooltip(task, fieldLabel) {
+  if (task.name === "skyland_sign") {
+    return `${fieldLabel}按北京时间：今天绿、昨天蓝、前天黄、更早红。无记录为灰色。`;
+  }
+  return `${fieldLabel}距今不足 12 小时为绿，满 12 小时转蓝。自记录时间起，经过第 3 个北京 04:00 转黄，第 5 个转红。无记录为灰色。`;
+}
+
+function taskRunDetailsTooltip() {
+  return "子任务开始或进行中为蓝色，成功为绿色，失败为红色，部分失败的阶段汇总为黄色，跳过或未执行为灰色。";
+}
+
+function subtaskStatusClass(message) {
+  const text = String(message || "");
+  if (/业务阶段完成.*(?:包含\s*[1-9]\d*\s*个子任务错误|子任务错误)/.test(text)) return "status-yellow";
+  if (/^\[ERR\]|(?:任务出错|任务失败|运行失败)/.test(text)) return "status-red";
+  if (/任务完成:|完成任务:|任务已全部完成/.test(text)) return "status-green";
+  if (/任务开始:|已进入运行中|等待任务完成/.test(text)) return "status-blue";
+  if (/跳过|未执行|次数已满/.test(text)) return "status-gray";
+  return "";
 }
 
 function taskQuotaTooltip(task) {
@@ -273,28 +322,19 @@ function renderTaskIcon(name) {
   return `<img class="task-icon-image" src="${source}" alt="">`;
 }
 
-function taskStateLabel(task) {
-  const state = task.state || "pending";
-  const quotaFull = task.daily_success_limit
-    && task.daily_success_count >= task.daily_success_limit;
-  return quotaFull && ["cooldown", "completed"].includes(state)
-    ? "次数已满"
-    : stateLabels[state] || state;
-}
-
 function renderHelpIcon(message, className = "inline-help") {
   return `<span class="${className}" tabindex="0" title="${escapeHtml(message)}" aria-label="${escapeHtml(message)}">?</span>`;
 }
 
 function renderStatusBadgeContent(task) {
-  const state = task.state || "pending";
-  const runningHint = "运行中表示任务已启动；只有成功完成才计入每日次数，失败或超时不计数。";
-  return `${escapeHtml(taskStateLabel(task))}${state === "running" ? renderHelpIcon(runningHint, "status-help") : ""}`;
+  const status = taskStatusPresentation(task);
+  const hint = taskStatusTooltip(task);
+  return `${escapeHtml(status.label)}${renderHelpIcon(hint, "status-help")}`;
 }
 
 function renderStatusBadge(task) {
-  const state = task.state || "pending";
-  return `<span class="status-badge ${stateClasses[state] || "status-gray"}">${renderStatusBadgeContent(task)}</span>`;
+  const status = taskStatusPresentation(task);
+  return `<span class="status-badge ${status.className}">${renderStatusBadgeContent(task)}</span>`;
 }
 
 function renderSummary() {
@@ -314,7 +354,7 @@ function renderBatchButton() {
   button.classList.toggle("stop-button", stopping);
   const hint = stopping
     ? "停止全部运行中的任务。"
-    : "全部运行只启动已启用且每日次数尚未用完的任务。森空岛北京时间 00:00 重置；MAA 和 MaaEnd 04:00 重置。失败或超时不计数。";
+    : "只启动次数未达标的任务";
   const renderKey = `${stopping}:${label}:${hint}`;
   if (renderedBatchButtonKey === renderKey) return;
   renderedBatchButtonKey = renderKey;
@@ -333,7 +373,16 @@ function renderTaskTable() {
   const tasks = currentState?.tasks || [];
   const renderKey = JSON.stringify([
     currentTaskName,
-    tasks.map((task) => [task.name, task.state, task.enabled, task.daily_success_count, task.daily_success_limit]),
+    tasks.map((task) => [
+      task.name,
+      task.state,
+      task.enabled,
+      task.daily_success_count,
+      task.daily_success_limit,
+      task.last_success_at,
+      taskStatusPresentation(task).label,
+      taskStatusPresentation(task).className,
+    ]),
   ]);
   if (renderKey === renderedTaskTableKey) return;
   renderedTaskTableKey = renderKey;
@@ -419,13 +468,13 @@ function renderTaskDetails() {
   title.textContent = taskDisplayName(task.name);
   const isRunning = ["starting", "running"].includes(task.state);
   const intervalText = formatElapsedHours(task.last_success_at);
-  const intervalClass = intervalStatusClass(task);
+  const intervalClass = taskTimeStatusClass(task, task.last_success_at);
   const lastSuccessText = formatStatusDateTime(task.last_success_at);
-  const lastSuccessClass = dateStatusClass(task.last_success_at);
+  const lastSuccessClass = taskTimeStatusClass(task, task.last_success_at);
   const latestRun = latestTaskRun(task.name);
   const lastRunTimestamp = latestRun?.startedAt?.timestamp || task.started_at || task.finished_at;
   const lastRunTime = formatStatusDateTime(lastRunTimestamp);
-  const lastRunClass = dateStatusClass(lastRunTimestamp);
+  const lastRunClass = taskTimeStatusClass(task, lastRunTimestamp);
   const detailKey = JSON.stringify([
     task.name, task.state, task.enabled, task.daily_success_count, task.daily_success_limit,
     task.start_delay_seconds, task.script_path, task.requires_script, task.failure_timeout_minutes,
@@ -444,10 +493,21 @@ function renderTaskDetails() {
       lastSuccess.textContent = lastSuccessText;
       lastSuccess.className = `status-value ${lastSuccessClass}`;
     }
+    const lastRun = content.querySelector("#lastRunTime");
+    if (lastRun) {
+      const latestRun = latestTaskRun(task.name);
+      const timestamp = latestRun?.startedAt?.timestamp || task.started_at || task.finished_at;
+      lastRun.textContent = formatStatusDateTime(timestamp);
+      lastRun.className = `status-value ${taskTimeStatusClass(task, timestamp)}`;
+    }
+    const status = document.getElementById("detailStatus");
+    const presentation = taskStatusPresentation(task);
+    status.className = `status-badge ${presentation.className}`;
+    status.innerHTML = renderStatusBadgeContent(task);
     return;
   }
   const status = document.getElementById("detailStatus");
-  status.className = `status-badge ${stateClasses[task.state] || "status-gray"}`;
+  status.className = `status-badge ${taskStatusPresentation(task).className}`;
   status.innerHTML = renderStatusBadgeContent(task);
   status.hidden = false;
   renderedTaskDetailKey = detailKey;
@@ -455,9 +515,9 @@ function renderTaskDetails() {
   content.dataset.taskName = task.name;
   const configWasOpen = taskConfigOpenByName[task.name] === true;
   content.innerHTML = `<div class="task-overview-stats">
-      <div class="overview-stat"><span>执行间隔</span><strong data-status-value="interval" class="status-value ${intervalClass}">${escapeHtml(intervalText)}</strong></div>
-      <div class="overview-stat"><span>最近成功运行时间</span><strong data-status-value="last-success" class="status-value ${lastSuccessClass}">${escapeHtml(lastSuccessText)}</strong></div>
-      <div class="overview-stat"><span>最后运行时间</span><strong id="lastRunTime" class="status-value ${lastRunClass}">${escapeHtml(lastRunTime)}</strong></div>
+      <div class="overview-stat"><span>执行间隔 ${renderHelpIcon(taskTimeTooltip(task, "执行间隔"), "field-help")}</span><strong data-status-value="interval" class="status-value ${intervalClass}">${escapeHtml(intervalText)}</strong></div>
+      <div class="overview-stat"><span>最近成功运行时间 ${renderHelpIcon(taskTimeTooltip(task, "最近成功运行时间"), "field-help")}</span><strong data-status-value="last-success" class="status-value ${lastSuccessClass}">${escapeHtml(lastSuccessText)}</strong></div>
+      <div class="overview-stat"><span>最后运行时间 ${renderHelpIcon(taskTimeTooltip(task, "最后运行时间"), "field-help")}</span><strong id="lastRunTime" class="status-value ${lastRunClass}">${escapeHtml(lastRunTime)}</strong></div>
     </div>
     <details class="config-section">
       <summary><span>任务配置</span></summary>
@@ -469,8 +529,8 @@ function renderTaskDetails() {
         ${renderSkylandAccountForm(task)}
       </div>
     </details>
-    <section class="last-run-section"><h3>最后运行情况</h3><div id="lastRunContent" data-task-name="${escapeHtml(task.name)}" class="last-run-content">${renderLatestTaskRun(task.name)}</div></section>
-    <div class="detail-actions"><div class="detail-run-actions"><button class="secondary-button" id="detailRun" title="${isRunning ? "暂停当前任务" : "无论今日次数是否完成都运行；成功才计入每日次数，失败或超时不计数。"}"><span>${isRunning ? "⏸ 暂停" : "▶ 运行"}</span>${isRunning ? "" : renderHelpIcon("无论今日次数是否完成都运行；成功才计入每日次数，失败或超时不计数。")}</button></div></div>`;
+    <section class="last-run-section"><h3>最后运行情况 ${renderHelpIcon(taskRunDetailsTooltip(), "field-help")}</h3><div id="lastRunContent" data-task-name="${escapeHtml(task.name)}" class="last-run-content">${renderLatestTaskRun(task.name)}</div></section>
+    <div class="detail-actions"><div class="detail-run-actions"><button class="secondary-button" id="detailRun" title="${isRunning ? "暂停当前任务" : "无论次数是否达标均启动"}"><span>${isRunning ? "⏸ 暂停" : "▶ 运行"}</span>${isRunning ? "" : renderHelpIcon("无论次数是否达标均启动")}</button></div></div>`;
   content.scrollTop = detailScrollPositions[task.name] || 0;
   const lastRunContent = document.getElementById("lastRunContent");
   restoreLastRunScroll(lastRunContent, task.name);
@@ -485,7 +545,7 @@ function renderTaskDetails() {
   const detailRunButton = document.getElementById("detailRun");
   detailRunButton.title = isRunning
     ? "暂停当前任务"
-    : "无论今日次数是否完成都运行；成功才计入每日次数，失败或超时不计数。";
+    : "无论次数是否达标均启动";
   detailRunButton.querySelector(".inline-help")?.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -530,6 +590,9 @@ function renderSystemConfig() {
   document.getElementById("systemTimeout").value = system.automation_timeout_minutes;
   document.getElementById("systemStartDelay").value = system.automation_start_delay_seconds;
   document.getElementById("systemTaskExecutionMode").value = system.task_execution_mode || "parallel";
+  document.getElementById("systemStopProcessesAfterCompletion").checked = Boolean(
+    system.stop_processes_after_completion ?? true,
+  );
   if (!document.getElementById("completionActionOnce").checked) {
     document.getElementById("systemCompletionAction").value = system.completion_action;
   }
@@ -636,6 +699,14 @@ async function runAllTasks() {
     return;
   }
   try {
+    clearTimeout(autosaveTimers.get("system"));
+    await autosaveInFlight.get("system");
+    if (settingsDirty) await saveSystemConfig();
+    if (settingsDirty) {
+      batchRunActive = false;
+      renderBatchButton();
+      return;
+    }
     const completionAction = document.getElementById("systemCompletionAction").value;
     const result = await callDesktop("run_all_tasks", completionAction);
     if (!result.accepted) {
@@ -672,6 +743,30 @@ async function stopAllTasks() {
     batchRunActive = true;
     renderBatchButton();
     showToast(error.message, true);
+  }
+}
+
+async function stopTargetProcesses() {
+  if (previewMode) {
+    showToast("预览模式不会停止目标进程");
+    return;
+  }
+  const button = document.getElementById("stopTargetProcessesButton");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const result = await callDesktop("stop_target_processes");
+    batchRunActive = false;
+    renderBatchButton();
+    showToast(result.message || "目标进程停止完成", Boolean(result.remaining?.length));
+    logsCleared = false;
+    await loadLogs();
+    await refreshStatus();
+  } catch (error) {
+    showToast(error.message, true);
+    await refreshStatus();
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -717,6 +812,7 @@ async function saveSystemConfig() {
     automation_timeout_minutes: Number(document.getElementById("systemTimeout").value),
     automation_start_delay_seconds: Number(document.getElementById("systemStartDelay").value),
     task_execution_mode: document.getElementById("systemTaskExecutionMode").value,
+    stop_processes_after_completion: document.getElementById("systemStopProcessesAfterCompletion").checked,
     completion_action: document.getElementById("systemCompletionAction").value,
     completion_action_delay_seconds: Number(document.getElementById("systemDelay").value),
     mute_during_automation: document.getElementById("systemMuteDuringAutomation").checked,
@@ -952,7 +1048,8 @@ function renderLatestTaskRun(taskName) {
   if (!run) return '<div class="last-run-empty">—</div>';
   return run.entries.map((entry) => {
     const levelClass = `log-${entry.level.toLowerCase().replace(/[^a-z]/g, "")}`;
-    return `<div class="last-run-entry"><time>${escapeHtml(entry.time)}</time><span class="log-message ${levelClass}" title="${escapeHtml(entry.message)}">${escapeHtml(entry.message)}</span></div>`;
+    const statusClass = subtaskStatusClass(entry.message);
+    return `<div class="last-run-entry"><time>${escapeHtml(entry.time)}</time><span class="log-message ${levelClass} subtask-status ${statusClass}" title="${escapeHtml(entry.message)}">${escapeHtml(entry.message)}</span></div>`;
   }).join("");
 }
 
@@ -1004,7 +1101,7 @@ function updateTaskRecentLogs(lines) {
     const latestRun = latestTaskRun(currentTaskName);
     const timestamp = latestRun?.startedAt?.timestamp || currentTask?.started_at || currentTask?.finished_at;
     lastRunTime.textContent = formatStatusDateTime(timestamp);
-    lastRunTime.className = `status-value ${dateStatusClass(timestamp)}`;
+    lastRunTime.className = `status-value ${taskTimeStatusClass(currentTask, timestamp)}`;
   }
   const lastRunContent = document.getElementById("lastRunContent");
   if (lastRunContent) {
@@ -1414,6 +1511,7 @@ document.getElementById("scheduleTimes").addEventListener("click", (event) => {
 });
 document.querySelectorAll(".nav-item").forEach((button) => button.addEventListener("click", () => setActivePage(button.dataset.page)));
 document.getElementById("topRunButton").onclick = () => (batchRunActive ? stopAllTasks() : runAllTasks());
+document.getElementById("stopTargetProcessesButton").onclick = stopTargetProcesses;
 document.getElementById("completionActionOnce").addEventListener("change", (event) => {
   if (event.target.checked) {
     completionActionBeforeOnce = document.getElementById("systemCompletionAction").value;

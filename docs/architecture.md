@@ -168,7 +168,7 @@ pending -> cooldown -> pending
 
 - `AppPaths`：集中计算配置、日志、数据、状态、锁和 Token 路径；
 - `AppPaths.default()`：返回当前项目根目录对应的路径；
-- `SystemConfig`：日志级别、分钟级自动化超时、运行时静音、Server 酱通知开关和完成动作策略；
+- `SystemConfig`：日志级别、分钟级自动化超时、运行时静音、完成后进程清理、Server 酱通知开关和完成动作策略；
 - `TaskConfig`：任务启用状态、每日成功次数、启动延迟和脚本路径；
 - `Config`：完整用户配置和内部路径集合；
 - `Config.load()`：从 YAML 读取并严格校验配置。

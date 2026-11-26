@@ -41,11 +41,16 @@
         <div class="task-list" id="taskTable"></div>
         <div class="task-global-config">
           <div class="sidebar-config-heading"><div class="sidebar-section-title">完成后动作</div><label class="check-field one-time-field"><input id="completionActionOnce" type="checkbox"> <span>仅本次</span></label></div>
-          <div class="detail-field"><select id="systemCompletionAction" aria-label="完成后动作"><option value="none">不执行</option><option value="sleep">睡眠</option><option value="hibernate">休眠</option><option value="shutdown">关机</option></select></div>
-          <label class="check-field"><input id="systemServerChanEnabled" type="checkbox"> <span>发送 Server 酱通知</span></label>
+          <div class="stop-process-row">
+            <label class="check-field"><input id="systemStopProcessesAfterCompletion" type="checkbox" checked> <span>停止全部进程</span></label>
+            <span class="inline-help" tabindex="0" title="进程包含maa，maaend，mumu模拟器，终末地" aria-label="进程包含maa，maaend，mumu模拟器，终末地">?</span>
+            <button class="secondary-button" id="stopTargetProcessesButton" type="button" aria-label="立即停止目标进程" title="取消当前任务并立即关闭目标进程，不发送通知或执行电源动作">立即</button>
+          </div>
+          <label class="check-field"><input id="systemServerChanEnabled" type="checkbox"> <span>发送 Server 酱</span></label>
+          <div class="detail-field"><label for="systemCompletionAction">电源动作</label><select id="systemCompletionAction" aria-label="电源动作"><option value="none">不执行</option><option value="sleep">睡眠</option><option value="hibernate">休眠</option><option value="shutdown">关机</option></select></div>
         </div>
         <div class="task-sidebar-footer">
-          <button class="primary-button" id="topRunButton" title="全部运行只启动每日次数尚未用完的任务" aria-label="全部运行只启动每日次数尚未用完的任务">▶ 全部运行 <span class="inline-help" title="只运行每日次数尚未用完的任务">?</span></button>
+          <button class="primary-button" id="topRunButton" title="只启动次数未达标的任务" aria-label="全部运行。只启动次数未达标的任务">▶ 全部运行 <span class="inline-help" title="只启动次数未达标的任务">?</span></button>
         </div>
       </aside>
 

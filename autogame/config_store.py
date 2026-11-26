@@ -142,6 +142,7 @@ class ConfigStore:
             "automation_timeout_minutes",
             "automation_start_delay_seconds",
             "task_execution_mode",
+            "stop_processes_after_completion",
             "completion_action",
             "completion_action_delay_seconds",
             "mute_during_automation",

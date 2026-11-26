@@ -9,6 +9,7 @@ from autogame.config import Config
 from autogame.logger import mlog
 from autogame.notify import clear_report, push_wechat, report_sections
 from autogame.report_time import format_report_datetime
+from autogame.runtime.completion import stop_completion_processes
 from autogame.runtime.execution_lock import ExecutionLock
 from autogame.runtime.power import PowerController
 from autogame.runtime.volume import RuntimeMuteController
@@ -46,15 +47,16 @@ class AutomationRunner:
             return False
 
         try:
-            mlog.info(
-                "自动化将在 {} 秒后启动，可在此期间关闭 AutoGame 以取消本次执行",
-                self.config.system.automation_start_delay_seconds,
-            )
-            await asyncio.sleep(self.config.system.automation_start_delay_seconds)
-        except BaseException:
+            return await self._run_session()
+        finally:
             lease.release()
-            raise
 
+    async def _run_session(self) -> bool:
+        mlog.info(
+            "自动化将在 {} 秒后启动，可在此期间关闭 AutoGame 以取消本次执行",
+            self.config.system.automation_start_delay_seconds,
+        )
+        await asyncio.sleep(self.config.system.automation_start_delay_seconds)
         clear_report()
         started_at = datetime.now(tz=timezone.utc)
         stop_event = asyncio.Event()
@@ -169,7 +171,6 @@ class AutomationRunner:
                 await self.manager.shutdown()
             finally:
                 mute_controller.restore()
-                lease.release()
 
         finished_at = datetime.now(tz=timezone.utc)
         elapsed = int((finished_at - started_at).total_seconds())
@@ -177,18 +178,6 @@ class AutomationRunner:
         all_succeeded = bool(targets) and all(
             result["state"] == "completed" for result in results
         )
-        notification_sections = self._build_report_sections(
-            results,
-            elapsed,
-            timed_out=timed_out,
-            completion_action_enabled=(
-                bool(targets) and self.completion_action != "none"
-            ),
-            started_at=started_at,
-            finished_at=finished_at,
-        )
-        report_sections(notification_sections)
-
         server_chan_enabled = (
             self.server_chan or self.config.system.server_chan_enabled
         )
@@ -201,6 +190,25 @@ class AutomationRunner:
                 or set(targets) == set(enabled_targets)
             )
         )
+        notification_sections = self._build_report_sections(
+            results,
+            elapsed,
+            timed_out=timed_out,
+            completion_action_enabled=(
+                bool(targets)
+                and (
+                    self.config.system.stop_processes_after_completion
+                    or self.completion_action != "none"
+                )
+            ),
+            started_at=started_at,
+            finished_at=finished_at,
+        )
+        report_sections(notification_sections)
+
+        if self.config.system.stop_processes_after_completion and targets:
+            await asyncio.to_thread(stop_completion_processes)
+
         if should_send_server_chan:
             push_wechat(self.config.system.server_chan_key)
         elif (
@@ -220,7 +228,7 @@ class AutomationRunner:
             )
         elif not targets:
             mlog.info("没有到期任务，不执行系统完成动作")
-        else:
+        elif not self.config.system.stop_processes_after_completion:
             mlog.info("完成动作配置为 none，不执行系统操作")
         return not targets or all_succeeded
 
@@ -306,11 +314,15 @@ class AutomationRunner:
         summary_section.append(f"总用时：{self._format_duration(elapsed_seconds)}")
 
         if completion_action_enabled:
-            summary_section.append(
-                "完成后动作："
-                f"{self.config.system.completion_action}，延迟 "
-                f"{self.config.system.completion_action_delay_seconds} 秒"
-            )
+            completion_steps: list[str] = []
+            if self.config.system.stop_processes_after_completion:
+                completion_steps.append("停止全部进程")
+            if self.completion_action != "none":
+                completion_steps.append(
+                    f"{self.completion_action}，延迟 "
+                    f"{self.config.system.completion_action_delay_seconds} 秒"
+                )
+            summary_section.append("完成后动作：" + " → ".join(completion_steps))
         elif not results:
             summary_section.append("完成后动作：未执行（没有到期任务）")
         else:

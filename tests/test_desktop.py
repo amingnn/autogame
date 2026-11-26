@@ -22,6 +22,10 @@ class DirectBackend:
 
     def __init__(self, manager: TaskManager) -> None:
         self.manager = manager
+        self.cancelled = False
+
+    def cancel_batch(self) -> None:
+        self.cancelled = True
 
     def call(self, function: object, *args: object, timeout: float = 30) -> object:
         return function(*args)  # type: ignore[operator]
@@ -60,9 +64,34 @@ class DesktopTests(unittest.TestCase):
 
             result = bridge.update_task_config(
                 "skyland_sign",
-                {"interval_hours": 2, "config_revision": revision},
+                {"start_delay_seconds": 2, "config_revision": revision},
             )
             self.assertTrue(result["ok"])
+
+    def test_bridge_stops_targets_and_cancels_pending_batch_actions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config(
+                paths=AppPaths(root=Path(directory)),
+                system=SystemConfig(completion_action="none"),
+                tasks={},
+            )
+            backend = DesktopBackend(config)
+            bridge = DesktopBridge(backend)  # type: ignore[arg-type]
+
+            with patch(
+                "autogame.desktop.app.stop_completion_processes",
+                return_value=(3, ()),
+            ) as stop_processes:
+                backend.start()
+                try:
+                    result = bridge.stop_target_processes()
+                finally:
+                    backend.stop()
+
+            self.assertTrue(result["ok"])
+            self.assertTrue(backend._batch_cancel_requested.is_set())
+            self.assertEqual(result["stopped"], 3)
+            stop_processes.assert_called_once_with()
 
     def test_desktop_backend_does_not_start_tasks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -96,6 +125,8 @@ class DesktopTests(unittest.TestCase):
                     automation=True,
                     force=False,
                     server_chan=False,
+                    completion_action_once=None,
+                    config_override=None,
                 ),
             ),
             patch.object(main.Config, "load", return_value=config),

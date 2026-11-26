@@ -3,6 +3,7 @@ system:
   automation_timeout_minutes: 90  # 自动化会话超时（分钟）
   automation_start_delay_seconds: 10 # 自动化启动前等待（秒）
   task_execution_mode: "parallel" # parallel 并行 / sequential 串行
+  stop_processes_after_completion: true # 完成后停止 MAA、MaaEnd、MuMu 和终末地进程
   completion_action: "sleep"      # sleep / shutdown / hibernate / none
   completion_action_delay_seconds: 60
   mute_during_automation: true    # 自动化运行期间静音，结束或超时后恢复

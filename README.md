@@ -36,7 +36,7 @@ uv run python main.py -a -f
 
 使用 `-s` 或 `--server-chan` 可强制推送本次自动化报告到 Server 酱；需要先在 `config.yaml` 配置 `system.server_chan_key`。
 
-自动化模式只扫描本次启动时仍有每日成功次数的任务，按配置顺序启动并等待任务结束。并行模式按顺序累计启动偏移，计时从整批开始；串行模式则在上一个任务完成后等待下一个任务配置的延迟。森空岛额度在北京时间 00:00 重置，MAA 和 MaaEnd 在 04:00 重置。有任务运行时，完成动作会按配置执行；没有可运行任务或动作配置为 `none` 时不执行。它不会导入 pywebview、读取页面、启动本地服务或占用端口。
+自动化模式只扫描本次启动时仍有每日成功次数的任务，按配置顺序启动并等待任务结束。并行模式按顺序累计启动偏移，计时从整批开始；串行模式则在上一个任务完成后等待下一个任务配置的延迟。森空岛额度在北京时间 00:00 重置，MAA 和 MaaEnd 在 04:00 重置。有任务运行时，完成动作会按配置执行；没有可运行任务时跳过进程清理和电源动作，电源配置为 `none` 时只跳过电源步骤。它不会导入 pywebview、读取页面、启动本地服务或占用端口。
 
 ## 配置
 
@@ -81,15 +81,19 @@ system:
   automation_timeout_minutes: 30
   automation_start_delay_seconds: 10 # 启动任务前等待秒数
   task_execution_mode: "parallel" # parallel 并行 / sequential 串行（节省内存）
+  stop_processes_after_completion: true # 任务完成后停止 MAA、MaaEnd、MuMu 和终末地
   completion_action: "hibernate"
   completion_action_delay_seconds: 60
   mute_during_automation: true
   server_chan_enabled: true
 ```
 
-`completion_action: "none"` 表示完成后不执行系统动作。
+`completion_action: "none"` 表示跳过电源动作。
+`stop_processes_after_completion: false` 表示完成后不停止目标进程。桌面端可点击“停止全部进程”右侧的“立即”按钮取消当前桌面批次并关闭目标进程。
 `server_chan_enabled: false` 表示不发送 Server 酱通知。
 `mute_during_automation: true` 表示自动化运行期间静音系统音量，任务全部完成或全局超时后恢复原状态。
+
+完成后依次执行已选中的进程清理、通知和电源动作。进程已被脚本自行关闭时视为已结束。“全部停止”取消当前桌面批次及其待执行完成动作。“仅本次”沿用电源动作临时覆盖，两个开关自动保存。
 
 ## 任务流程
 

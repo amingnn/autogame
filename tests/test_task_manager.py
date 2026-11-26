@@ -69,6 +69,17 @@ class ReportingTask(ImmediateTask):
 class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
     """验证统一任务状态流转。"""
 
+    def setUp(self) -> None:
+        process_stop = patch(
+            "autogame.automation.runner.stop_completion_processes",
+            return_value=(0, ()),
+        )
+        process_stop.start()
+        self.addCleanup(process_stop.stop)
+        mute = patch("autogame.automation.runner.RuntimeMuteController")
+        mute.start()
+        self.addCleanup(mute.stop)
+
     def make_config(self, root: Path, enabled: bool = True) -> Config:
         return Config(
             paths=AppPaths(root=root),
@@ -207,7 +218,7 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await runner.run())
             self.assertEqual(started, {"first", "second"})
 
-    async def test_forced_automation_starts_cooldown_tasks(self) -> None:
+    async def test_forced_automation_still_skips_full_quota_tasks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config = self.make_config(Path(directory))
             runner = AutomationRunner(config, force=True)
@@ -223,10 +234,12 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
                 patch(
                     "autogame.task_manager.get_task_definition",
                     return_value=definition,
-                ),
+                ) as get_definition,
             ):
                 self.assertTrue(await runner.run())
-            self.assertEqual(runner.manager.get_task_state("demo"), "completed")
+            get_definition.assert_not_called()
+            self.assertEqual(runner.manager.get_task_state("demo"), "pending")
+            print("全部运行：即使指定 force，次数已满的任务仍跳过")
 
     async def test_failed_task_still_executes_completion_action(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -479,3 +492,45 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(
                 any("完成任务: 测试任务" in section for section in report_sections)
             )
+
+    async def test_completion_actions_run_in_configured_order(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config(
+                paths=AppPaths(root=Path(directory)),
+                system=SystemConfig(
+                    stop_processes_after_completion=True,
+                    completion_action="sleep",
+                    server_chan_enabled=True,
+                    server_chan_key="secret-value",
+                ),
+                tasks={"demo": TaskConfig(enabled=True)},
+            )
+            runner = AutomationRunner(config)
+            events: list[str] = []
+
+            async def enter_power(*_args: object, **_kwargs: object) -> None:
+                events.append("power")
+
+            runner._power.execute = AsyncMock(side_effect=enter_power)  # type: ignore[method-assign]
+            definition = TaskDefinition(
+                "demo",
+                lambda _config: ImmediateTask(),
+                "立即完成",
+                False,
+            )
+
+            with (
+                patch("autogame.task_manager.get_task_definition", return_value=definition),
+                patch(
+                    "autogame.automation.runner.stop_completion_processes",
+                    side_effect=lambda: events.append("stop"),
+                ),
+                patch(
+                    "autogame.automation.runner.push_wechat",
+                    side_effect=lambda _key: events.append("notify"),
+                ),
+                patch("autogame.automation.runner.report_sections"),
+            ):
+                self.assertTrue(await runner.run())
+
+            self.assertEqual(events, ["stop", "notify", "power"])

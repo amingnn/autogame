@@ -6,6 +6,7 @@ import asyncio
 import os
 import subprocess
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,6 +54,46 @@ def find_processes(
                 continue
         result.append(process)
     return result
+
+
+def stop_processes_by_name(
+    process_names: Iterable[str],
+) -> tuple[int, tuple[str, ...]]:
+    """按完整文件名清理进程树。返回已退出的目标数量和复查发现的残留进程。"""
+
+    expected_names = {Path(name).name.casefold() for name in process_names}
+    if not expected_names:
+        return 0, ()
+
+    def scan() -> dict[int, psutil.Process]:
+        matches = {}
+        for proc in psutil.process_iter(["name"]):
+            try:
+                if (proc.info.get("name") or "").casefold() in expected_names:
+                    matches[proc.pid] = proc
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        return matches
+
+    matches = scan()
+    survivors: dict[int, psutil.Process] = {}
+    for process in matches.values():
+        for alive in _terminate_process_tree(process):
+            survivors[alive.pid] = alive
+
+    remaining = scan()
+    errors = [f"{proc.info['name']} (PID {pid})" for pid, proc in remaining.items()]
+    for pid, proc in survivors.items():
+        if pid in remaining:
+            continue
+        try:
+            if proc.is_running():
+                errors.append(f"{proc.name()} (PID {pid})")
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.AccessDenied:
+            errors.append(f"PID {pid}（权限不足）")
+    return len(matches.keys() - remaining.keys()), tuple(errors)
 
 
 def process_is_running(handle: ProcessHandle) -> bool:
@@ -308,13 +349,15 @@ def describe_process_handle(handle: ProcessHandle) -> str:
     return "；".join(details)
 
 
-def _terminate_process_tree(process: psutil.Process) -> None:
+def _terminate_process_tree(process: psutil.Process) -> list[psutil.Process]:
     """先正常终止进程树，超时后再强制结束残留进程。"""
 
     try:
         children = process.children(recursive=True)
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        return
+    except psutil.NoSuchProcess:
+        return []
+    except psutil.AccessDenied:
+        children = []
 
     targets = [*children, process]
     for target in targets:
@@ -329,7 +372,8 @@ def _terminate_process_tree(process: psutil.Process) -> None:
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
     if alive:
-        _wait_procs_safely(alive, timeout=5)
+        _, alive = _wait_procs_safely(alive, timeout=5)
+    return alive
 
 
 def _wait_procs_safely(

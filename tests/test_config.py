@@ -48,18 +48,19 @@ class ConfigTests(unittest.TestCase):
             revision = store.revision()
             store.update_task(
                 "demo",
-                {"interval_hours": 2, "script_path": "C:/demo.exe"},
+                {"start_delay_seconds": 2, "script_path": "C:/demo.exe"},
                 expected_revision=revision,
             )
 
             text = path.read_text(encoding="utf-8")
             self.assertIn("任务注释", text)
-            self.assertIn("interval_hours: 2", text)
+            self.assertIn("start_delay_seconds: 2", text)
+            self.assertNotIn("interval_hours:", text)
             self.assertTrue(path.with_name("config.yaml.bak").exists())
             with self.assertRaises(ConfigConflictError):
                 store.update_task(
                     "demo",
-                    {"interval_hours": 3},
+                    {"start_delay_seconds": 3},
                     expected_revision=revision,
                 )
 
@@ -81,6 +82,7 @@ class ConfigTests(unittest.TestCase):
         )
 
         self.assertEqual(config.automation_timeout_minutes, 30)
+        self.assertTrue(config.stop_processes_after_completion)
         self.assertTrue(config.mute_during_automation)
         self.assertTrue(config.server_chan_enabled)
         self.assertFalse(hasattr(config, "shutdown_on_complete"))
@@ -96,6 +98,15 @@ class ConfigTests(unittest.TestCase):
             ConfigStore(path).update_system({"server_chan_enabled": False})
 
             self.assertFalse(Config.load(path).system.server_chan_enabled)
+
+    def test_stop_processes_after_completion_can_be_updated(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.yaml"
+            path.write_text("system:\n  stop_processes_after_completion: true\n", encoding="utf-8")
+
+            ConfigStore(path).update_system({"stop_processes_after_completion": False})
+
+            self.assertFalse(Config.load(path).system.stop_processes_after_completion)
 
     def test_skyland_account_patch_keeps_existing_password_when_blank(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

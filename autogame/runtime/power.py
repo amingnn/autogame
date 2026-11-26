@@ -128,6 +128,8 @@ class PowerController:
         if action == "none":
             mlog.info("任务完成，不执行系统电源操作")
             return
+        if cancel_event is not None and cancel_event.is_set():
+            return
         if platform.system() != "Windows":
             mlog.warning("当前系统不支持配置的电源操作：{}", action)
             return

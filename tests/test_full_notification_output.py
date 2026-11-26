@@ -103,9 +103,9 @@ class FullNotificationOutputTests(unittest.TestCase):
         self.assertTrue(maaend_observation.completion_seen)
         self.assertIsNone(maaend_observation.failure_message)
         self.assertIn("[ERR] 任务出错: 🤝拜访好友", maaend_lines)
-        self.assertIn("任务开始: 🤝拜访好友", maaend_lines)
+        self.assertNotIn("任务开始: 🤝拜访好友", maaend_lines)
         self.assertIn("任务完成: 🎁基建任务", maaend_lines)
-        self.assertIn("任务开始: 🎁基建任务", maaend_lines)
+        self.assertNotIn("任务开始: 🎁基建任务", maaend_lines)
         self.assertEqual(notification_payload["title"], "自动化任务报告")
         self.assertEqual(len(notification_sections), 4)
         self.assertEqual(notification_payload["desp"].count("```"), 8)
@@ -133,7 +133,7 @@ class FullNotificationOutputTests(unittest.TestCase):
         self.assertIn("maaend：完成 (51 分 31 秒)", notification_payload["desp"])
         self.assertIn("总用时：51 分 31 秒", notification_payload["desp"])
         self.assertIn(
-            "完成后动作：hibernate，延迟 60 秒",
+            "完成后动作：停止全部进程 → hibernate，延迟 60 秒",
             notification_payload["desp"],
         )
 
@@ -169,7 +169,7 @@ class FullNotificationOutputTests(unittest.TestCase):
                     "任务总结",
                     "任务列表：",
                     "- maa：完成（用时 10 分 50 秒）",
-                    "- maaend：冷却中",
+                    "- maaend：当期次数已满",
                     "- skyland_sign：已关闭",
                     "总用时：10 分 51 秒",
                     "完成后动作：未执行（配置为 none）",
