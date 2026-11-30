@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timezone
 
 from autogame.config import Config
@@ -348,7 +349,11 @@ class AutomationRunner:
 
         if not isinstance(lines, (list, tuple)):
             return 0
-        return sum(str(line).startswith("[ERR]") for line in lines)
+        return sum(
+            re.match(r"^(?:(?:\[\d{2}:\d{2}\]|\d{2}:\d{2})\s+)?\[ERR\]", str(line))
+            is not None
+            for line in lines
+        )
 
 
 async def run_automation(

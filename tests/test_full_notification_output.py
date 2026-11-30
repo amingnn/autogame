@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from rich.console import Console
 from rich.panel import Panel
@@ -53,7 +56,14 @@ from autogame.config import AppPaths, Config, SystemConfig, TaskConfig
 from autogame.notify import build_push_payload
 from autogame.tasks.maa import MaaAdapter
 from autogame.tasks.maaend import MaaEndAdapter
-from autogame.tasks.core.process_script import TaskLogLine
+from autogame.runtime.process import ProcessHandle
+from autogame.tasks.core.base import TaskContext
+from autogame.tasks.core.process_script import (
+    LogObservation,
+    ProcessRun,
+    ProcessScriptAdapter,
+    TaskLogLine,
+)
 
 
 TIMESTAMP_PATTERN = re.compile(
@@ -67,12 +77,12 @@ class FullNotificationOutputTests(unittest.TestCase):
     def test_three_task_notification_preview(self) -> None:
         maa_records = self._records("gui.log", MAA_RECENT_LOG)
         maa_observation = MaaAdapter().observe_logs(maa_records)
-        maa_lines = self._report_lines(maa_observation.messages)
+        maa_lines = self._report_lines(MaaAdapter(), maa_observation)
 
         maaend_records = self._records("maafw.log", MAAEND_RECENT_LOG)
         maaend_adapter = self._maaend_adapter_with_localized_tasks()
         maaend_observation = maaend_adapter.observe_logs(maaend_records)
-        maaend_lines = self._report_lines(maaend_observation.messages)
+        maaend_lines = self._report_lines(maaend_adapter, maaend_observation)
 
         project_log_lines = [
             *[
@@ -83,7 +93,7 @@ class FullNotificationOutputTests(unittest.TestCase):
             *self._format_sequential_loguru_lines(
                 "maaend",
                 maaend_records,
-                maaend_lines,
+                [item.message for item in maaend_observation.messages if item.reportable],
             ),
         ]
 
@@ -102,10 +112,12 @@ class FullNotificationOutputTests(unittest.TestCase):
         self.assertIsNone(maa_observation.failure_message)
         self.assertTrue(maaend_observation.completion_seen)
         self.assertIsNone(maaend_observation.failure_message)
-        self.assertIn("[ERR] 任务出错: 🤝拜访好友", maaend_lines)
-        self.assertNotIn("任务开始: 🤝拜访好友", maaend_lines)
-        self.assertIn("任务完成: 🎁基建任务", maaend_lines)
-        self.assertNotIn("任务开始: 🎁基建任务", maaend_lines)
+        self.assertIn("[19:45] [ERR] 任务出错: 🤝拜访好友", maaend_lines)
+        self.assertFalse(any("任务开始: 🤝拜访好友" in line for line in maaend_lines))
+        self.assertIn("[19:46] 任务完成: 🎁基建任务", maaend_lines)
+        self.assertFalse(any("任务开始: 🎁基建任务" in line for line in maaend_lines))
+        for line in [*maa_lines, *maaend_lines]:
+            self.assertRegex(line, r"^\[\d{2}:\d{2}\] ")
         self.assertEqual(notification_payload["title"], "自动化任务报告")
         self.assertEqual(len(notification_sections), 4)
         self.assertEqual(notification_payload["desp"].count("```"), 8)
@@ -208,9 +220,34 @@ class FullNotificationOutputTests(unittest.TestCase):
             adapter._load_entry_names(executable)
             return adapter
 
+    def test_error_count_accepts_time_prefix_and_untimed_lines(self) -> None:
+        lines = [
+            "[19:45] [ERR] 任务出错: 拜访好友",
+            "19:46 [ERR] 任务出错: 理智作战",
+            "[ERR] 没有时间的错误",
+            "[19:47] 任务完成: 基建任务",
+            "说明中提到 [ERR] 不算错误",
+        ]
+        self.assertEqual(AutomationRunner._count_error_lines(lines), 3)
+        print("错误统计预览：带方括号时间、旧时间和无时间的错误合计 3 条。")
+
     @staticmethod
-    def _report_lines(messages: tuple[TaskLogLine, ...]) -> list[str]:
-        return [item.message for item in messages if item.reportable]
+    def _report_lines(
+        adapter: ProcessScriptAdapter, observation: LogObservation,
+    ) -> list[str]:
+        # 通过正式 poll 流程生成通知行，确保预览覆盖实际的时间格式。
+        handle = ProcessRun(
+            script_process=ProcessHandle(1, adapter.spec.process_name, 1.0, True),
+            log_reader=Mock(read_lines=Mock(return_value=[])),
+            started_at_monotonic=0,
+        )
+        context = TaskContext("preview", TaskConfig(enabled=True), datetime.now(timezone.utc))
+        with (
+            patch.object(adapter, "observe_logs", return_value=observation),
+            patch("autogame.tasks.core.process_script.process_is_running", return_value=True),
+        ):
+            result = asyncio.run(adapter.poll(context, handle))
+        return list(result.report_lines)
 
     @staticmethod
     def _format_maa_loguru_lines(

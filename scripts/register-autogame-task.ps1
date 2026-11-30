@@ -10,6 +10,9 @@
 )
 
 $ErrorActionPreference = "Stop"
+# Python 按 UTF-8 解码 stdout/stderr；显式设置以免使用系统默认代码页。
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
 
 $ProjectDir = (Resolve-Path $ProjectDir).Path
 $existing = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
@@ -54,7 +57,7 @@ if ($ListConfig) {
 }
 
 if ($ConfigPath) {
-    $config = Get-Content -Raw -LiteralPath $ConfigPath | ConvertFrom-Json
+    $config = Get-Content -Raw -LiteralPath $ConfigPath -Encoding UTF8 | ConvertFrom-Json
     $times = @($config.times | Sort-Object -Unique)
     if ($times.Count -eq 0 -or @($times | Where-Object { $_ -notmatch '^(?:[01]\d|2[0-3]):[0-5]\d$' }).Count -gt 0) { throw 'Invalid daily trigger time.' }
     $exe = [string]$config.program
@@ -71,9 +74,9 @@ if ($ConfigPath) {
     $multiple = [string]$config.multiple_instances
     if ($multiple -notin @('IgnoreNew','StopExisting','Queue','Parallel')) { throw 'Invalid multiple-instance policy.' }
     $settings = New-ScheduledTaskSettingsSet `
-        -WakeToRun ([bool]$config.wake_to_run) `
-        -AllowStartIfOnBatteries ([bool]$config.run_on_battery) `
-        -DontStopIfGoingOnBatteries ([bool]$config.run_on_battery) `
+        -WakeToRun:([bool]$config.wake_to_run) `
+        -AllowStartIfOnBatteries:([bool]$config.run_on_battery) `
+        -DontStopIfGoingOnBatteries:([bool]$config.run_on_battery) `
         -ExecutionTimeLimit (New-TimeSpan -Hours $limit) `
         -MultipleInstances $multiple
     if ($existing) {

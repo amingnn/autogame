@@ -2,10 +2,25 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from autogame.automation.scheduler import get_scheduled_times, set_scheduled_times
+# 同时支持直接运行文件和 unittest discover。
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from autogame.automation.scheduler import (
+    SCHEDULE_SCRIPT,
+    _run_script,
+    get_scheduled_times,
+    set_scheduled_times,
+)
 
 
 class SchedulerTests(unittest.TestCase):
@@ -39,5 +54,79 @@ class SchedulerTests(unittest.TestCase):
         run_script.assert_not_called()
 
 
+@unittest.skipUnless(sys.platform == "win32" and shutil.which("powershell.exe"), "需要 Windows PowerShell")
+class SchedulerEncodingTests(unittest.TestCase):
+    """使用真实 PowerShell 验证编码；替换系统任务命令，避免注册真实任务。"""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "中文目录"
+        self.root.mkdir()
+        self.program = self.root / "游伴.exe"
+        self.program.touch()
+        self.config_path = self.root / "计划.json"
+        self.config_path.write_text(json.dumps({
+            "enabled": True, "times": ["07:00"],
+            "program": str(self.program), "arguments": "--说明 中文参数",
+            "working_directory": str(self.root), "wake_to_run": True,
+            "run_on_battery": True, "execution_limit_hours": 2,
+            "multiple_instances": "IgnoreNew",
+        }, ensure_ascii=False), encoding="utf-8")
+        wrapper = self.root / "test-schedule.ps1"
+        wrapper.write_text("""param([string]$ConfigPath, [switch]$Remove, [switch]$TestError)
+$ErrorActionPreference = 'Stop'
+# 模拟中文 Windows 的默认控制台代码页，不能依赖测试主机恰好使用 UTF-8。
+[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(936)
+function Get-ScheduledTask { return $null }
+function New-ScheduledTaskTrigger { return 'test-trigger' }
+function New-ScheduledTaskAction {
+    param($Execute, $Argument, $WorkingDirectory)
+    if ($TestError) { throw '计划任务启动失败：中文错误详情' }
+    $action = @{ program = $Execute; arguments = $Argument; working_directory = $WorkingDirectory }
+    [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'action.json'), ($action | ConvertTo-Json), [Text.Encoding]::UTF8)
+    return $action
+}
+function New-ScheduledTaskSettingsSet {
+    [CmdletBinding()]
+    param([switch]$WakeToRun, [switch]$AllowStartIfOnBatteries,
+          [switch]$DontStopIfGoingOnBatteries, $ExecutionTimeLimit, $MultipleInstances)
+    return @{}
+}
+function New-ScheduledTaskPrincipal { return @{} }
+function Register-ScheduledTask { }
+function Set-ScheduledTask { }
+function Enable-ScheduledTask { }
+function Disable-ScheduledTask { }
+function Unregister-ScheduledTask { }
+& '__SCRIPT__' -ProjectDir $PSScriptRoot -ConfigPath $ConfigPath -Remove:$Remove
+""".replace("__SCRIPT__", str(SCHEDULE_SCRIPT).replace("'", "''")), encoding="utf-8-sig")
+        mocked_script = patch("autogame.automation.scheduler.SCHEDULE_SCRIPT", wrapper)
+        mocked_script.start()
+        self.addCleanup(mocked_script.stop)
+
+    def test_enable_schedule_preserves_chinese_paths_and_success_message(self) -> None:
+        message = _run_script("-ConfigPath", str(self.config_path))
+        self.assertEqual(message, "计划任务配置已更新。")
+        action = json.loads((self.root / "action.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(action["program"], str(self.program))
+        self.assertEqual(action["arguments"], "--说明 中文参数")
+        self.assertEqual(action["working_directory"], str(self.root))
+        print(f"计划任务启用预览：{message} 中文路径和参数完整保留。")
+
+    def test_remove_message_is_utf8(self) -> None:
+        message = _run_script("-Remove")
+        self.assertEqual(message, "计划任务已移除。")
+        print(f"计划任务通知预览：{message}")
+
+    def test_error_message_is_utf8(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "计划任务启动失败：中文错误详情"):
+            _run_script("-ConfigPath", str(self.config_path), "-TestError")
+        print("计划任务错误通知预览：计划任务启动失败：中文错误详情")
+
+
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     unittest.main(verbosity=2)

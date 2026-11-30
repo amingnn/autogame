@@ -172,7 +172,7 @@ class ProcessScriptAdapter:
             if item.reportable:
                 event_time = format_report_clock(item.event_at)
                 report_lines.append(
-                    f"{event_time} {item.message}" if event_time else item.message
+                    f"[{event_time}] {item.message}" if event_time else item.message
                 )
 
         if handle.failure_message:
