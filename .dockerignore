@@ -1,0 +1,17 @@
+.git
+.venv
+__pycache__
+*.py[cod]
+.env
+config.yaml
+hub/config.yaml
+hub-data/
+logs/
+state.json
+runtime.lock
+tasks/
+tests/
+scripts/
+pc/
+webhook/
+main.py

@@ -1,30 +1,109 @@
+# ============================================================
+# AutoGame PC 执行端配置模板（复制为 config.yaml 使用）
+# 支持使用 ${ENV_VAR} 引用 .env 或系统环境变量中的敏感配置
+# ============================================================
+
 system:
   log_level: "INFO"
-  webhook_port: 8000
-  shutdown_on_complete: true
-  shutdown_delay_seconds: 60
-  shutdown_timeout_hours: 1.5   # 超时强制执行完成动作（小时）
-  completion_action: "sleep"    # 全部完成后 sleep / shutdown / none
-  server_chan_key: "your_key_here"  # Server酱 SendKey
+  webhook_port: 8000                        # MAA / MaaEnd 本地回调端口（保持兼容）
+  webhook_api_token: "${PC_WEBHOOK_TOKEN}"  # 可选：保护 /trigger 与 /done 接口
+  shutdown_on_complete: true                # 全局开关（仍需同时满足 --auto-shutdown 且全程无人工介入才关机）
+  shutdown_delay_seconds: 60                # 关机倒计时秒数（期间动键鼠自动 shutdown /a 取消）
+  shutdown_timeout_hours: 1.5               # 运行超时阈值（小时），超时触发熔断告警，不再盲目关机
+  completion_action: "shutdown"             # shutdown / sleep / none
 
+# ── 常驻触发代理（供 NAS 中枢 HTTP 探测与远程触发，登录自启）──────────────────
+agent:
+  host: "0.0.0.0"
+  port: 8001
+  api_token: "${AUTOGAME_API_TOKEN}"
+
+# ── 防打扰空闲检测（Windows GetLastInputInfo）────────────────────────────────
+idle:
+  enabled: true
+  threshold_seconds: 600                    # 键鼠无操作阈值（默认 10 分钟）
+  wol_boot_observe_seconds: 60              # WOL 冷开机后的无人值守观察期（秒）
+  poll_interval_seconds: 30                 # 未达阈值时的退避轮询间隔（秒）
+  max_wait_minutes: 60                      # 最长退避等待时间（分钟），超时触发熔断
+  monitor_during_run: true                  # 运行期持续检测人工键鼠介入，一旦介入立刻撤销关机锁
+  monitor_interval_seconds: 1.0
+  ignore_during_tasks: []                   # 若某 PC 原生脚本使用 SendInput 导致误判，可将其任务名加入此处
+
+# ── 启动前配置/代码同步（支持手机改仓库或外部配置文件后自动生效）──────────────
+sync:
+  enabled: true
+  git_pull: true                            # 执行 git pull --ff-only 拉取最新代码与配置
+  git_remote: "origin"
+  git_branch: ""                            # 留空表示跟随当前分支
+  uv_sync_on_lock_change: false             # uv.lock 变更时是否自动执行 uv sync
+  external_config_source: "${AUTOGAME_EXTERNAL_CONFIG}"  # 可选：OneDrive/NAS 路径或 HTTP Raw URL
+  fail_behavior: "warn"                     # warn（记录日志继续用本地配置） / fuse（立即熔断告警）
+  timeout_seconds: 30
+
+# ── 前置更新检查钩子（预留脚本自更新检查或启动器更新等待）────────────────────
+hooks:
+  pre_run: []
+  # 示例：
+  # - name: "launcher_update_check"
+  #   type: "command"                       # python（tasks/内 module.func）或 command（命令行）
+  #   target: "powershell -File scripts/check-update.ps1"
+  #   timeout_seconds: 120
+  #   enabled: true
+
+# ── 异常熔断与更新处理策略 ───────────────────────────────────────────────────
+fuse:
+  action: "keep_awake"                      # keep_awake（取消关机保持开机） / delay_shutdown（延迟关机）
+  delay_shutdown_seconds: 1800              # delay_shutdown 模式下的延迟时间（默认 30 分钟，远程接入动键鼠自动撤回）
+  update_keywords:
+    - "需要更新"
+    - "版本过低"
+    - "更新失败"
+    - "强制更新"
+    - "手动更新"
+    - "update required"
+  error_keywords:
+    - "任务失败"
+    - "运行异常"
+    - "连接失败"
+    - "启动失败"
+
+# ── 通知渠道配置（支持多渠道同时启用，均通过 .env 注入密钥）──────────────────
+notify:
+  server_chan_key: "${SERVER_CHAN_KEY}"
+  webhook_url: "${NOTIFY_WEBHOOK_URL}"
+  webhook_method: "POST"
+  webhook_headers: {}
+  # 可按 Bark / 飞书 / 钉钉 / PushPlus / ntfy 格式自定义 JSON 模板（支持 {title} {content} {level} {timestamp}）
+  # webhook_payload_template:
+  #   title: "{title}"
+  #   content: "{content}"
+  #   level: "{level}"
+
+# ── 游戏自动化任务定义 ───────────────────────────────────────────────────────
 tasks:
   skyland_sign:
     enabled: true
-    interval_hours: 24           # 每天 1 次（24h 冷却）
-    entry: "skyland_sign.skyland.start"  # tasks/ 内 module.function 路径
-    start_on: "entry"                    # entry 函数调用时记录开始
-    done_on: "entry"                     # entry 返回即完成
+    interval_hours: 24                      # 每天 1 次（24h 冷却）
+    entry: "skyland_sign.skyland.start"     # tasks/ 内 module.function 路径
+    start_on: "entry"
+    done_on: "entry"
 
   maa:
     enabled: true
-    interval_hours: 12           # 每天 2 次（12h 冷却）
-    entry: "maa.run"                     # 启动 MAA
-    start_on: "entry"                    # entry 函数调用时记录开始
-    done_on: "webhook"                   # POST /maa 回调后完成
+    interval_hours: 12                      # 每天 2 次（12h 冷却）
+    entry: "maa.run"
+    start_on: "entry"
+    done_on: "webhook"                      # POST /maa 回调后完成
+    params:
+      shortcut_path: 'D:\OneDrive\win\桌面\MAA.exe.lnk'
+      process_name: "MAA.exe"
 
   maaend:
     enabled: true
-    interval_hours: 12           # 每天 2 次（12h 冷却）
-    entry: "maaend.run"                  # 启动 MAAEnd.exe
+    interval_hours: 12                      # 每天 2 次（12h 冷却）
+    entry: "maaend.run"
     start_on: "entry"
-    done_on: "webhook"                   # GET /maa 回调后完成
+    done_on: "webhook"                      # GET /maa 回调后完成
+    params:
+      shortcut_path: 'C:\Users\GamerBot\Desktop\MaaEnd.exe.lnk'
+      process_name: "MaaEnd.exe"

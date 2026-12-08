@@ -1,0 +1,81 @@
+# ============================================================
+# AutoGame 中枢调度端配置模板（部署于 Linux/NAS Docker）
+# 复制为 hub/config.yaml，敏感参数通过根目录 .env 注入
+# ============================================================
+
+hub:
+  timezone: "${TZ:-Asia/Shanghai}"
+  log_level: "INFO"
+  state_path: "/app/data/hub_state.json"    # 容器内持久化路径（宿主机映射 ./hub-data）
+
+# ── 被控 Windows PC 网络与触发配置 ──────────────────────────────────────────
+pc:
+  name: "Windows-PC"
+  mac: "${PC_MAC}"
+  ip: "${PC_IP}"
+  broadcast: "${PC_BROADCAST:-255.255.255.255}"
+  wol_port: 9
+  wol_packets: 3
+
+  # 传输方式：http（推荐，对接 PC 桌面常驻 pc/agent.py）或 ssh
+  transport: "http"
+  agent_url: "${PC_AGENT_URL}"              # 例如 http://192.168.1.100:8001
+  api_token: "${AUTOGAME_API_TOKEN}"
+
+  # 在线探测配置（依次尝试 HTTP /status → TCP 端口 → ICMP Ping）
+  probe_ports: [8001, 445, 22]
+  ping_fallback: true
+  probe_timeout_seconds: 2.5
+
+  # WOL 唤醒后轮询等待 PC 就绪参数
+  wake_timeout_seconds: 180
+  wake_poll_seconds: 5
+
+  # 仅当 transport: "ssh" 时生效
+  ssh_port: 22
+  ssh_user: "${PC_SSH_USER}"
+  ssh_key_path: "${PC_SSH_KEY_PATH}"
+  ssh_command: "uv run python main.py"
+
+# ── 中枢轻量 Web 服务（用于 Docker 健康检查 + 电脑在线时手机点击确认页）──────
+server:
+  enabled: true
+  host: "0.0.0.0"
+  port: "${HUB_PORT:-8090}"
+  # 手机能访问到 NAS 中枢的地址（如局域网 IP、Tailscale/WireGuard IP 或反代域名）
+  public_base_url: "${HUB_PUBLIC_BASE_URL}"
+  api_token: "${HUB_API_TOKEN}"
+
+# ── 电脑已在线时的防打扰策略 ────────────────────────────────────────────────
+online_policy:
+  # 可选值：
+  #   ask              - 推送带确认页链接的通知，让你自由选「立即执行(不关机)/空闲后执行(不关机)/跳过」（推荐）
+  #   notify_and_retry - 推送通知并延迟重试（若后续关机则走 WOL）
+  #   notify_only      - 仅推送通知并跳过本次
+  #   run_when_idle    - 不询问，直接发给 PC 等键鼠空闲后执行（绝不关机）
+  mode: "ask"
+  confirm_timeout_minutes: 30               # 确认页有效期（分钟）
+  on_confirm_timeout: "skip"                # 超时未点击时：skip（跳过） / retry（再次探测重试）
+  retry_interval_minutes: 30                # 重试间隔（分钟）
+  max_retries: 3
+
+# ── 通知渠道（支持多渠道同时启用，通过 .env 注入密钥）───────────────────────
+notify:
+  server_chan_key: "${SERVER_CHAN_KEY}"
+  webhook_url: "${NOTIFY_WEBHOOK_URL}"
+  webhook_method: "POST"
+  webhook_headers: {}
+
+# ── 唯一定时任务时间源（标准 5 字段 Cron：分 时 日 月 周）──────────────────────
+jobs:
+  - name: "daily_morning"
+    cron: "0 9 * * *"                       # 每天 09:00
+    enabled: true
+    tasks: null                             # null 表示执行 PC 端全部已启用任务
+    force: false
+
+  - name: "daily_evening"
+    cron: "0 21 * * *"                      # 每天 21:00
+    enabled: true
+    tasks: null
+    force: false

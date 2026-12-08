@@ -1,0 +1,1 @@
+"""AutoGame core package."""

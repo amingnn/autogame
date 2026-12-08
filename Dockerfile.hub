@@ -1,0 +1,36 @@
+FROM python:3.12-slim
+
+ARG INSTALL_SSH=false
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    TZ=Asia/Shanghai \
+    HUB_PORT=8090 \
+    HUB_AUTO_INIT_CONFIG=true
+
+WORKDIR /app
+
+# 仅安装极简系统工具（tzdata 保证时区准确，iputils-ping 用于在线探测兜底）
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        tzdata \
+        iputils-ping \
+    && if [ "$INSTALL_SSH" = "true" ]; then \
+        apt-get install -y --no-install-recommends openssh-client; \
+    fi \
+    && rm -rf /var/lib/apt/lists/*
+
+# 中枢端仅需极轻量的 PyYAML，不安装 FastAPI / Pydantic / Cryptography
+RUN pip install --no-cache-dir "pyyaml>=6.0.3"
+
+# 仅复制中枢端（含内置 Web 控制台）与共享基础层代码
+COPY core/__init__.py core/env.py core/notify.py /app/core/
+COPY hub/ /app/hub/
+
+RUN mkdir -p /app/data
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"HUB_PORT\", \"8090\")}/health', timeout=3)"
+
+# 默认使用 /app/data/config.yaml；首次启动若不存在则自动从 config.example.yaml 生成
+ENTRYPOINT ["python", "-m", "hub", "--config", "/app/data/config.yaml"]
+CMD ["daemon"]
