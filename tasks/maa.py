@@ -1,15 +1,20 @@
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
-path = Path(r"D:\OneDrive\win\桌面\MAA.exe.lnk")
+DEFAULT_PATH = Path(r"D:\OneDrive\win\桌面\MAA.exe.lnk")
+path = DEFAULT_PATH
 
-def run() -> None:
-    if not path.exists():
-        raise FileNotFoundError("MAA shortcut not found.")
+
+def run(shortcut_path: str | None = None, process_name: str = "MAA.exe") -> None:
+    target = Path(shortcut_path) if shortcut_path else path
+    if not target.exists():
+        raise FileNotFoundError(f"MAA shortcut not found: {target}")
 
     subprocess.run(
-        ["taskkill", "/F", "/T", "/IM", "MAA.exe"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        ["taskkill", "/F", "/T", "/IM", process_name],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
     )
-    os.startfile(path)
+    os.startfile(target)

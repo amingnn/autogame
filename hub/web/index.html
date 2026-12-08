@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="AutoGame NAS 中枢图形化控制台：查看 Windows PC 在线与空闲状态、WOL 唤醒、定时计划触发及电脑在线确认决策。" />
+  <title>AutoGame 中枢控制台</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>AutoGame 中枢控制台</h1>
+        <p id="header-meta" class="brand-meta">正在连接中枢...</p>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-refresh" class="btn-ghost btn-sm" type="button">刷新</button>
+        <button id="btn-logout" class="btn-ghost btn-sm hidden" type="button">退出令牌</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 令牌鉴权页（仅当配置了 HUB_API_TOKEN 且本地未认证时显示） -->
+    <section id="auth-section" class="surface auth-wrap hidden" aria-label="中枢鉴权">
+      <h2>输入访问令牌</h2>
+      <p>请输入 <code>.env</code> 中配置的 <code>HUB_API_TOKEN</code>（或 <code>AUTOGAME_API_TOKEN</code>），仅保存在当前浏览器本地。</p>
+      <div id="auth-error" class="auth-error hidden" role="alert"></div>
+      <form id="auth-form">
+        <div class="field">
+          <label for="token-input">API Token</label>
+          <input id="token-input" type="password" autocomplete="current-password" placeholder="粘贴 HUB_API_TOKEN" required />
+        </div>
+        <button id="btn-login" class="btn-primary" type="submit" style="width: 100%;">进入控制台</button>
+      </form>
+    </section>
+
+    <!-- 主控制台内容 -->
+    <div id="dashboard-root" class="hidden" style="display: flex; flex-direction: column; gap: 20px;">
+      <!-- 待确认在线决策（存在待处理项时自动置顶显示） -->
+      <section id="pending-section" class="surface surface-attention hidden" aria-label="待确认执行决策">
+        <div class="section-head">
+          <h2>电脑在线 · 等待你的决策</h2>
+          <span class="section-sub">人工开机模式下，无论选择哪种执行方式，跑完均绝不关机</span>
+        </div>
+        <div id="pending-list" class="decision-list"></div>
+      </section>
+
+      <!-- PC 实时状态与快捷控制 -->
+      <section class="surface" aria-label="被控 PC 状态">
+        <div class="section-head">
+          <h2 id="pc-title">被控 PC 状态</h2>
+          <span id="pc-online-badge" class="badge badge-neutral"><span class="badge-dot"></span>检测中</span>
+        </div>
+
+        <div class="status-grid">
+          <div class="metric">
+            <div class="metric-label">Agent 状态</div>
+            <div id="metric-agent" class="metric-value">-</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">键鼠空闲时长</div>
+            <div id="metric-idle" class="metric-value">-</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">在线防打扰策略</div>
+            <div id="metric-policy" class="metric-value">-</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">目标网络</div>
+            <div id="metric-net" class="metric-value mono">-</div>
+          </div>
+        </div>
+
+        <p id="pc-detail" class="status-detail">正在探测 PC 状态...</p>
+
+        <div class="btn-row">
+          <button id="btn-wake" class="btn-primary" type="button">发送 WOL 唤醒</button>
+          <button id="btn-cancel" class="btn-danger-outline" type="button">终止运行 / 撤回关机</button>
+        </div>
+      </section>
+
+      <!-- 定时任务计划 -->
+      <section class="surface" aria-label="中枢定时计划">
+        <div class="section-head">
+          <h2>中枢定时计划（唯一时间源）</h2>
+          <span class="section-sub">离线将自动 WOL 唤醒并开启关机锁；在线将按防打扰策略处理</span>
+        </div>
+        <div id="jobs-list" class="job-list"></div>
+      </section>
+
+      <!-- 最近决策与活动记录 -->
+      <section class="surface" aria-label="最近决策记录">
+        <div class="section-head">
+          <h2>最近决策记录</h2>
+          <span id="retry-hint" class="section-sub"></span>
+        </div>
+        <div id="history-list" class="history-list"></div>
+      </section>
+    </div>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

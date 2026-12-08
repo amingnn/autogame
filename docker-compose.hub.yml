@@ -1,0 +1,30 @@
+services:
+  autogame-hub:
+    # 由 GitHub Actions 自动构建发布（支持 amd64 / arm64，适合飞牛 fnOS / 群晖 / 绿联等 NAS 直接拉取）
+    # 如需本地从源码构建，可改为使用 build: { context: ., dockerfile: Dockerfile.hub }
+    image: ghcr.io/amingnn/autogame-hub:latest
+    container_name: autogame-hub
+    restart: unless-stopped
+    # 必须使用 host 网络模式：WOL 魔术包依赖局域网 UDP 广播，bridge 模式无法穿透到物理局域网
+    network_mode: host
+    environment:
+      - TZ=Asia/Shanghai
+      - HUB_PORT=8090
+      # ── 必填：中枢 ↔ Windows PC 通信鉴权密钥（与 Windows 端 .env 保持一致）──
+      - AUTOGAME_API_TOKEN=replace-with-a-long-random-token
+      # 控制台登录令牌（留空则默认复用 AUTOGAME_API_TOKEN）
+      - HUB_API_TOKEN=
+      # 手机访问本中枢的地址（局域网用 http://<飞牛IP>:8090，外网可填 Tailscale/反代地址）
+      - HUB_PUBLIC_BASE_URL=http://192.168.1.10:8090
+      # ── 必填：被控 Windows 电脑网络信息 ──
+      - PC_MAC=AA:BB:CC:DD:EE:FF
+      - PC_IP=192.168.1.100
+      - PC_BROADCAST=192.168.1.255
+      # 留空默认使用 http://${PC_IP}:8001
+      - PC_AGENT_URL=
+      # ── 通知渠道（按需填写，支持多渠道同时启用）──
+      - SERVER_CHAN_KEY=
+      - NOTIFY_WEBHOOK_URL=
+    volumes:
+      # 首次启动会自动在此目录生成 config.yaml（可在飞牛「文件管理」直接编辑 Cron 时间表）和 hub_state.json
+      - ./data:/app/data

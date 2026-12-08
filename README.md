@@ -1,6 +1,9 @@
 # Auto Game
 
-轻量级、配置驱动的游戏自动化框架。通过 Webhook 回调与定时轮询双触发机制，实现定时唤醒、自动运行、全部完成后自动睡眠的无人值守流程。
+轻量级、配置驱动的游戏自动化框架，采用 **「NAS/Linux 中枢调度 + WOL 唤醒 + Windows 防打扰状态机」** 架构。
+
+- **中枢端（NAS / Docker）**：唯一时间源、在线探测、WOL 唤醒；检测到电脑已在线时**不强行夺权**，推送移动端确认页让你自由选择「立即执行（不关机）/ 空闲后执行（不关机）/ 跳过」。
+- **PC 端（Windows）**：交互桌面常驻轻量代理接收指令，启动前同步代码/配置，运行期使用 Windows `GetLastInputInfo` 监控键鼠空闲与人工介入；**关机锁**与**异常熔断**保证绝不误关正在使用的电脑，遇到更新/报错自动取消关机并推送手机告警。
 
 ## 免责声明
 
@@ -8,153 +11,175 @@
 
 ---
 
-## 快速开始
+## 整体架构
 
-### 1. 安装依赖
+```text
+[NAS Docker 中枢 (hub/)]                                  [Windows PC (pc/ + main.py)]
+  Cron 到点 / CLI 手动触发
+        │
+        ▼
+  在线状态探测 (HTTP /status → TCP → Ping)
+   ├── 已在线 ──► 推送确认通知 (移动端点击选择)
+   │               ├─ 立即执行 (auto_shutdown=false, skip_idle_wait=true)
+   │               ├─ 空闲后执行 (auto_shutdown=false, 走 10min 退避)
+   │               └─ 跳过本次
+   └── 离线 ────► 发送 WOL 魔术包 (UDP:9, host 网络)
+                     │
+                     ▼
+                轮询等待就绪 ──► POST :8001/run ───────► [pc/agent.py 登录自启交互进程]
+                (Bearer Token)   {auto_shutdown: true}        │ 1. Token 鉴权 & 互斥防重入
+                                                              │ 2. git pull / 外部配置同步
+                                                              ▼ 3. 启动全新子进程 main.py
+                                                         [防打扰状态机]
+                                                           IDLE_WAIT → PRE_CHECK → RUNNING
+                                                            ├─ 正常完成 + --auto-shutdown + 全程无键鼠介入
+                                                            │    └─► 汇总推送 → shutdown /s /t 60 (60s内动键鼠自动 shutdown /a)
+                                                            ├─ 人工开机 / 中途有键鼠介入
+                                                            │    └─► 汇总推送 → 仅退出脚本，绝不关机
+                                                            └─ 异常 / 超时 / 识别到需手动更新
+                                                                 └─► 立即熔断(保持开机或延迟30min) + 手机即时告警
+```
+
+---
+
+## 快速部署
+
+### 1. 准备共享环境变量（两端均适用）
 
 ```bash
+cp .env.example .env
+```
+
+重点填写：
+- `AUTOGAME_API_TOKEN`：中枢 ↔ PC Agent 通信鉴权随机密钥（两端需一致）
+- `PC_MAC` / `PC_IP` / `PC_BROADCAST` / `PC_AGENT_URL`：Windows PC 网络参数
+- `HUB_PUBLIC_BASE_URL`：手机可访问到 NAS 中枢的地址（如 `http://192.168.1.10:8090` 或 Tailscale/反代地址，用于打开在线确认页）
+- `SERVER_CHAN_KEY` / `NOTIFY_WEBHOOK_URL`：通知渠道密钥（支持多渠道同时启用）
+
+---
+
+### 2. NAS / 飞牛 fnOS 中枢端部署（Docker）
+
+> [!IMPORTANT]
+> `docker-compose.hub.yml` 必须使用 `network_mode: host`，因为 WOL 魔术包依赖局域网二层/UDP 广播，Docker 默认的 `bridge` 网络无法将广播包发往物理局域网。
+
+#### 方式 A：飞牛 fnOS 图形化 Compose 部署（推荐，免 git clone）
+
+1. 在飞牛 **「文件管理」** 中新建项目目录（例如 `/vol1/1000/docker/autogame-hub`）。
+2. 打开飞牛 **「Docker」→「Compose」→「新增项目」**，选中刚才的目录，把 [docker-compose.hub.yml](docker-compose.hub.yml) 的内容粘贴进去，修改 `environment` 里的 `AUTOGAME_API_TOKEN`、`PC_MAC`、`PC_IP`、`PC_BROADCAST`、`HUB_PUBLIC_BASE_URL` 和通知密钥。
+3. 勾选「创建项目后立即启动」点击确定。首次启动会自动在 `./data/config.yaml` 生成默认配置（默认每天 09:00 / 21:00，电脑在线策略为 `ask`），之后如需改定时计划，直接在飞牛「文件管理」编辑 `data/config.yaml` 后重启容器即可。
+4. 浏览器打开 `http://<你的飞牛IP>:8090` 即可进入图形化控制台。
+
+> 若首次拉取 `ghcr.io/amingnn/autogame-hub:latest` 提示 `unauthorized / denied`，请到 GitHub 仓库右侧 **Packages → autogame-hub → Package settings → Change visibility** 改为 **Public**。
+
+#### 方式 B：命令行本地构建部署
+
+```bash
+docker build -f Dockerfile.hub -t ghcr.io/amingnn/autogame-hub:latest .
+docker compose -f docker-compose.hub.yml up -d
+```
+
+常用运维命令：
+
+```bash
+# 查看中枢实时日志
+docker logs -f autogame-hub
+
+# 手动探测 PC 在线与键鼠空闲状态
+docker exec autogame-hub python -m hub --config /app/data/config.yaml status
+
+# 手动测试 WOL 唤醒
+docker exec autogame-hub python -m hub --config /app/data/config.yaml wake
+
+# 手动触发一次计划（若 PC 在线会按策略推送确认通知；加 --allow-online 可直接执行且绝不关机）
+docker exec autogame-hub python -m hub --config /app/data/config.yaml run --job daily_morning
+
+# 未暴露 Web 端口时，也可直接用 CLI 对待确认决策表态
+docker exec autogame-hub python -m hub --config /app/data/config.yaml decide <decision_id> run_now
+```
+
+中枢图形化控制台与 HTTP 接口（默认 `:8090`）：
+- `GET /`：**内置 Web 图形化控制台**（手机/电脑浏览器直接打开 `http://<飞牛IP>:8090`，输入 `HUB_API_TOKEN` 即可查看 PC 在线与键鼠空闲状态、处理电脑在线待确认决策、发送 WOL 唤醒、手动触发计划或终止当前任务）
+- `GET /health`：Docker 健康检查
+- `GET /confirm/<id>?token=<t>`：通知推送里的移动端只读确认页（防止聊天软件链接预览误触发），通过表单 `POST` 提交「立即执行 / 空闲后执行 / 跳过」
+- `GET /api/overview` / `POST /api/wake` / `POST /api/cancel` / `POST /api/decisions/<id>` / `POST /api/jobs/<name>/run`：Bearer Token 鉴权管理接口
+
+---
+
+### 3. Windows PC 执行端部署
+
+#### 安装依赖与配置
+
+```powershell
 uv sync
+Copy-Item config.example.yaml config.yaml
 ```
 
-### 2. 初始化配置
+首次使用森空岛签到需录入 Token：
 
-```bash
-cp config.example.yaml config.yaml
-```
-
-按需编辑 `config.yaml`，重点填写：
-
-| 字段 | 说明 |
-|---|---|
-| `system.webhook_port` | Webhook 监听端口，需与 MAA 等外部程序配置一致 |
-| `system.server_chan_key` | [Server 酱](https://sct.ftqq.com) SendKey，留空则不推送 |
-| `tasks.*.entry` | 任务入口函数路径（`tasks/` 内的 `module.function`） |
-| `tasks.*.done_on` | 完成判定方式：`entry`（函数返回即完成）或 `webhook`（等待回调） |
-
-### 3. 配置森空岛 Token
-
-首次运行时需要录入账号：
-
-```bash
+```powershell
 uv run python tasks/skyland_sign/skyland.py
 ```
 
-按提示登录后 Token 保存在 `tasks/skyland_sign/TOKEN.txt`，后续无需重复操作。
+#### 注册“登录自启”常驻交互 Agent（替代旧版定时任务）
 
-### 4. 运行
+```powershell
+# 注册登录自启任务（可选 -RemoveLegacyTimerTask 顺便清理旧版 09:00/21:00 定时任务）
+powershell -ExecutionPolicy Bypass -File scripts/register-autogame-task.ps1 -RemoveLegacyTimerTask
+```
 
-```bash
+> [!TIP]
+> **Windows WOL 无人值守前置检查**：
+> 1. 主板 BIOS 开启 `Wake on LAN / Power On By PCI-E`；Windows 网卡属性开启“允许此设备唤醒计算机”与“只允许幻数据包唤醒”。
+> 2. Windows 需配置自动登录桌面（如 Sysinternals `Autologon`），或开启休眠/睡眠免密唤醒，确保 WOL 开机后进入交互桌面以拉起 `pc/agent.py` 和 MAA/MaaEnd。
+> 3. Windows 防火墙放行局域网入站 TCP `8001`（PC Agent 端口）。
+> 4. 智能插座保持常开，仅作为死机硬重启兜底，不再做定时通断电。
+
+#### 手动运行 / 调试（永不关机）
+
+```powershell
+# 手动运行默认不带 --auto-shutdown，跑完仅退出脚本，绝不关机
 uv run python main.py
-```
 
-建议通过 Windows 计划任务定时运行，脚本会自动完成所有任务后睡眠。
-
----
-
-## 运行流程
-
-```
-计划任务唤醒/定时触发 → main.py 启动
-├── Webhook 服务开始监听（:8000）
-└── 轮询首次扫描
-    ├── skyland_sign → 调用 skyland_sign.skyland.start() → 返回即完成（done_on: entry）
-    ├── maa          → 调用 maa.run() 启动 MAA → 等待 POST /maa
-    └── maaend       → 调用 maaend.run() 启动 MAAEnd.exe → 等待 GET /maa
-
-MAA 跑完  → POST /maa       → maa 完成
-终末地跑完 → GET  /maa?msg= → maaend 完成
-
-全部完成 → notify 报告写入 logs/notify-*.log → Server酱推送 → sleep
+# 跳过空闲等待并强制运行单个任务（本地调试）
+uv run python main.py --no-idle-wait --force --tasks skyland_sign
 ```
 
 ---
 
-## 日志结构
+## 核心安全机制说明
 
-```
-logs/
-├── 2026-03-21.log       # 主日志（调度、任务开始/结束、系统事件）
-└── notify-2026-03-21.log  # 通知日志（任务业务结果，用于 Server酱 推送）
-```
-
-主日志仅记录 `[notify] 报告已写入 → notify-*.log` 指针，通知内容不在控制台输出。
+1. **双条件关机锁**：仅当同时满足 `由中枢 WOL 唤醒触发（--auto-shutdown）`、`运行全程无人工键鼠介入` 且 `全部任务正常完成无熔断` 时，才执行 `shutdown /s /t 60`；且 60 秒倒计时内若人工触碰键鼠，脚本会立刻调用 `shutdown /a` 撤回关机。
+2. **WOL 冷启动空闲观察**：冷开机初期系统运行时长不足 10 分钟；当 `source=hub_wol` 且处于刚开机状态时，会观察 `wol_boot_observe_seconds`（默认 60 秒），期间 `GetLastInputInfo` 毫无变化即判定无人值守直接开跑；一旦有人触碰键鼠立即切入 10 分钟退避并撤销关机锁。
+3. **异常熔断与更新保护**：任务报错、超时、前置更新钩子返回 `manual_required` 或 MAA/MaaEnd 回调正文命中更新/异常关键字时，立即取消自动关机（默认 `fuse.action: keep_awake` 保持开机，也可配置 `delay_shutdown` 延迟 30 分钟关机且远程介入自动撤回），并立刻推送手机告警。
 
 ---
 
-## Webhook 接口
+## 接口汇总
 
+### PC 常驻代理（`pc/agent.py`，默认 `:8001`）
+| 方法 | 路径 | 鉴权 | 说明 |
+|---|---|---|---|
+| `GET` | `/health` | 无 | 存活探针 |
+| `GET` | `/status` | Bearer Token | 查询忙闲状态、键鼠空闲秒数、会话信息 |
+| `POST` | `/run` | Bearer Token | 先同步代码/配置，再拉起独立 `main.py` 执行会话 |
+| `POST` | `/cancel` | Bearer Token | 终止当前运行会话并尝试 `shutdown /a` |
+
+### PC 本地任务回调（`webhook/listener.py`，默认 `:8000`）
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `POST` | `/done` | 任务自报完成，Body: `{"task": "<name>"}` |
-| `POST` | `/maa` | MAA 任务完成回调（含日志 content） |
-| `GET` | `/maa` | 终末地完成回调（?msg=...） |
-| `POST` | `/trigger` | 手动触发任务，Body: `{"trigger": "<name>", "force": true}` |
+| `GET` | `/health` | 返回当前状态机状态与任务进度 |
+| `POST` | `/maa` | MAA 完成回调（自动扫描更新/失败关键字） |
+| `GET` | `/maa` | 终末地完成回调（`?msg=...`，自动扫描关键字） |
+| `POST` | `/done` | 通用任务自报完成/失败/需手动更新（支持可选 Bearer Token） |
+| `POST` | `/trigger` | 手动触发单个任务（支持可选 Bearer Token） |
 
 ---
 
-## 新增任务
+## 测试
 
-1. 在 `tasks/` 下新建目录，例如 `tasks/my_task/`
-2. 创建 `tasks/my_task/__init__.py`（空文件）
-3. 实现入口函数（文件名任意，不再强制要求 `client.py`）：
-
-```python
-# tasks/my_task/runner.py
-def start():
-    do_something()
-```
-
-4. 在 `config.yaml` 注册任务：
-
-```yaml
-tasks:
-  my_task:
-    enabled: true
-    interval_hours: 24
-    entry: "my_task.runner.start"   # tasks/ 内 module.function 路径
-    start_on: "entry"               # entry 执行时记录开始
-    done_on: "entry"                # entry 返回即完成
-    # done_on: "webhook"            # 如需等待外部回调，改为 webhook
-```
-
-5. 如果任务需要 webhook 完成通知，在业务代码中发送对应请求，或在 `webhook/listener.py` 中添加专用路由。
-
----
-
-## 配置说明
-
-```yaml
-system:
-  log_level: "INFO"
-  webhook_port: 8000
-  shutdown_on_complete: true      # 全部完成后执行 completion_action
-  shutdown_delay_seconds: 60      # 执行动作前等待秒数
-  shutdown_timeout_hours: 1.5     # 超时强制执行完成动作（小时）
-  completion_action: "sleep"      # sleep / shutdown / none
-  poll_interval_hours: 2.0        # 轮询间隔（测试时可设为 0.003 ≈ 10秒）
-  server_chan_key: ""              # Server酱 SendKey，留空不推送
-
-tasks:
-  skyland_sign:
-    enabled: true
-    interval_hours: 20
-    entry: "skyland_sign.skyland.start"  # tasks/ 内的 module.function
-    start_on: "entry"    # entry 函数调用时记录开始；"run" = 轮询触发时记录
-    done_on: "entry"     # entry 返回即完成；"webhook" = 等待 webhook 回调
-
-  maa:
-    enabled: true
-    interval_hours: 10
-    entry: "maa.run"     # 启动 MAA
-    start_on: "entry"
-    done_on: "webhook"
-
-  maaend:
-    enabled: true
-    interval_hours: 10
-    entry: "maaend.client.run"
-    start_on: "entry"
-    done_on: "webhook"
+```bash
+uv run python -m unittest discover -s tests -v
 ```
 
 ## License
