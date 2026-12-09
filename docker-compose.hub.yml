@@ -5,8 +5,12 @@ services:
     image: ghcr.io/amingnn/autogame-hub:latest
     container_name: autogame-hub
     restart: unless-stopped
-    # 必须使用 host 网络模式：WOL 魔术包依赖局域网 UDP 广播，bridge 模式无法穿透到物理局域网
+    # 必须保留 host 网络模式：Linux 默认 bc_forwarding=0，bridge 模式下 255.255.255.255 与子网定向广播均无法稳定穿透到物理局域网。
+    # 注：host 模式下 Docker 不会生成 PortBindings，飞牛面板可能不显示可点击跳转端口，直接访问 http://<飞牛IP>:8090 即可。
     network_mode: host
+    labels:
+      # 如 NAS 上部署了 Watchtower，可自动监测 ghcr.io 新镜像并更新重启（未部署 Watchtower 时无任何副作用）
+      - "com.centurylinklabs.watchtower.enable=true"
     environment:
       - TZ=Asia/Shanghai
       - HUB_PORT=8090
@@ -19,6 +23,7 @@ services:
       # ── 必填：被控 Windows 电脑网络信息 ──
       - PC_MAC=AA:BB:CC:DD:EE:FF
       - PC_IP=192.168.1.100
+      # 建议填写实际局域网网段广播地址（支持逗号分隔多个目标，如 192.168.1.255,255.255.255.255）
       - PC_BROADCAST=192.168.1.255
       # 留空默认使用 http://${PC_IP}:8001
       - PC_AGENT_URL=

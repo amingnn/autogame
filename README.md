@@ -61,7 +61,9 @@ cp .env.example .env
 ### 2. NAS / 飞牛 fnOS 中枢端部署（Docker）
 
 > [!IMPORTANT]
-> `docker-compose.hub.yml` 必须使用 `network_mode: host`，因为 WOL 魔术包依赖局域网二层/UDP 广播，Docker 默认的 `bridge` 网络无法将广播包发往物理局域网。
+> `docker-compose.hub.yml` 必须保留 `network_mode: host`：Linux 内核默认关闭子网广播转发（`net.ipv4.conf.*.bc_forwarding=0`），在 Docker `bridge` 模式下无论是 `255.255.255.255` 还是 `192.168.x.255` 都无法稳定穿透到物理局域网，单播到关机后的 PC IP 也会因 ARP 表过期而丢包。
+>
+> 由于 Docker 在 `host` 模式下不会生成 `PortBindings`，飞牛 Docker 面板列表可能不显示可点击跳转端口（尽管镜像已声明 `EXPOSE 8090`），推荐直接把 `http://<飞牛IP>:8090` 保存为浏览器书签 / 手机主屏幕快捷方式，或配合飞牛反向代理 / 导航页一键打开。
 
 #### 方式 A：飞牛 fnOS 图形化 Compose 部署（推荐，免 git clone）
 
@@ -70,7 +72,8 @@ cp .env.example .env
 3. 勾选「创建项目后立即启动」点击确定。首次启动会自动在 `./data/config.yaml` 生成默认配置（默认每天 09:00 / 21:00，电脑在线策略为 `ask`），之后如需改定时计划，直接在飞牛「文件管理」编辑 `data/config.yaml` 后重启容器即可。
 4. 浏览器打开 `http://<你的飞牛IP>:8090` 即可进入图形化控制台。
 
-> 若首次拉取 `ghcr.io/amingnn/autogame-hub:latest` 提示 `unauthorized / denied`，请到 GitHub 仓库右侧 **Packages → autogame-hub → Package settings → Change visibility** 改为 **Public**。
+> - 若首次拉取 `ghcr.io/amingnn/autogame-hub:latest` 提示 `unauthorized / denied`，请到 GitHub 仓库右侧 **Packages → autogame-hub → Package settings → Change visibility** 改为 **Public**。
+> - **自动更新**：仓库推送到 `main` 后会自动构建新镜像；容器已预置 `com.centurylinklabs.watchtower.enable=true` 标签，配合 Watchtower（`--label-enable`）即可定时自动拉新重建，或随时在飞牛 Docker 面板手动点击更新镜像（配置保存在 `./data` 不丢失）。
 
 #### 方式 B：命令行本地构建部署
 

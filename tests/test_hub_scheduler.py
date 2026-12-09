@@ -69,6 +69,50 @@ class WolAndCronTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_magic_packet("invalid-mac")
 
+    def test_send_wol_supports_multi_targets_and_tolerates_partial_failure(self) -> None:
+        from unittest.mock import patch
+        from hub.network import send_wol
+
+        sent_to: list[tuple[str, int]] = []
+
+        class FakeSock:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def setsockopt(self, *args):
+                pass
+
+            def sendto(self, _pkt, addr):
+                if addr[0] == "10.0.0.255":
+                    raise OSError("network unreachable")
+                sent_to.append(addr)
+
+        with patch("hub.network.socket.socket", return_value=FakeSock()):
+            send_wol(
+                "AA:BB:CC:DD:EE:FF",
+                broadcast="10.0.0.255, 192.168.1.255, 192.168.1.255",
+                port=9,
+                count=2,
+                interval_seconds=0,
+            )
+
+        self.assertEqual(sent_to, [("192.168.1.255", 9), ("192.168.1.255", 9)])
+
+    def test_dockerfile_exposes_8090_and_compose_preserves_host_network(self) -> None:
+        import yaml
+
+        repo_root = Path(__file__).resolve().parent.parent
+        dockerfile = (repo_root / "Dockerfile.hub").read_text(encoding="utf-8")
+        self.assertIn("EXPOSE 8090", dockerfile)
+
+        compose = yaml.safe_load((repo_root / "docker-compose.hub.yml").read_text(encoding="utf-8"))
+        svc = compose["services"]["autogame-hub"]
+        self.assertEqual(svc["network_mode"], "host")
+        self.assertIn("com.centurylinklabs.watchtower.enable=true", svc["labels"])
+
     def test_cron_matcher_fields_and_weekdays(self) -> None:
         tz = ZoneInfo("Asia/Shanghai")
         # 2026-12-06 is Sunday, 2026-12-07 is Monday

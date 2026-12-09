@@ -32,6 +32,15 @@ def build_magic_packet(mac: str) -> bytes:
     return b"\xff" * 6 + mac_bytes * 16
 
 
+def _parse_broadcast_targets(broadcast: str) -> list[str]:
+    targets: list[str] = []
+    for item in broadcast.split(","):
+        addr = item.strip()
+        if addr and addr not in targets:
+            targets.append(addr)
+    return targets or ["255.255.255.255"]
+
+
 def send_wol(
     mac: str,
     *,
@@ -40,15 +49,33 @@ def send_wol(
     count: int = 3,
     interval_seconds: float = 0.2,
 ) -> bytes:
-    """Broadcast Wake-on-LAN UDP magic packets on the local network."""
+    """Broadcast Wake-on-LAN UDP magic packets on the local network.
+
+    Supports single address (e.g. '192.168.1.255') or comma-separated targets
+    (e.g. '192.168.1.255,255.255.255.255') for multi-NIC NAS hosts.
+    """
     packet = build_magic_packet(mac)
+    targets = _parse_broadcast_targets(broadcast)
+    succeeded: list[str] = []
+    last_error: OSError | None = None
+
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        for i in range(max(1, count)):
-            sock.sendto(packet, (broadcast, port))
-            if i + 1 < count and interval_seconds > 0:
-                time.sleep(interval_seconds)
-    hlog.info(f"[wol] 已发送 {count} 个魔术包 → MAC={mac} ({broadcast}:{port})")
+        for target in targets:
+            try:
+                for i in range(max(1, count)):
+                    sock.sendto(packet, (target, port))
+                    if i + 1 < count and interval_seconds > 0:
+                        time.sleep(interval_seconds)
+                succeeded.append(target)
+            except OSError as e:
+                last_error = e
+                hlog.warning(f"[wol] 向 {target}:{port} 发送魔术包失败: {e}")
+
+    if not succeeded:
+        raise OSError(f"所有 WOL 广播地址均发送失败 ({targets}): {last_error}")
+
+    hlog.info(f"[wol] 已发送 {count} 个魔术包 → MAC={mac} ({', '.join(succeeded)}:{port})")
     return packet
 
 
