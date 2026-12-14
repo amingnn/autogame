@@ -1,0 +1,17 @@
+{
+  "name": "AutoGame WOL",
+  "short_name": "AutoGame WOL",
+  "description": "局域网定时与手动 Wake-on-LAN 唤醒控制面板",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f2f4f7",
+  "theme_color": "#2c6e5d",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

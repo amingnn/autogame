@@ -9,7 +9,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from autogame.automation.scheduler import get_schedule_config, get_scheduled_times, set_schedule_config, set_scheduled_times
+from autogame.automation.scheduler import (
+    get_schedule_config,
+    get_scheduled_times,
+    set_schedule_config,
+    set_scheduled_times,
+    sync_wol_schedule,
+)
 
 if TYPE_CHECKING:
     from autogame.desktop.app import DesktopBackend
@@ -100,7 +106,27 @@ class DesktopBridge:
     def update_schedule_config(self, payload: dict[str, object]) -> dict[str, object]:
         try:
             saved = set_schedule_config(dict(payload or {}))
-            return {"ok": True, "data": saved, "message": "计划任务已保存"}
+            wol_result = saved.get("wol_sync_result")
+            message = "计划任务已保存"
+            if isinstance(wol_result, dict):
+                if wol_result.get("synced") and wol_result.get("message"):
+                    message = f"计划任务已保存；{wol_result['message']}"
+                elif wol_result.get("error"):
+                    message = f"计划任务已保存，但 WOL 同步失败：{wol_result['error']}"
+            return {"ok": True, "data": saved, "message": message}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def sync_wol_schedule(self, payload: dict[str, object] | None = None) -> dict[str, object]:
+        """立即把当前计划任务时间同步到 NAS 端 WOL 服务。"""
+
+        try:
+            result = sync_wol_schedule(dict(payload or {}) if payload is not None else None)
+            return {
+                "ok": True,
+                "data": result,
+                "message": str(result.get("message") or "已同步到 NAS WOL 服务"),
+            }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 

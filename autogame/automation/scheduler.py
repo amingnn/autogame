@@ -12,7 +12,13 @@ import tempfile
 from io import StringIO
 from pathlib import Path
 
+from autogame.automation.wol_sync import (
+    mask_wol_sync_config,
+    normalize_wol_sync_config,
+    sync_schedule_to_wol,
+)
 from autogame.config import Config
+from autogame.logger import mlog
 from ruamel.yaml import YAML
 
 
@@ -50,7 +56,7 @@ def get_scheduled_times() -> list[str]:
 
 
 def set_scheduled_times(times: list[str]) -> list[str]:
-    """把多个每日触发时间交给现有 PowerShell 模板注册。"""
+    """把多个每日触发时间交给现有 PowerShell 模板注册，并按配置同步到 NAS WOL 服务。"""
 
     normalized = sorted(set(value.strip() for value in times if value.strip()))
     if not normalized:
@@ -59,7 +65,31 @@ def set_scheduled_times(times: list[str]) -> list[str]:
     if invalid:
         raise ValueError(f"无效的运行时间：{', '.join(invalid)}")
     _run_script("-TimesCsv", ",".join(normalized))
-    return get_scheduled_times()
+    saved = get_scheduled_times()
+    saved_config = _read_saved_schedule_config()
+    wol_sync = saved_config.get("wol_sync")
+    if isinstance(wol_sync, dict) and wol_sync.get("enabled"):
+        try:
+            sync_schedule_to_wol(
+                wol_sync,
+                schedule_enabled=bool(saved_config.get("enabled", True)),
+                schedule_times=saved,
+            )
+        except Exception as exc:
+            mlog.warning(f"计划时间同步到 NAS WOL 服务失败：{exc}")
+    return saved
+
+
+def _read_saved_schedule_config() -> dict[str, object]:
+    """读取本地保存的计划任务 JSON 原始配置。"""
+
+    if not SCHEDULE_CONFIG_FILE.is_file():
+        return {}
+    try:
+        loaded = json.loads(SCHEDULE_CONFIG_FILE.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def get_schedule_config() -> dict[str, object]:
@@ -76,7 +106,7 @@ def get_schedule_config() -> dict[str, object]:
 
 
 def _with_config_override(config: dict[str, object]) -> dict[str, object]:
-    """附加计划任务的配置项复写列表。"""
+    """附加计划任务的配置项复写列表与掩码后的 WOL 同步配置。"""
 
     normalized = dict(config)
     overrides = normalized.get("config_overrides")
@@ -102,6 +132,8 @@ def _with_config_override(config: dict[str, object]) -> dict[str, object]:
     normalized.pop("config_override_enabled", None)
     normalized.pop("config_override_yaml", None)
     normalized["current_config_options"] = _current_config_options()
+    raw_wol = normalized.get("wol_sync")
+    normalized["wol_sync"] = mask_wol_sync_config(raw_wol if isinstance(raw_wol, dict) else None)
     return normalized
 
 
@@ -214,6 +246,12 @@ def set_schedule_config(config: dict[str, object]) -> dict[str, object]:
     multiple = str(config.get("multiple_instances", "IgnoreNew"))
     if multiple not in {"IgnoreNew", "StopExisting", "Queue", "Parallel"}:
         raise ValueError("重复触发规则无效")
+    existing_saved = _read_saved_schedule_config()
+    existing_wol = existing_saved.get("wol_sync")
+    wol_sync = normalize_wol_sync_config(
+        config.get("wol_sync"),
+        existing_wol if isinstance(existing_wol, dict) else None,
+    )
     SCHEDULE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     previous_override = (
         SCHEDULE_OVERRIDE_FILE.read_text(encoding="utf-8")
@@ -235,6 +273,7 @@ def set_schedule_config(config: dict[str, object]) -> dict[str, object]:
         "run_on_battery": bool(config.get("run_on_battery", True)),
         "execution_limit_hours": limit_hours, "multiple_instances": multiple,
         "config_overrides": config_overrides,
+        "wol_sync": wol_sync,
     }
     try:
         if normalized["enabled"]:
@@ -256,7 +295,46 @@ def set_schedule_config(config: dict[str, object]) -> dict[str, object]:
         raise
     SCHEDULE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     SCHEDULE_CONFIG_FILE.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
-    return normalized
+    wol_sync_result: dict[str, object]
+    try:
+        wol_sync_result = sync_schedule_to_wol(
+            wol_sync,
+            schedule_enabled=enabled,
+            schedule_times=times,
+        )
+    except Exception as exc:
+        mlog.warning(f"计划时间同步到 NAS WOL 服务失败：{exc}")
+        wol_sync_result = {"synced": False, "skipped": False, "error": str(exc)}
+    response = _with_config_override(normalized)
+    response["wol_sync_result"] = wol_sync_result
+    return response
+
+
+def sync_wol_schedule(config: dict[str, object] | None = None) -> dict[str, object]:
+    """手动立即同步当前计划任务时间到 NAS WOL 服务。"""
+
+    saved = _read_saved_schedule_config()
+    existing_wol = saved.get("wol_sync")
+    source = dict(config or {})
+    wol_raw = source.get("wol_sync") if "wol_sync" in source else existing_wol
+    wol_sync = normalize_wol_sync_config(
+        wol_raw,
+        existing_wol if isinstance(existing_wol, dict) else None,
+    )
+    if not wol_sync.get("url"):
+        raise ValueError("请先填写 NAS WOL 服务地址")
+    schedule_enabled = bool(source.get("enabled", saved.get("enabled", True)))
+    raw_times = source.get("times", saved.get("times", []))
+    if not isinstance(raw_times, list):
+        raise ValueError("计划任务时间列表格式无效")
+    times = sorted(set(str(value).strip() for value in raw_times if str(value).strip()))
+    if schedule_enabled and (not times or any(not TIME_PATTERN.fullmatch(value) for value in times)):
+        raise ValueError("至少设置一个有效的每日触发时间（HH:mm）")
+    return sync_schedule_to_wol(
+        {**wol_sync, "enabled": True},
+        schedule_enabled=schedule_enabled,
+        schedule_times=times,
+    )
 
 
 def _build_config_override_yaml(items: list[object]) -> str:

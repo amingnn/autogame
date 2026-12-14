@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f2f4f7" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <title>AutoGame WOL</title>
+    <link rel="manifest" href="manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="icon.svg" />
+    <link rel="apple-touch-icon" href="icon.svg" />
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v8" />
+              <path d="M17.66 6.34a8 8 0 1 1-11.32 0" />
+            </svg>
+          </span>
+          <div class="brand-text">
+            <strong>AutoGame WOL</strong>
+            <span id="serverTime" class="server-time">--:--:--</span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="statusBadge" class="status-badge status-gray">加载中</span>
+          <button id="refreshBtn" class="icon-button" type="button" aria-label="刷新数据" title="刷新">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="main-content">
+        <section id="authCard" class="card auth-card hidden">
+          <div class="card-title-row">
+            <h2>访问验证</h2>
+          </div>
+          <div class="auth-stack">
+            <input id="tokenInput" type="password" autocomplete="current-password" placeholder="输入访问密钥" />
+            <button id="saveTokenBtn" class="primary-button full-btn" type="button">验证</button>
+          </div>
+        </section>
+
+        <div id="tabHome" class="tab-panel panel-home active" role="tabpanel" aria-labelledby="navHome">
+          <section class="card hero-card">
+            <div class="hero-summary">
+              <span class="hero-label">下次定时唤醒</span>
+              <strong id="statNextWake" class="hero-value">—</strong>
+              <span id="heroMacHint" class="hero-sub">尚未配置目标 MAC</span>
+            </div>
+
+            <button id="wakeNowBtn" class="wake-button" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 2v9" />
+                <path d="M18.36 5.64a9 9 0 1 1-12.73 0" />
+              </svg>
+              <span class="wake-button-text">立即发送唤醒包</span>
+            </button>
+
+            <div class="stats-grid">
+              <div class="stat-tile">
+                <span>提前时间</span>
+                <strong id="statLead">5 分钟</strong>
+              </div>
+              <div class="stat-tile">
+                <span>最近同步</span>
+                <strong id="statLastSync">—</strong>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-title-row">
+              <h2>定时唤醒时间</h2>
+              <span id="syncSource" class="muted-tag">—</span>
+            </div>
+
+            <div class="time-group">
+              <div class="time-label">WOL 唤醒时间</div>
+              <div id="wolTimesList" class="time-chips"></div>
+            </div>
+
+            <div class="time-group">
+              <div class="time-label">同步的计划时间</div>
+              <div id="scheduleTimesList" class="time-chips"></div>
+            </div>
+          </section>
+        </div>
+
+        <div id="tabConfig" class="tab-panel panel-config" role="tabpanel" aria-labelledby="navConfig">
+          <section class="card">
+            <div class="card-title-row">
+              <h2>唤醒配置</h2>
+            </div>
+
+            <form id="configForm" class="config-form">
+              <label class="switch-row" for="cfgEnabled">
+                <div class="switch-text">
+                  <strong>启用定时唤醒</strong>
+                  <span>到达设定时间自动发送魔术包</span>
+                </div>
+                <input id="cfgEnabled" class="switch-input" type="checkbox" />
+              </label>
+
+              <div class="field">
+                <label for="cfgMac">目标 MAC 地址</label>
+                <input
+                  id="cfgMac"
+                  type="text"
+                  placeholder="AA:BB:CC:DD:EE:FF"
+                  autocapitalize="characters"
+                  autocorrect="off"
+                  spellcheck="false"
+                  autocomplete="off"
+                />
+              </div>
+
+              <div class="field">
+                <label for="cfgBroadcast">广播地址</label>
+                <input
+                  id="cfgBroadcast"
+                  type="text"
+                  placeholder="255.255.255.255"
+                  autocorrect="off"
+                  spellcheck="false"
+                  autocomplete="off"
+                />
+                <span class="field-hint">多个地址用逗号分隔，例如 255.255.255.255, 192.168.31.255</span>
+              </div>
+
+              <div class="field-row">
+                <div class="field">
+                  <label for="cfgPort">UDP 端口</label>
+                  <input id="cfgPort" type="number" inputmode="numeric" min="1" max="65535" step="1" value="9" />
+                </div>
+                <div class="field">
+                  <label for="cfgLeadMinutes">提前分钟</label>
+                  <input id="cfgLeadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" value="5" />
+                </div>
+              </div>
+
+              <button id="saveConfigBtn" class="primary-button full-btn" type="submit">保存配置</button>
+            </form>
+          </section>
+        </div>
+
+        <div id="tabHistory" class="tab-panel panel-history" role="tabpanel" aria-labelledby="navHistory">
+          <section class="card">
+            <div class="card-title-row">
+              <h2>最近发送记录</h2>
+              <span id="historyCount" class="muted-tag">0 条</span>
+            </div>
+            <div id="historyList" class="history-list"></div>
+          </section>
+        </div>
+      </main>
+
+      <nav class="bottom-nav" role="tablist" aria-label="页面导航">
+        <button id="navHome" class="nav-item active" type="button" role="tab" aria-selected="true" data-tab="tabHome">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2v9" />
+            <path d="M18.36 5.64a9 9 0 1 1-12.73 0" />
+          </svg>
+          <span>唤醒</span>
+        </button>
+        <button id="navConfig" class="nav-item" type="button" role="tab" aria-selected="false" data-tab="tabConfig">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <span>配置</span>
+        </button>
+        <button id="navHistory" class="nav-item" type="button" role="tab" aria-selected="false" data-tab="tabHistory">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3 2" />
+          </svg>
+          <span>记录</span>
+        </button>
+      </nav>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script src="app.js"></script>
+  </body>
+</html>

@@ -123,6 +123,13 @@ const previewScheduleConfig = {
   multiple_instances: "IgnoreNew",
   config_overrides: [],
   current_config_options: previewConfigOptions,
+  wol_sync: {
+    enabled: false,
+    url: "",
+    lead_minutes: 5,
+    token: "",
+    token_configured: false,
+  },
 };
 
 let currentState = null;
@@ -958,6 +965,23 @@ async function loadScheduleTimes() {
   }
 }
 
+function readScheduleWolConfig() {
+  const tokenInput = document.getElementById("scheduleWolToken");
+  const rawLead = document.getElementById("scheduleWolLeadMinutes").value;
+  const leadMinutes = rawLead === "" ? 5 : Number(rawLead);
+  const wol = {
+    enabled: document.getElementById("scheduleWolEnabled").checked,
+    url: document.getElementById("scheduleWolUrl").value.trim(),
+    lead_minutes: leadMinutes,
+  };
+  if (tokenInput.dataset.secretMasked === "true") {
+    wol.token = "********";
+  } else {
+    wol.token = tokenInput.value.trim();
+  }
+  return wol;
+}
+
 function renderScheduleConfig(config) {
   const container = document.getElementById("scheduleTimes");
   container.replaceChildren();
@@ -970,10 +994,35 @@ function renderScheduleConfig(config) {
   document.getElementById("scheduleRunOnBattery").checked = Boolean(config.run_on_battery);
   document.getElementById("scheduleLimitHours").value = config.execution_limit_hours || 2;
   document.getElementById("scheduleMultipleInstances").value = config.multiple_instances || "IgnoreNew";
+  const wol = config.wol_sync || {};
+  document.getElementById("scheduleWolEnabled").checked = Boolean(wol.enabled);
+  document.getElementById("scheduleWolUrl").value = wol.url || "";
+  document.getElementById("scheduleWolLeadMinutes").value = wol.lead_minutes ?? 5;
+  const wolToken = document.getElementById("scheduleWolToken");
+  const hasToken = Boolean(wol.token_configured || wol.token === "********");
+  wolToken.value = hasToken ? "********" : (wol.token || "");
+  wolToken.dataset.secretMasked = String(hasToken);
+  wolToken.placeholder = hasToken ? "已配置" : "可选";
   currentConfigOptions = config.current_config_options || previewConfigOptions;
   document.getElementById("scheduleOverrideList").replaceChildren();
   (config.config_overrides || []).forEach(addScheduleOverrideRow);
   refreshOverrideOptionAvailability();
+}
+
+function collectSchedulePayload() {
+  return {
+    times: [...document.querySelectorAll("#scheduleTimes input[type='time']")].map((input) => input.value),
+    enabled: document.getElementById("scheduleEnabled").checked,
+    program: document.getElementById("scheduleProgram").value.trim(),
+    arguments: document.getElementById("scheduleArguments").value,
+    working_directory: document.getElementById("scheduleWorkingDirectory").value.trim(),
+    wake_to_run: document.getElementById("scheduleWakeToRun").checked,
+    run_on_battery: document.getElementById("scheduleRunOnBattery").checked,
+    execution_limit_hours: Number(document.getElementById("scheduleLimitHours").value),
+    multiple_instances: document.getElementById("scheduleMultipleInstances").value,
+    config_overrides: readScheduleOverrides(),
+    wol_sync: readScheduleWolConfig(),
+  };
 }
 
 async function saveScheduleTimes() {
@@ -982,25 +1031,40 @@ async function saveScheduleTimes() {
     showToast("预览模式不会写入 Windows 定时任务");
     return;
   }
-  const config = {
-    times:[...document.querySelectorAll("#scheduleTimes input[type='time']")].map((input) => input.value),
-    enabled:document.getElementById("scheduleEnabled").checked,
-    program:document.getElementById("scheduleProgram").value.trim(),
-    arguments:document.getElementById("scheduleArguments").value,
-    working_directory:document.getElementById("scheduleWorkingDirectory").value.trim(),
-    wake_to_run:document.getElementById("scheduleWakeToRun").checked,
-    run_on_battery:document.getElementById("scheduleRunOnBattery").checked,
-    execution_limit_hours:Number(document.getElementById("scheduleLimitHours").value),
-    multiple_instances:document.getElementById("scheduleMultipleInstances").value,
-    config_overrides:readScheduleOverrides(),
-  };
+  const config = collectSchedulePayload();
   try {
     const result = await callDesktop("update_schedule_config", config);
     scheduledTimesCache = result.data || config;
     scheduledTimesPromise = Promise.resolve(scheduledTimesCache);
     if (editVersion === scheduleEditVersion) scheduleDirty = false;
-    showToast("计划安排已自动更新");
+    const wolResult = result.data?.wol_sync_result;
+    if (wolResult?.error) {
+      showToast(result.message || `计划安排已更新，但 WOL 同步失败：${wolResult.error}`, true);
+    } else if (wolResult?.synced) {
+      showToast(result.message || "计划安排已更新并同步至 NAS WOL");
+    } else {
+      showToast("计划安排已自动更新");
+    }
   } catch (error) { showToast(error.message, true); }
+}
+
+async function syncWolNow() {
+  if (previewMode) {
+    showToast("预览模式不会连接 NAS WOL 服务");
+    return;
+  }
+  const button = document.getElementById("syncWolButton");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const payload = collectSchedulePayload();
+    const result = await callDesktop("sync_wol_schedule", payload);
+    showToast(result.message || "已同步到 NAS WOL 服务");
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function reloadConfig() {
@@ -1486,9 +1550,23 @@ document.querySelector(".task-global-config").addEventListener("change", (event)
   systemEditVersion += 1;
   if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig, 0);
 });
+document.getElementById("syncWolButton").onclick = syncWolNow;
+document.getElementById("scheduleWolToken").addEventListener("focus", (event) => {
+  const input = event.currentTarget;
+  if (input.dataset.secretMasked === "true") {
+    input.value = "";
+  }
+});
+document.getElementById("scheduleWolToken").addEventListener("blur", (event) => {
+  const input = event.currentTarget;
+  if (input.dataset.secretMasked === "true" && !input.value) {
+    input.value = "********";
+  }
+});
 document.getElementById("schedulePage").addEventListener("input", (event) => {
   const overrideRow = event.target.closest(".schedule-override-row");
   if (overrideRow && event.target.type === "password") overrideRow.dataset.secretMasked = "false";
+  if (event.target.id === "scheduleWolToken") event.target.dataset.secretMasked = "false";
   if (event.target.matches("input, select, textarea")) {
     scheduleDirty = true;
     scheduleEditVersion += 1;

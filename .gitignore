@@ -229,3 +229,4 @@ data/config.yaml.lock
 data/config.yaml.tmp
 logs/
 data/
+wol/data/

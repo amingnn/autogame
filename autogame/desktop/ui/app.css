@@ -714,3 +714,19 @@ body.is-pane-resizing, body.is-pane-resizing * { cursor: col-resize !important; 
 .overview-stat strong.status-value.status-blue { color:var(--blue); }
 .overview-stat strong.status-value.status-red { color:#a85f59; }
 .overview-stat strong.status-value.status-gray { color:var(--muted-text); }
+
+.schedule-wol { width:min(100%,760px); margin-top:14px; border:1px solid #e3e9e6; border-radius:10px; background:transparent; }
+.schedule-wol > summary { display:flex; align-items:center; gap:12px; min-height:44px; padding:11px 14px; color:#31443b; font-size:13px; font-weight:700; cursor:pointer; list-style:none; }
+.schedule-wol > summary::-webkit-details-marker { display:none; }
+.schedule-wol > summary::before { content:"＋"; color:#488a70; font-size:16px; }
+.schedule-wol[open] > summary::before { content:"−"; }
+.schedule-wol-body { display:grid; gap:12px; padding:12px 14px 14px; border-top:1px solid #e9eeeb; }
+.schedule-wol-header-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.schedule-wol-sync-button { margin-left:auto; min-height:30px; padding:4px 12px; font-size:12px; }
+.schedule-wol-grid { display:grid; grid-template-columns:minmax(220px,1.5fr) minmax(130px,.75fr) minmax(150px,1fr); gap:12px; }
+.schedule-wol-grid .detail-field { margin:0; }
+.schedule-wol-grid input { min-height:36px; padding:7px 10px; background:transparent; border:1px solid #dce4e9; border-radius:8px; }
+.schedule-wol-grid input:focus { background:#fff; }
+@media (max-width: 900px) {
+  .schedule-wol-grid { grid-template-columns:1fr; }
+}

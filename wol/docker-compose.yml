@@ -1,0 +1,23 @@
+services:
+  autogame-wol:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: autogame-wol
+    # WOL 依赖二层/局域网 UDP 广播，NAS 端必须使用 host 网络模式。
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      WOL_LISTEN_HOST: 0.0.0.0
+      WOL_LISTEN_PORT: "8090"
+      WOL_DATA_DIR: /app/data
+      # 可在此处预设目标电脑信息，也可启动后在网页前端配置并持久化到 ./data/wol-config.json
+      WOL_MAC: ""
+      WOL_BROADCAST: "255.255.255.255"
+      WOL_PORT: "9"
+      WOL_LEAD_MINUTES: "5"
+      # 可选：留空不校验；若设置，需在 AutoGame 计划安排中填写相同访问密钥
+      WOL_TOKEN: ""
+    volumes:
+      - ./data:/app/data

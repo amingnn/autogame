@@ -91,6 +91,21 @@
               <div id="scheduleTimes" class="schedule-times"></div>
               <button class="secondary-button schedule-time-add" id="addScheduleTime" type="button">添加时间</button>
             </div>
+            <details class="schedule-wol" open>
+              <summary><span>网络唤醒（WOL）</span></summary>
+              <div class="schedule-wol-body">
+                <div class="schedule-wol-header-row">
+                  <label class="check-field"><input id="scheduleWolEnabled" type="checkbox"><span>同步到 NAS 定时唤醒</span></label>
+                  <span class="field-help" tabindex="0" title="添加或修改计划时间时，自动将提前后的唤醒时间同步到 NAS 端 WOL Docker 服务" aria-label="同步到 NAS 定时唤醒说明">?</span>
+                  <button class="secondary-button schedule-wol-sync-button" id="syncWolButton" type="button">立即同步</button>
+                </div>
+                <div class="schedule-wol-grid">
+                  <div class="detail-field"><label for="scheduleWolUrl" class="field-label-with-help">服务地址 <span class="field-help" tabindex="0" title="NAS 端 WOL Docker 服务的 HTTP 地址，例如 http://192.168.1.10:8090" aria-label="WOL 服务地址说明">?</span></label><input id="scheduleWolUrl" type="url" placeholder="http://192.168.1.10:8090"></div>
+                  <div class="detail-field"><label for="scheduleWolLeadMinutes" class="field-label-with-help">提前时间（分钟） <span class="field-help" tabindex="0" title="在每日触发时间前提前多少分钟发送 WOL 唤醒包，默认 5 分钟" aria-label="提前时间说明">?</span></label><input id="scheduleWolLeadMinutes" type="number" min="0" max="1440" step="1" value="5"></div>
+                  <div class="detail-field"><label for="scheduleWolToken" class="field-label-with-help">访问密钥 <span class="field-help" tabindex="0" title="可选，仅在 NAS 端设置了 WOL_TOKEN 环境变量时需要填写" aria-label="访问密钥说明">?</span></label><input id="scheduleWolToken" type="password" autocomplete="new-password" placeholder="可选"></div>
+                </div>
+              </div>
+            </details>
             <details class="schedule-config-override">
               <summary><span>配置复写</span></summary>
               <div class="schedule-config-override-body">

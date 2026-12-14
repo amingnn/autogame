@@ -1,0 +1,421 @@
+"""测试 NAS 端 WOL 服务、网页接口与桌面端计划任务同步。"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+# 支持直接运行测试文件与 unittest discover。
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from autogame.automation import scheduler
+from autogame.automation.wol_sync import compute_wol_times, select_wol_adapter, shift_time
+from autogame.desktop.bridge import DesktopBridge
+from wol.server import WolService, WolStateStore, create_http_server
+from wol.wake import build_magic_packet, normalize_mac, parse_broadcast_targets, send_magic_packet
+
+try:
+    from rich.console import Console
+    from rich.panel import Panel
+except ImportError:  # pragma: no cover - 系统纯标准库环境回退
+    Console = None  # type: ignore[assignment]
+    Panel = None  # type: ignore[assignment]
+
+
+BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+def _print_business_preview(title: str, lines: list[str]) -> None:
+    """按 AGENT.md 规范打印被验证的业务结果预览。"""
+
+    content = "\n".join(lines)
+    if Console is not None and Panel is not None:
+        Console(force_terminal=False, width=100).print(Panel(content, title=title, expand=False))
+    else:
+        print(f"=== {title} ===\n{content}\n")
+
+
+class WolWakeUnitTests(unittest.TestCase):
+    """验证魔术包构造、多广播地址解析和提前唤醒时间计算。"""
+
+    def test_magic_packet_and_mac_normalization(self) -> None:
+        self.assertEqual(normalize_mac("aa-bb-cc-dd-ee-ff"), "AA:BB:CC:DD:EE:FF")
+        self.assertEqual(normalize_mac("112233445566"), "11:22:33:44:55:66")
+        packet = build_magic_packet("aa:bb:cc:dd:ee:ff")
+        self.assertEqual(len(packet), 102)
+        self.assertEqual(packet[:6], b"\xff" * 6)
+        self.assertEqual(packet[6:], bytes.fromhex("AABBCCDDEEFF") * 16)
+        with self.assertRaises(ValueError):
+            normalize_mac("not-a-mac")
+
+    def test_advance_time_shift_with_midnight_wrap(self) -> None:
+        self.assertEqual(shift_time("07:00", 5), "06:55")
+        self.assertEqual(shift_time("00:02", 5), "23:57")
+        self.assertEqual(shift_time("00:00", 10), "23:50")
+        self.assertEqual(
+            compute_wol_times(["19:00", "07:00", "00:02", "07:00"], lead_minutes=5),
+            ["06:55", "18:55", "23:57"],
+        )
+
+    def test_multi_broadcast_tolerates_single_target_failure(self) -> None:
+        targets = parse_broadcast_targets("255.255.255.255, 192.168.1.255")
+        self.assertEqual(targets, ["255.255.255.255", "192.168.1.255"])
+
+        sent_calls: list[tuple[str, int]] = []
+
+        class FakeSocket:
+            def __enter__(self) -> "FakeSocket":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def setsockopt(self, *args: object) -> None:
+                return None
+
+            def sendto(self, data: bytes, address: tuple[str, int]) -> int:
+                if address[0] == "192.168.1.255":
+                    raise OSError("network unreachable")
+                sent_calls.append(address)
+                return len(data)
+
+        with patch("wol.wake.socket.socket", return_value=FakeSocket()):
+            result = send_magic_packet("aa-bb-cc-dd-ee-ff", "255.255.255.255, 192.168.1.255", port=9, repeat=2)
+
+        self.assertEqual(result["targets"], ["255.255.255.255"])
+        self.assertIn("192.168.1.255", result["failed"])  # type: ignore[operator]
+        self.assertEqual(sent_calls, [("255.255.255.255", 9), ("255.255.255.255", 9)])
+
+    def test_select_wol_adapter_filters_virtual_and_prefers_route_and_wired(self) -> None:
+        adapters = [
+            {
+                "name": "Tailscale",
+                "description": "Tailscale Tunnel",
+                "mac": "02-50-F2-00-00-01",
+                "ipv4": [("100.125.192.20", 32)],
+                "is_up": True,
+                "is_physical": False,
+                "is_wired": True,
+            },
+            {
+                "name": "vEthernet (WSL)",
+                "description": "Hyper-V Virtual Ethernet Adapter",
+                "mac": "00-15-5D-11-22-33",
+                "ipv4": [("172.24.0.1", 20)],
+                "is_up": True,
+                "is_physical": False,
+                "is_wired": True,
+            },
+            {
+                "name": "WLAN",
+                "description": "Intel(R) Wi-Fi 6E AX211",
+                "mac": "AA-BB-CC-00-00-02",
+                "ipv4": [("192.168.31.88", 24)],
+                "is_up": True,
+                "is_physical": True,
+                "is_wired": False,
+            },
+            {
+                "name": "以太网",
+                "description": "Realtek Gaming 2.5GbE Family Controller",
+                "mac": "AA-BB-CC-00-00-01",
+                "ipv4": [("192.168.31.66", 24)],
+                "is_up": True,
+                "is_physical": True,
+                "is_wired": True,
+            },
+        ]
+        # 通过 Tailscale 同步时路由 IP 为虚拟网卡，优先选物理有线网卡
+        by_wired = select_wol_adapter(adapters, route_ip="100.125.192.20")
+        self.assertEqual(by_wired["mac"], "AA:BB:CC:00:00:01")
+        self.assertEqual(by_wired["broadcast"], "255.255.255.255, 192.168.31.255")
+
+        # 若实际路由走 Wi-Fi，优先命中路由对应物理网卡
+        by_route = select_wol_adapter(adapters, route_ip="192.168.31.88")
+        self.assertEqual(by_route["mac"], "AA:BB:CC:00:00:02")
+        self.assertEqual(by_route["broadcast"], "255.255.255.255, 192.168.31.255")
+
+
+class WolEndToEndTests(unittest.TestCase):
+    """端到端验证桌面端计划保存同步 -> NAS Docker HTTP 服务 -> 定时与手动 WOL 发送。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+        self.sent_packets: list[dict[str, object]] = []
+
+        def fake_sender(mac: str, broadcast: str = "255.255.255.255", port: int = 9) -> dict[str, object]:
+            record = {
+                "mac": normalize_mac(mac),
+                "port": port,
+                "targets": parse_broadcast_targets(broadcast),
+                "failed": {},
+                "packet_bytes": 102,
+                "repeat": 3,
+            }
+            self.sent_packets.append(record)
+            return record
+
+        self.current_now = datetime(2026, 12, 14, 6, 54, 30, tzinfo=BEIJING_TZ)
+        self.store = WolStateStore(
+            self.root / "wol-config.json",
+            defaults={
+                "mac": "AA:BB:CC:DD:EE:FF",
+                "broadcast": "255.255.255.255, 192.168.1.255",
+                "port": 9,
+                "lead_minutes": 5,
+                "timezone": "Asia/Shanghai",
+            },
+        )
+        self.service = WolService(
+            self.store,
+            token="secret-nas-token",
+            sender=fake_sender,
+            now_fn=lambda: self.current_now,
+            tz_name="Asia/Shanghai",
+        )
+        self.server = create_http_server(self.service, host="127.0.0.1", port=0)
+        self.port = int(self.server.server_address[1])
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self._shutdown_server)
+
+    def _shutdown_server(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3.0)
+
+    def _http_json(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, object] | None = None,
+        token: str | None = "secret-nas-token",
+    ) -> dict[str, object]:
+        headers: dict[str, str] = {}
+        if token is not None:
+            headers["X-WOL-Token"] = token
+        body = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(payload).encode("utf-8")
+        request = Request(f"{self.base_url}{path}", data=body, headers=headers, method=method)
+        with urlopen(request, timeout=5) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def test_web_frontend_static_and_auth_guard(self) -> None:
+        with urlopen(f"{self.base_url}/", timeout=5) as resp:
+            html = resp.read().decode("utf-8")
+        self.assertIn("AutoGame WOL", html)
+        self.assertIn("立即发送唤醒包", html)
+
+        health = self._http_json("/api/health", token=None)
+        self.assertTrue(health["ok"])
+        self.assertTrue(health["auth_required"])
+
+        with self.assertRaises(HTTPError) as ctx:
+            self._http_json("/api/config", token="wrong-token")
+        try:
+            self.assertEqual(ctx.exception.code, 401)
+        finally:
+            ctx.exception.close()
+
+    def test_desktop_schedule_sync_and_wol_trigger_flow(self) -> None:
+        fake_program = self.root / "main.py"
+        fake_program.write_text("# stub\n", encoding="utf-8")
+        schedule_file = self.root / "schedule.json"
+        override_file = self.root / "schedule-override.yaml"
+
+        with (
+            patch.object(scheduler, "SCHEDULE_CONFIG_FILE", schedule_file),
+            patch.object(scheduler, "SCHEDULE_OVERRIDE_FILE", override_file),
+            patch.object(scheduler, "_run_script", return_value="计划任务配置已更新。"),
+        ):
+            bridge = DesktopBridge(None)  # type: ignore[arg-type]
+            # 1. 桌面端保存计划任务（含默认提前 5 分钟配置）
+            save_response = bridge.update_schedule_config({
+                "enabled": True,
+                "times": ["07:00", "19:00", "00:02"],
+                "program": str(fake_program),
+                "arguments": "-a -f -s",
+                "working_directory": str(self.root),
+                "wake_to_run": True,
+                "run_on_battery": True,
+                "execution_limit_hours": 2,
+                "multiple_instances": "IgnoreNew",
+                "config_overrides": [],
+                "wol_sync": {
+                    "enabled": True,
+                    "url": self.base_url,
+                    "lead_minutes": 5,
+                    "token": "secret-nas-token",
+                },
+            })
+            self.assertTrue(save_response["ok"], save_response)
+            saved_data = save_response["data"]
+            assert isinstance(saved_data, dict)
+            # 返回给桌面的 token 必须是掩码
+            self.assertEqual(saved_data["wol_sync"]["token"], "********")
+            self.assertTrue(saved_data["wol_sync"]["token_configured"])
+            self.assertTrue(saved_data["wol_sync_result"]["synced"])
+            self.assertEqual(saved_data["wol_sync_result"]["wol_times"], ["06:55", "18:55", "23:57"])
+
+            # 2. 验证 NAS 端通过 HTTP API 查询到的配置已同步
+            nas_config = self._http_json("/api/config")["data"]
+            assert isinstance(nas_config, dict)
+            self.assertTrue(nas_config["enabled"])
+            self.assertEqual(nas_config["schedule_times"], ["00:02", "07:00", "19:00"])
+            self.assertEqual(nas_config["wol_times"], ["06:55", "18:55", "23:57"])
+            self.assertEqual(nas_config["lead_minutes"], 5)
+
+            # 3. 到达 06:55 时后台调度触发一次 WOL，同一分钟内不重复发送
+            self.assertEqual(self.service.tick(self.current_now), [])
+            self.current_now = datetime(2026, 12, 14, 6, 55, 5, tzinfo=BEIJING_TZ)
+            fired = self.service.tick(self.current_now)
+            self.assertEqual(len(fired), 1)
+            self.assertEqual(self.service.tick(datetime(2026, 12, 14, 6, 55, 45, tzinfo=BEIJING_TZ)), [])
+
+            # 4. 网页端手动立即发送 WOL 包
+            manual_resp = self._http_json("/api/wake", method="POST", payload={})
+            self.assertTrue(manual_resp["ok"])
+            self.assertEqual(len(self.sent_packets), 2)
+
+            # 5. 桌面端修改提前时间为 10 分钟且保留掩码密钥，再次自动同步
+            update_resp = bridge.update_schedule_config({
+                "enabled": True,
+                "times": ["08:00"],
+                "program": str(fake_program),
+                "arguments": "-a -f -s",
+                "working_directory": str(self.root),
+                "wake_to_run": True,
+                "run_on_battery": True,
+                "execution_limit_hours": 2,
+                "multiple_instances": "IgnoreNew",
+                "config_overrides": [],
+                "wol_sync": {
+                    "enabled": True,
+                    "url": self.base_url,
+                    "lead_minutes": 10,
+                    "token": "********",
+                },
+            })
+            self.assertTrue(update_resp["ok"])
+            self.assertEqual(update_resp["data"]["wol_sync_result"]["wol_times"], ["07:50"])
+
+            # 6. 桌面端手动点击“立即同步”
+            manual_sync = bridge.sync_wol_schedule({
+                "enabled": True,
+                "times": ["08:00", "20:30"],
+                "wol_sync": {
+                    "enabled": True,
+                    "url": self.base_url,
+                    "lead_minutes": 5,
+                    "token": "********",
+                },
+            })
+            self.assertTrue(manual_sync["ok"])
+            self.assertEqual(manual_sync["data"]["wol_times"], ["07:55", "20:25"])
+
+            final_config = self._http_json("/api/config")["data"]
+            assert isinstance(final_config, dict)
+            self.assertEqual(final_config["wol_times"], ["07:55", "20:25"])
+            self.assertEqual(len(final_config["history"]), 2)
+
+        _print_business_preview(
+            "NAS WOL 同步与唤醒业务预览",
+            [
+                f"NAS 地址：{self.base_url}",
+                f"目标设备：{final_config['mac']}  广播：{final_config['broadcast']}  端口：{final_config['port']}",
+                f"同步计划时间：{final_config['schedule_times']}（提前 {final_config['lead_minutes']} 分钟）",
+                f"实际唤醒时间：{final_config['wol_times']}  下次唤醒：{final_config['next_wake_at']}",
+                f"定时触发结果：06:55 发送成功（同分钟去重验证通过）",
+                f"手动触发结果：网页接口 POST /api/wake 发送成功，历史记录共 {len(final_config['history'])} 条",
+                f"桌面端提示：{save_response['message']}",
+            ],
+        )
+
+    def test_unreachable_nas_does_not_fail_local_schedule_save(self) -> None:
+        fake_program = self.root / "main.py"
+        fake_program.write_text("# stub\n", encoding="utf-8")
+        schedule_file = self.root / "schedule.json"
+        override_file = self.root / "schedule-override.yaml"
+
+        with (
+            patch.object(scheduler, "SCHEDULE_CONFIG_FILE", schedule_file),
+            patch.object(scheduler, "SCHEDULE_OVERRIDE_FILE", override_file),
+            patch.object(scheduler, "_run_script", return_value="计划任务配置已更新。"),
+            patch("autogame.automation.wol_sync.requests.post", side_effect=OSError("connection refused")),
+        ):
+            result = scheduler.set_schedule_config({
+                "enabled": True,
+                "times": ["07:00"],
+                "program": str(fake_program),
+                "arguments": "-a -f -s",
+                "working_directory": str(self.root),
+                "wake_to_run": True,
+                "run_on_battery": True,
+                "execution_limit_hours": 2,
+                "multiple_instances": "IgnoreNew",
+                "config_overrides": [],
+                "wol_sync": {
+                    "enabled": True,
+                    "url": "http://192.0.2.10:8090",
+                    "lead_minutes": 5,
+                    "token": "",
+                },
+            })
+
+        self.assertTrue(schedule_file.is_file())
+        self.assertFalse(result["wol_sync_result"]["synced"])  # type: ignore[index]
+        self.assertIn("connection refused", str(result["wol_sync_result"]["error"]))  # type: ignore[index]
+
+    def test_auto_detected_mac_fills_empty_nas_without_clobbering_manual_override(self) -> None:
+        fresh_store = WolStateStore(
+            self.root / "fresh-wol.json",
+            defaults={"mac": "", "broadcast": "255.255.255.255", "port": 9, "lead_minutes": 5},
+        )
+        fresh_service = WolService(fresh_store, token="", now_fn=lambda: self.current_now, tz_name="Asia/Shanghai")
+
+        # 首次同步自动填入 PC 物理网卡 MAC 与局域网广播地址
+        snap1 = fresh_service.sync_schedule({
+            "enabled": True,
+            "schedule_times": ["07:00"],
+            "lead_minutes": 5,
+            "detected_mac": "11:22:33:44:55:66",
+            "detected_broadcast": "255.255.255.255, 192.168.31.255",
+        })
+        self.assertEqual(snap1["mac"], "11:22:33:44:55:66")
+        self.assertEqual(snap1["broadcast"], "255.255.255.255, 192.168.31.255")
+
+        # 网页端手动改过 MAC 后，后续 PC 自动探测不再覆盖手动配置
+        fresh_service.update_config({"mac": "DE:AD:BE:EF:00:01", "broadcast": "192.168.31.255"})
+        snap2 = fresh_service.sync_schedule({
+            "enabled": True,
+            "schedule_times": ["08:00"],
+            "lead_minutes": 5,
+            "detected_mac": "11:22:33:44:55:66",
+            "detected_broadcast": "255.255.255.255, 192.168.31.255",
+        })
+        self.assertEqual(snap2["mac"], "DE:AD:BE:EF:00:01")
+        self.assertEqual(snap2["broadcast"], "192.168.31.255")
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    unittest.main(verbosity=2)
