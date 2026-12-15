@@ -413,6 +413,102 @@ class WolEndToEndTests(unittest.TestCase):
         self.assertEqual(snap2["mac"], "DE:AD:BE:EF:00:01")
         self.assertEqual(snap2["broadcast"], "192.168.31.255")
 
+    def test_wake_confirmation_and_shutdown_verification_state_machine(self) -> None:
+        import time
+
+        probe_online = {"value": False}
+
+        def fake_prober(ip: str, *, mac: str = "") -> dict[str, object]:
+            return {
+                "online": probe_online["value"],
+                "method": "ARP" if probe_online["value"] else "",
+                "ip": ip or "192.168.31.100",
+                "mac": mac,
+                "checkable": True,
+            }
+
+        def fake_sender(mac: str, broadcast: str = "255.255.255.255", port: int = 9) -> dict[str, object]:
+            return {
+                "mac": normalize_mac(mac),
+                "port": port,
+                "targets": parse_broadcast_targets(broadcast),
+                "failed": {},
+                "packet_bytes": 102,
+                "repeat": 1,
+            }
+
+        store = WolStateStore(
+            self.root / "state-machine.json",
+            defaults={
+                "mac": "AA:BB:CC:DD:EE:FF",
+                "ip": "192.168.31.100",
+                "shutdown_verify_seconds": 5,
+                "wake_verify_seconds": 10,
+            },
+        )
+        svc = WolService(
+            store,
+            token="",
+            sender=fake_sender,
+            prober=fake_prober,
+            now_fn=lambda: self.current_now,
+            tz_name="Asia/Shanghai",
+            wake_poll_interval=0.05,
+            shutdown_confirm_interval=0.05,
+            shutdown_confirm_attempts=2,
+        )
+        self.addCleanup(svc.stop_scheduler)
+
+        # 1. 发 WOL 进入 waking，随后 ARP 探测在线确认唤醒成功
+        svc.trigger_wake(trigger="manual")
+        self.assertEqual(svc.get_snapshot()["device_state"], "waking")
+        probe_online["value"] = True
+        for _ in range(30):
+            if svc.get_snapshot()["device_state"] == "online":
+                break
+            time.sleep(0.05)
+        self.assertEqual(svc.get_snapshot()["device_state"], "online")
+        self.assertFalse(svc.get_snapshot()["wake_warning"])
+
+        # 2. 再次发 WOL 进入 waking，收到 PC session_started 立即确认在线
+        probe_online["value"] = False
+        svc.trigger_wake(trigger="manual")
+        self.assertEqual(svc.get_snapshot()["device_state"], "waking")
+        snap = svc.handle_event({"event": "session_started", "detail": "任务开始"})
+        self.assertEqual(snap["device_state"], "online")
+
+        # 3. 收到关机通知，设定等待后探测已离线 -> 确认为 offline
+        svc.store.update(lambda s: {**s, "shutdown_verify_seconds": 0})
+        probe_online["value"] = False
+        snap_sd = svc.handle_event({"event": "power_scheduled", "action": "shutdown", "delay_seconds": 0})
+        self.assertEqual(snap_sd["device_state"], "shutting_down")
+        for _ in range(30):
+            if svc.get_snapshot()["device_state"] == "offline":
+                break
+            time.sleep(0.05)
+        self.assertEqual(svc.get_snapshot()["device_state"], "offline")
+        self.assertFalse(svc.get_snapshot()["wake_warning"])
+
+        # 4. 收到关机通知但用户手动取消导致仍在线 -> 校验后标记 online + wake_warning=True
+        probe_online["value"] = True
+        svc.handle_event({"event": "power_scheduled", "action": "shutdown", "delay_seconds": 0})
+        for _ in range(40):
+            cur = svc.get_snapshot()
+            if cur["device_state"] == "online" and cur["wake_warning"]:
+                break
+            time.sleep(0.05)
+        cur = svc.get_snapshot()
+        self.assertEqual(cur["device_state"], "online")
+        self.assertTrue(cur["wake_warning"])
+
+        # 5. 收到关机后 PC 主动上报取消关机 -> 立刻取消校验并保持在线（无告警）
+        svc.store.update(lambda s: {**s, "shutdown_verify_seconds": 60})
+        svc.handle_event({"event": "power_scheduled", "action": "shutdown", "delay_seconds": 60})
+        self.assertEqual(svc.get_snapshot()["device_state"], "shutting_down")
+        canceled = svc.handle_event({"event": "power_canceled", "action": "shutdown"})
+        self.assertEqual(canceled["device_state"], "online")
+        self.assertFalse(canceled["wake_warning"])
+
 
 if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):

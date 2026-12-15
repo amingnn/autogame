@@ -122,32 +122,32 @@ class PowerController:
         action: PowerAction,
         delay_seconds: int,
         cancel_event: asyncio.Event | None = None,
-    ) -> None:
-        """执行电源动作；不支持的平台只记录警告。"""
+    ) -> bool:
+        """执行电源动作；被用户取消返回 ``False``，否则返回 ``True``。"""
 
         if action == "none":
             mlog.info("任务完成，不执行系统电源操作")
-            return
+            return True
         if cancel_event is not None and cancel_event.is_set():
-            return
+            return False
         if platform.system() != "Windows":
             mlog.warning("当前系统不支持配置的电源操作：{}", action)
-            return
+            return True
 
         mlog.info("系统将在 {} 秒后执行 {}", delay_seconds, action)
         if action == "shutdown":
             if cancel_event is not None and delay_seconds:
                 if await self._wait_or_cancel(delay_seconds, cancel_event):
-                    return
+                    return False
                 delay_seconds = 0
             subprocess.Popen(["shutdown", "/s", "/t", str(delay_seconds)])
-            return
+            return True
 
         if delay_seconds:
             if cancel_event is None:
                 await asyncio.sleep(delay_seconds)
             elif await self._wait_or_cancel(delay_seconds, cancel_event):
-                return
+                return False
         if action == "hibernate":
             subprocess.Popen(["shutdown", "/h"])
         elif action == "sleep":
@@ -155,6 +155,7 @@ class PowerController:
                 await asyncio.to_thread(_enter_sleep_state)
             except Exception as exc:
                 mlog.error("执行系统睡眠失败：{}", exc)
+        return True
 
     @staticmethod
     async def _wait_or_cancel(

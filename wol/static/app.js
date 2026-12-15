@@ -2,7 +2,28 @@
 
 const TOKEN_STORAGE_KEY = "autogame_wol_token";
 let toastTimer = null;
+let pollTimer = null;
 let currentMac = "";
+let currentDeviceState = "offline";
+
+const TRIGGER_LABELS = {
+  manual: "手动唤醒",
+  scheduled: "定时唤醒",
+  wake_confirmed: "唤醒确认",
+  wake_timeout: "唤醒超时",
+  session_started: "任务启动",
+  power_scheduled: "计划关机",
+  power_canceled: "取消关机",
+  shutdown_verified: "确认离线",
+  shutdown_still_online: "未关机",
+  session_completed: "任务完成",
+};
+
+const ACTION_LABELS = {
+  shutdown: "关机",
+  sleep: "睡眠",
+  hibernate: "休眠",
+};
 
 function getStoredToken() {
   return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
@@ -97,13 +118,17 @@ function renderHistory(history) {
     return;
   }
   el.innerHTML = list.map((item) => {
-    const triggerLabel = item.trigger === "scheduled"
-      ? `定时${item.scheduled_time ? ` ${item.scheduled_time}` : ""}`
-      : "手动";
-    const targets = Array.isArray(item.targets) ? item.targets.join(", ") : "";
-    const detail = item.ok ? `${targets}:${item.port || 9}` : (item.error || "发送失败");
+    const baseLabel = TRIGGER_LABELS[item.trigger] || item.trigger || "记录";
+    const triggerLabel = item.trigger === "scheduled" && item.scheduled_time
+      ? `定时 ${item.scheduled_time}`
+      : baseLabel;
+    const targets = Array.isArray(item.targets) ? item.targets.filter(Boolean).join(", ") : "";
+    let detail = item.detail || "";
+    if (!detail) {
+      detail = item.ok ? (targets ? `${targets}:${item.port || 9}` : "已执行") : (item.error || "发送失败");
+    }
     const badgeClass = item.ok ? "status-green" : "status-red";
-    const badgeText = item.ok ? "成功" : "失败";
+    const badgeText = item.ok ? "正常" : "异常";
     const detailClass = item.ok ? "" : "history-error";
     return `<article class="history-item">
       <div class="history-top">
@@ -121,6 +146,41 @@ function renderHistory(history) {
   }).join("");
 }
 
+function renderDeviceState(data) {
+  const banner = document.getElementById("deviceBanner");
+  const labelEl = document.getElementById("deviceStateLabel");
+  const detailEl = document.getElementById("deviceStateDetail");
+  const state = data.device_state || "offline";
+  const warning = Boolean(data.wake_warning);
+  currentDeviceState = state;
+
+  let cssClass = `state-${state}`;
+  let title = "已离线";
+  if (state === "waking") {
+    title = "唤醒中";
+  } else if (state === "online") {
+    title = warning ? "仍在线（未关机）" : "已在线";
+    if (warning) cssClass = "state-warning";
+  } else if (state === "shutting_down") {
+    const act = ACTION_LABELS[data.pending_power_action] || "关机";
+    title = `${act}校验中`;
+  } else if (warning) {
+    title = "唤醒超时";
+    cssClass = "state-warning";
+  }
+
+  banner.className = `device-banner ${cssClass}`;
+  labelEl.textContent = title;
+  detailEl.textContent = data.device_state_detail || (data.ip ? `目标 IP：${data.ip}` : "等待唤醒或 PC 上报");
+  scheduleNextPoll();
+}
+
+function scheduleNextPoll() {
+  clearTimeout(pollTimer);
+  const fast = currentDeviceState === "waking" || currentDeviceState === "shutting_down";
+  pollTimer = setTimeout(() => loadConfig(true), fast ? 3000 : 15000);
+}
+
 function renderConfig(data) {
   currentMac = data.mac || "";
   const badge = document.getElementById("statusBadge");
@@ -130,19 +190,25 @@ function renderConfig(data) {
 
   document.getElementById("serverTime").textContent = formatTimeOnly(data.server_time);
   document.getElementById("statNextWake").textContent = formatShortDateTime(data.next_wake_at);
-  document.getElementById("heroMacHint").textContent = currentMac ? `目标 MAC：${currentMac}` : "尚未配置目标 MAC";
+  const netParts = [];
+  if (currentMac) netParts.push(currentMac);
+  if (data.ip) netParts.push(data.ip);
+  document.getElementById("heroMacHint").textContent = netParts.length ? netParts.join(" · ") : "尚未配置目标 MAC";
   document.getElementById("statLead").textContent = `${data.lead_minutes ?? 5} 分钟`;
   document.getElementById("statLastSync").textContent = formatShortDateTime(data.last_sync_at);
   document.getElementById("syncSource").textContent = data.source ? `来源：${data.source}` : "—";
 
+  renderDeviceState(data);
   renderChips("wolTimesList", data.wol_times, false);
   renderChips("scheduleTimesList", data.schedule_times, true);
 
   document.getElementById("cfgEnabled").checked = Boolean(data.enabled);
   document.getElementById("cfgMac").value = currentMac;
+  document.getElementById("cfgIp").value = data.ip || "";
   document.getElementById("cfgBroadcast").value = data.broadcast || "255.255.255.255";
   document.getElementById("cfgPort").value = data.port ?? 9;
   document.getElementById("cfgLeadMinutes").value = data.lead_minutes ?? 5;
+  document.getElementById("cfgShutdownVerify").value = data.shutdown_verify_seconds ?? 60;
 
   renderHistory(data.history);
 }
@@ -169,9 +235,11 @@ async function handleSaveConfig(event) {
     const payload = {
       enabled: document.getElementById("cfgEnabled").checked,
       mac: document.getElementById("cfgMac").value.trim(),
+      ip: document.getElementById("cfgIp").value.trim(),
       broadcast: document.getElementById("cfgBroadcast").value.trim(),
       port: Number(document.getElementById("cfgPort").value),
       lead_minutes: Number(document.getElementById("cfgLeadMinutes").value),
+      shutdown_verify_seconds: Number(document.getElementById("cfgShutdownVerify").value),
       source: "web-ui",
     };
     const result = await apiRequest("/api/config", {
@@ -215,12 +283,42 @@ async function handleWakeNow() {
   }
 }
 
+async function handleProbeNow() {
+  const btn = document.getElementById("probeNowBtn");
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "检测中…";
+  try {
+    const result = await apiRequest("/api/probe", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    if (result.data?.snapshot) {
+      renderConfig(result.data.snapshot);
+    }
+    const probe = result.data?.probe || {};
+    if (!probe.checkable) {
+      showToast("尚未配置目标 IP，请先在配置页填写或等待 PC 同步", true);
+    } else if (probe.online) {
+      showToast(`设备在线（${probe.method || "探测"}）`);
+    } else {
+      showToast("设备当前离线");
+    }
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+}
+
 document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
 
 document.getElementById("configForm").addEventListener("submit", handleSaveConfig);
 document.getElementById("wakeNowBtn").addEventListener("click", handleWakeNow);
+document.getElementById("probeNowBtn").addEventListener("click", handleProbeNow);
 document.getElementById("refreshBtn").addEventListener("click", () => loadConfig(false));
 document.getElementById("saveTokenBtn").addEventListener("click", () => {
   setStoredToken(document.getElementById("tokenInput").value.trim());
@@ -237,5 +335,4 @@ document.getElementById("saveTokenBtn").addEventListener("click", () => {
     }
   } catch {}
   await loadConfig(false);
-  setInterval(() => loadConfig(true), 15000);
 })();

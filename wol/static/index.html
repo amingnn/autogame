@@ -52,6 +52,17 @@
 
         <div id="tabHome" class="tab-panel panel-home active" role="tabpanel" aria-labelledby="navHome">
           <section class="card hero-card">
+            <div id="deviceBanner" class="device-banner state-offline">
+              <div class="device-banner-main">
+                <div class="device-banner-title">
+                  <span class="state-dot" aria-hidden="true"></span>
+                  <strong id="deviceStateLabel">已离线</strong>
+                </div>
+                <span id="deviceStateDetail" class="device-banner-detail">等待唤醒或 PC 上报</span>
+              </div>
+              <button id="probeNowBtn" class="probe-button" type="button">检测</button>
+            </div>
+
             <div class="hero-summary">
               <span class="hero-label">下次定时唤醒</span>
               <strong id="statNextWake" class="hero-value">—</strong>
@@ -125,6 +136,20 @@
               </div>
 
               <div class="field">
+                <label for="cfgIp">目标局域网 IP</label>
+                <input
+                  id="cfgIp"
+                  type="text"
+                  inputmode="decimal"
+                  placeholder="自动同步，例如 192.168.31.100"
+                  autocorrect="off"
+                  spellcheck="false"
+                  autocomplete="off"
+                />
+                <span class="field-hint">用于 ARP/在线探测，确认唤醒成功与关机离线</span>
+              </div>
+
+              <div class="field">
                 <label for="cfgBroadcast">广播地址</label>
                 <input
                   id="cfgBroadcast"
@@ -146,6 +171,12 @@
                   <label for="cfgLeadMinutes">提前分钟</label>
                   <input id="cfgLeadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" value="5" />
                 </div>
+              </div>
+
+              <div class="field">
+                <label for="cfgShutdownVerify">关机校验等待（秒）</label>
+                <input id="cfgShutdownVerify" type="number" inputmode="numeric" min="5" max="3600" step="1" value="60" />
+                <span class="field-hint">收到 PC 关机指令后等待该时间再探测是否已离线（默认 60 秒）</span>
               </div>
 
               <button id="saveConfigBtn" class="primary-button full-btn" type="submit">保存配置</button>

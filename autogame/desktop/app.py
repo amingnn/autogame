@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from ctypes import wintypes
 
+from autogame.automation.wol_sync import notify_wol_event_safely
 from autogame.config import Config
 from autogame.desktop.bridge import DesktopBridge
 from autogame.logger import mlog
@@ -237,6 +238,12 @@ class DesktopBackend:
         started_at = time.monotonic()
         batch_started_at = datetime.now(tz=timezone.utc)
         mlog.info("桌面批量运行开始：{}", "、".join(targets))
+        if task_names is None:
+            await asyncio.to_thread(
+                notify_wol_event_safely,
+                "session_started",
+                detail=f"桌面批量运行已启动（{len(targets)} 项）",
+            )
         try:
             if config.system.mute_during_automation:
                 mute_controller.mute()
@@ -326,6 +333,13 @@ class DesktopBackend:
 
         if self._batch_cancel_requested.is_set():
             mlog.info("桌面批量运行已停止，不执行完成后动作")
+            if task_names is None:
+                await asyncio.to_thread(
+                    notify_wol_event_safely,
+                    "power_canceled",
+                    action=action if action != "none" else "shutdown",
+                    detail="桌面批量运行已手动停止，保持在线",
+                )
             return
 
         if task_names is not None:
@@ -334,6 +348,12 @@ class DesktopBackend:
             await asyncio.to_thread(stop_completion_processes)
         if self._batch_cancel_requested.is_set():
             mlog.info("桌面批量运行已停止，跳过剩余完成后动作")
+            await asyncio.to_thread(
+                notify_wol_event_safely,
+                "power_canceled",
+                action=action if action != "none" else "shutdown",
+                detail="桌面批量运行已手动停止，保持在线",
+            )
             return
 
         results = [manager.get_task_result(name) for name in targets]
@@ -361,15 +381,41 @@ class DesktopBackend:
             mlog.warning("已启用 Server 酱通知，但未配置推送 Key")
         if self._batch_cancel_requested.is_set():
             mlog.info("桌面批量运行已停止，跳过电源动作")
+            await asyncio.to_thread(
+                notify_wol_event_safely,
+                "power_canceled",
+                action=action if action != "none" else "shutdown",
+                detail="桌面批量运行已手动停止，保持在线",
+            )
             return
         if action == "none":
             mlog.info("电源动作设为不执行")
+            await asyncio.to_thread(
+                notify_wol_event_safely,
+                "session_completed",
+                action="none",
+                detail="桌面批量任务已完成，保持在线",
+            )
             return
-        await self._power.execute(
+        delay_seconds = config.system.completion_action_delay_seconds
+        await asyncio.to_thread(
+            notify_wol_event_safely,
+            "power_scheduled",
+            action=action,
+            delay_seconds=delay_seconds,
+        )
+        executed = await self._power.execute(
             action,
-            config.system.completion_action_delay_seconds,
+            delay_seconds,
             cancel_event=self._batch_cancel_event,
         )
+        if not executed or self._batch_cancel_requested.is_set():
+            await asyncio.to_thread(
+                notify_wol_event_safely,
+                "power_canceled",
+                action=action,
+                detail="已取消电源倒计时，保持在线",
+            )
 
     async def _wait_for_batch_delay(self, seconds: float) -> bool:
         """等待任务启动间隔；批次停止时立即返回。"""

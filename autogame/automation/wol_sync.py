@@ -22,7 +22,9 @@ MAC_HEX_PATTERN = re.compile(r"^[0-9A-Fa-f]{12}$")
 DEFAULT_WOL_LEAD_MINUTES = 5
 MASKED_SECRET = "********"
 DEFAULT_SYNC_TIMEOUT_SECONDS = 5.0
+DEFAULT_EVENT_TIMEOUT_SECONDS = 3.0
 ADAPTER_DETECT_TIMEOUT_SECONDS = 3.0
+DEFAULT_SCHEDULE_CONFIG_FILE = Path(__file__).resolve().parents[2] / "data" / "schedule.json"
 
 _VIRTUAL_ADAPTER_KEYWORDS = (
     "virtual",
@@ -428,17 +430,24 @@ def select_wol_adapter(
     chosen = max(physical, key=score)
     result: dict[str, str] = {"mac": chosen["mac"]}
 
+    chosen_ip = ""
     broadcast = ""
     if route_ip:
         for ip_text, prefix in chosen["ipv4"]:
             if ip_text == route_ip:
+                if _is_lan_ipv4(ip_text):
+                    chosen_ip = ip_text
                 broadcast = _compute_subnet_broadcast(ip_text, prefix)
                 break
-    if not broadcast:
+    if not chosen_ip:
         for ip_text, prefix in chosen["ipv4"]:
-            broadcast = _compute_subnet_broadcast(ip_text, prefix)
-            if broadcast:
+            if _is_lan_ipv4(ip_text):
+                chosen_ip = ip_text
+                if not broadcast:
+                    broadcast = _compute_subnet_broadcast(ip_text, prefix)
                 break
+    if chosen_ip:
+        result["ip"] = chosen_ip
     if broadcast:
         result["broadcast"] = f"255.255.255.255, {broadcast}"
     return result
@@ -502,6 +511,8 @@ def sync_schedule_to_wol(
         detected = detect_local_wol_network(url)
         if detected.get("mac"):
             payload["detected_mac"] = detected["mac"]
+        if detected.get("ip"):
+            payload["detected_ip"] = detected["ip"]
         if detected.get("broadcast"):
             payload["detected_broadcast"] = detected["broadcast"]
 
@@ -539,9 +550,122 @@ def sync_schedule_to_wol(
         "schedule_times": normalized_times,
         "wol_times": synced_wol_times,
         "mac": str(data.get("mac") or ""),
+        "ip": str(data.get("ip") or ""),
         "broadcast": str(data.get("broadcast") or ""),
         "message": message,
     }
+
+
+def load_saved_wol_sync_config(schedule_file: Path | None = None) -> dict[str, Any]:
+    """从计划任务配置文件读取已保存的 WOL 服务端配置；未配置时返回禁用默认值。"""
+
+    path = schedule_file or DEFAULT_SCHEDULE_CONFIG_FILE
+    if not path.is_file():
+        return default_wol_sync_config()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default_wol_sync_config()
+    if not isinstance(raw, dict):
+        return default_wol_sync_config()
+    wol_raw = raw.get("wol_sync")
+    if not isinstance(wol_raw, Mapping):
+        return default_wol_sync_config()
+    return {
+        "enabled": bool(wol_raw.get("enabled", False)),
+        "url": str(wol_raw.get("url", "") or "").strip().rstrip("/"),
+        "lead_minutes": _parse_lead_minutes(wol_raw.get("lead_minutes", DEFAULT_WOL_LEAD_MINUTES)),
+        "token": str(wol_raw.get("token", "") or "").strip(),
+    }
+
+
+def report_wol_event(
+    event: str,
+    *,
+    action: str = "",
+    delay_seconds: int = 0,
+    detail: str = "",
+    wol_sync: Mapping[str, Any] | None = None,
+    schedule_file: Path | None = None,
+    timeout: float = DEFAULT_EVENT_TIMEOUT_SECONDS,
+    auto_detect_network: bool = True,
+) -> dict[str, Any]:
+    """向可选的 NAS WOL 服务端上报 PC 端启动、关机倒计时或取消关机事件。"""
+
+    cfg = dict(wol_sync) if isinstance(wol_sync, Mapping) else load_saved_wol_sync_config(schedule_file)
+    enabled = bool(cfg.get("enabled", False))
+    url = str(cfg.get("url", "") or "").strip().rstrip("/")
+    token = str(cfg.get("token", "") or "").strip()
+    if not enabled or not url:
+        return {"reported": False, "skipped": True, "event": event}
+
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-WOL-Token"] = token
+    payload: dict[str, Any] = {
+        "event": str(event or "").strip().lower(),
+        "action": str(action or "").strip().lower(),
+        "delay_seconds": max(0, int(delay_seconds)),
+        "detail": str(detail or "").strip(),
+        "source": "autogame-desktop",
+    }
+    if auto_detect_network:
+        detected = detect_local_wol_network(url)
+        if detected.get("mac"):
+            payload["detected_mac"] = detected["mac"]
+        if detected.get("ip"):
+            payload["detected_ip"] = detected["ip"]
+        if detected.get("broadcast"):
+            payload["detected_broadcast"] = detected["broadcast"]
+
+    endpoint = f"{url}/api/event"
+    try:
+        response = requests.post(endpoint, json=payload, headers=headers, timeout=timeout)
+    except requests.RequestException as exc:
+        raise RuntimeError(f"无法连接 NAS WOL 服务（{url}）：{exc}") from exc
+
+    body: dict[str, Any] = {}
+    try:
+        parsed = response.json()
+        if isinstance(parsed, dict):
+            body = parsed
+    except ValueError:
+        body = {}
+    if response.status_code >= 400 or not body.get("ok", False):
+        detail_msg = str(body.get("error") or response.text.strip() or f"HTTP {response.status_code}")
+        raise RuntimeError(f"NAS WOL 事件上报失败：{detail_msg}")
+    return {"reported": True, "skipped": False, "event": payload["event"], "data": body.get("data")}
+
+
+def notify_wol_event_safely(
+    event: str,
+    *,
+    action: str = "",
+    delay_seconds: int = 0,
+    detail: str = "",
+    wol_sync: Mapping[str, Any] | None = None,
+    schedule_file: Path | None = None,
+) -> bool:
+    """安全上报事件给可选的 NAS WOL 服务端；失败仅打日志，绝不阻塞 PC 端主流程。"""
+
+    try:
+        result = report_wol_event(
+            event,
+            action=action,
+            delay_seconds=delay_seconds,
+            detail=detail,
+            wol_sync=wol_sync,
+            schedule_file=schedule_file,
+        )
+        return bool(result.get("reported", False))
+    except Exception as exc:
+        try:
+            from autogame.logger import mlog
+
+            mlog.warning("向 NAS WOL 服务端上报事件（{}）失败：{}", event, exc)
+        except Exception:
+            pass
+        return False
 
 
 def _parse_lead_minutes(value: Any) -> int:

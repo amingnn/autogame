@@ -6,6 +6,7 @@ import asyncio
 import re
 from datetime import datetime, timezone
 
+from autogame.automation.wol_sync import notify_wol_event_safely
 from autogame.config import Config
 from autogame.logger import mlog
 from autogame.notify import clear_report, push_wechat, report_sections
@@ -72,6 +73,11 @@ class AutomationRunner:
         cooldown = [name for name in enabled_targets if name not in targets]
         mlog.info("当期次数已满任务：{}", self._format_task_names(cooldown))
         mlog.info("待执行任务：{}", self._format_task_names(targets))
+        await asyncio.to_thread(
+            notify_wol_event_safely,
+            "session_started",
+            detail=f"自动化任务已启动（待执行 {len(targets)} 项）",
+        )
         timed_out = False
         mute_controller = RuntimeMuteController()
         try:
@@ -223,14 +229,48 @@ class AutomationRunner:
         if targets and self.completion_action != "none":
             if not all_succeeded:
                 mlog.warning("存在失败或超时任务，仍执行强制系统完成动作")
-            await self._power.execute(
-                self.completion_action,
-                self.config.system.completion_action_delay_seconds,
+            delay_seconds = self.config.system.completion_action_delay_seconds
+            await asyncio.to_thread(
+                notify_wol_event_safely,
+                "power_scheduled",
+                action=self.completion_action,
+                delay_seconds=delay_seconds,
             )
+            try:
+                executed = await self._power.execute(
+                    self.completion_action,
+                    delay_seconds,
+                )
+            except (asyncio.CancelledError, KeyboardInterrupt):
+                notify_wol_event_safely(
+                    "power_canceled",
+                    action=self.completion_action,
+                    detail="自动化进程已中断，已取消关机并保持在线",
+                )
+                raise
+            if not executed:
+                await asyncio.to_thread(
+                    notify_wol_event_safely,
+                    "power_canceled",
+                    action=self.completion_action,
+                )
         elif not targets:
             mlog.info("没有到期任务，不执行系统完成动作")
-        elif not self.config.system.stop_processes_after_completion:
-            mlog.info("完成动作配置为 none，不执行系统操作")
+            await asyncio.to_thread(
+                notify_wol_event_safely,
+                "session_completed",
+                action="none",
+                detail="没有到期任务，保持在线",
+            )
+        else:
+            if not self.config.system.stop_processes_after_completion:
+                mlog.info("完成动作配置为 none，不执行系统操作")
+            await asyncio.to_thread(
+                notify_wol_event_safely,
+                "session_completed",
+                action="none",
+                detail="任务已完成，保持在线",
+            )
         return not targets or all_succeeded
 
     @staticmethod

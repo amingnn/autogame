@@ -9,7 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY __init__.py wake.py server.py ./wol/
+COPY __init__.py wake.py probe.py server.py ./wol/
 COPY static ./wol/static
 
 RUN mkdir -p /app/data

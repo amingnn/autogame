@@ -226,8 +226,132 @@ button {
 .hero-card {
   display: grid;
   gap: 1.25rem;
-  padding: 1.5rem 1.15rem 1.25rem;
+  padding: 1.25rem 1.15rem 1.25rem;
   background: linear-gradient(180deg, #ffffff 0%, #f7fbf9 100%);
+}
+
+.device-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  border-radius: 1.05rem;
+  background: var(--soft);
+  border: 1px solid #e4ede9;
+}
+
+.device-banner-main {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.device-banner-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.device-banner-title strong {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.device-banner-detail {
+  font-size: 0.825rem;
+  color: var(--muted);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.state-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.device-banner.state-online {
+  background: var(--green-bg);
+  border-color: rgba(36, 108, 75, 0.2);
+}
+
+.device-banner.state-online .state-dot {
+  background: var(--green);
+}
+
+.device-banner.state-online strong {
+  color: var(--green);
+}
+
+.device-banner.state-waking {
+  background: #e8f1fe;
+  border-color: rgba(37, 99, 235, 0.22);
+}
+
+.device-banner.state-waking .state-dot {
+  background: #2563eb;
+  animation: pulseDot 1.2s ease-in-out infinite;
+}
+
+.device-banner.state-waking strong {
+  color: #1d4ed8;
+}
+
+.device-banner.state-shutting_down {
+  background: #fef4e4;
+  border-color: rgba(194, 101, 10, 0.22);
+}
+
+.device-banner.state-shutting_down .state-dot {
+  background: #c2650a;
+  animation: pulseDot 1.2s ease-in-out infinite;
+}
+
+.device-banner.state-shutting_down strong {
+  color: #b45309;
+}
+
+.device-banner.state-warning {
+  background: var(--red-bg);
+  border-color: rgba(190, 63, 57, 0.26);
+}
+
+.device-banner.state-warning .state-dot {
+  background: var(--red);
+}
+
+.device-banner.state-warning strong {
+  color: var(--red);
+}
+
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.75); }
+}
+
+.probe-button {
+  flex-shrink: 0;
+  min-height: 2.35rem;
+  padding: 0 0.9rem;
+  border-radius: 999px;
+  border: 1px solid rgba(24, 38, 34, 0.14);
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 600;
+  transition: transform 0.12s, opacity 0.15s;
+}
+
+.probe-button:active {
+  transform: scale(0.95);
+}
+
+.probe-button:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 .hero-summary {

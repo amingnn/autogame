@@ -14,9 +14,11 @@ services:
       WOL_DATA_DIR: /app/data
       # 可在此处预设目标电脑信息，也可启动后在网页前端配置并持久化到 ./data/wol-config.json
       WOL_MAC: ""
+      WOL_IP: ""
       WOL_BROADCAST: "255.255.255.255"
       WOL_PORT: "9"
       WOL_LEAD_MINUTES: "5"
+      WOL_SHUTDOWN_VERIFY_SECONDS: "60"
       # 可选：留空不校验；若设置，需在 AutoGame 计划安排中填写相同访问密钥
       WOL_TOKEN: ""
     volumes:
