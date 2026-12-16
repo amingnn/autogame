@@ -43,6 +43,24 @@ class RuntimeTests(unittest.TestCase):
                 stream.write("新日志\n")
             self.assertEqual(reader.read_lines(), [(path, "新日志")])
 
+    def test_log_reader_does_not_split_incomplete_line_until_newline_or_flush(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "debug.log"
+            path.write_text("", encoding="utf-8")
+            reader = IncrementalLogReader([path])
+            reader.prime()
+            with path.open("ab") as stream:
+                stream.write("任务已全".encode("utf-8"))
+            self.assertEqual(reader.read_lines(), [])
+            with path.open("ab") as stream:
+                stream.write("部完成！\n尾部无换行".encode("utf-8"))
+            self.assertEqual(reader.read_lines(), [(path, "任务已全部完成！")])
+            self.assertEqual(reader.read_lines(), [])
+            self.assertEqual(
+                reader.read_lines(flush_incomplete=True),
+                [(path, "尾部无换行")],
+            )
+
     def test_state_store_merges_success_times(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             store = StateStore(Path(directory) / "state.json")
@@ -244,7 +262,7 @@ class RuntimeTests(unittest.TestCase):
                     "autogame.runtime.process.find_processes",
                     side_effect=[[], [new_process]],
                 ),
-                patch("autogame.runtime.process.os.startfile") as startfile,
+                patch("autogame.runtime.process.os.startfile", create=True) as startfile,
                 patch("autogame.runtime.process.subprocess.Popen") as popen,
                 patch("autogame.runtime.process.time.time", return_value=100.0),
                 patch(

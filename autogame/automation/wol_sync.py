@@ -9,6 +9,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,8 @@ from urllib.parse import urlparse
 import requests
 
 
+from autogame.config import AppPaths
+
 TIME_PATTERN = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 MAC_HEX_PATTERN = re.compile(r"^[0-9A-Fa-f]{12}$")
 DEFAULT_WOL_LEAD_MINUTES = 5
@@ -24,7 +27,7 @@ MASKED_SECRET = "********"
 DEFAULT_SYNC_TIMEOUT_SECONDS = 5.0
 DEFAULT_EVENT_TIMEOUT_SECONDS = 3.0
 ADAPTER_DETECT_TIMEOUT_SECONDS = 3.0
-DEFAULT_SCHEDULE_CONFIG_FILE = Path(__file__).resolve().parents[2] / "data" / "schedule.json"
+DEFAULT_SCHEDULE_CONFIG_FILE = AppPaths.default().schedule_file
 
 _VIRTUAL_ADAPTER_KEYWORDS = (
     "virtual",
@@ -666,6 +669,77 @@ def notify_wol_event_safely(
         except Exception:
             pass
         return False
+
+
+def check_wol_server_status(
+    *,
+    wol_sync: Mapping[str, Any] | None = None,
+    schedule_file: Path | None = None,
+    timeout: float = 2.5,
+    check_when_disabled: bool = False,
+) -> dict[str, Any]:
+    """检测 NAS WOL 服务连通性与响应耗时，供计划页实时展示状态。"""
+
+    cfg = dict(wol_sync) if isinstance(wol_sync, Mapping) else load_saved_wol_sync_config(schedule_file)
+    enabled = bool(cfg.get("enabled", False))
+    url = str(cfg.get("url", "") or "").strip().rstrip("/")
+    if not url:
+        return {
+            "status": "unconfigured",
+            "configured": False,
+            "enabled": False,
+            "online": False,
+            "url": "",
+        }
+    if not enabled and not check_when_disabled:
+        return {
+            "status": "disabled",
+            "configured": True,
+            "enabled": False,
+            "online": False,
+            "url": url,
+        }
+
+    endpoint = f"{url}/api/health"
+    started = time.monotonic()
+    try:
+        response = requests.get(endpoint, timeout=timeout)
+    except requests.RequestException as exc:
+        return {
+            "status": "offline",
+            "configured": True,
+            "enabled": enabled,
+            "online": False,
+            "url": url,
+            "error": str(exc),
+        }
+    latency_ms = max(1, int((time.monotonic() - started) * 1000))
+
+    body: dict[str, Any] = {}
+    try:
+        parsed = response.json()
+        if isinstance(parsed, dict):
+            body = parsed
+    except ValueError:
+        body = {}
+    if response.status_code == 200 and body.get("ok", False):
+        return {
+            "status": "online",
+            "configured": True,
+            "enabled": enabled,
+            "online": True,
+            "url": url,
+            "latency_ms": latency_ms,
+        }
+    return {
+        "status": "offline",
+        "configured": True,
+        "enabled": enabled,
+        "online": False,
+        "url": url,
+        "latency_ms": latency_ms,
+        "error": f"HTTP {response.status_code}",
+    }
 
 
 def _parse_lead_minutes(value: Any) -> int:

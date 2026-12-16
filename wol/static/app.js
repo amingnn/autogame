@@ -5,6 +5,7 @@ let toastTimer = null;
 let pollTimer = null;
 let currentMac = "";
 let currentDeviceState = "offline";
+let configFormDirty = false;
 
 const TRIGGER_LABELS = {
   manual: "手动唤醒",
@@ -181,7 +182,7 @@ function scheduleNextPoll() {
   pollTimer = setTimeout(() => loadConfig(true), fast ? 3000 : 15000);
 }
 
-function renderConfig(data) {
+function renderConfig(data, { forceForm = false } = {}) {
   currentMac = data.mac || "";
   const badge = document.getElementById("statusBadge");
   const active = Boolean(data.enabled && data.mac && (data.wol_times || []).length);
@@ -202,13 +203,16 @@ function renderConfig(data) {
   renderChips("wolTimesList", data.wol_times, false);
   renderChips("scheduleTimesList", data.schedule_times, true);
 
-  document.getElementById("cfgEnabled").checked = Boolean(data.enabled);
-  document.getElementById("cfgMac").value = currentMac;
-  document.getElementById("cfgIp").value = data.ip || "";
-  document.getElementById("cfgBroadcast").value = data.broadcast || "255.255.255.255";
-  document.getElementById("cfgPort").value = data.port ?? 9;
-  document.getElementById("cfgLeadMinutes").value = data.lead_minutes ?? 5;
-  document.getElementById("cfgShutdownVerify").value = data.shutdown_verify_seconds ?? 60;
+  if (forceForm || !configFormDirty) {
+    document.getElementById("cfgEnabled").checked = Boolean(data.enabled);
+    document.getElementById("cfgMac").value = currentMac;
+    document.getElementById("cfgIp").value = data.ip || "";
+    document.getElementById("cfgBroadcast").value = data.broadcast || "255.255.255.255";
+    document.getElementById("cfgPort").value = data.port ?? 9;
+    document.getElementById("cfgLeadMinutes").value = data.lead_minutes ?? 5;
+    document.getElementById("cfgShutdownVerify").value = data.shutdown_verify_seconds ?? 60;
+    configFormDirty = false;
+  }
 
   renderHistory(data.history);
 }
@@ -219,7 +223,7 @@ async function loadConfig(silent = false) {
   try {
     const result = await apiRequest("/api/config");
     document.getElementById("authCard").classList.add("hidden");
-    renderConfig(result.data);
+    renderConfig(result.data, { forceForm: !silent });
   } catch (error) {
     if (!silent) showToast(error.message, true);
   } finally {
@@ -246,7 +250,7 @@ async function handleSaveConfig(event) {
       method: "PUT",
       body: JSON.stringify(payload),
     });
-    renderConfig(result.data);
+    renderConfig(result.data, { forceForm: true });
     showToast(result.message || "配置已保存");
   } catch (error) {
     showToast(error.message, true);
@@ -316,6 +320,12 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
 
+document.getElementById("configForm").addEventListener("input", () => {
+  configFormDirty = true;
+});
+document.getElementById("configForm").addEventListener("change", () => {
+  configFormDirty = true;
+});
 document.getElementById("configForm").addEventListener("submit", handleSaveConfig);
 document.getElementById("wakeNowBtn").addEventListener("click", handleWakeNow);
 document.getElementById("probeNowBtn").addEventListener("click", handleProbeNow);

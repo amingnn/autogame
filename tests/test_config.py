@@ -26,11 +26,14 @@ class ConfigTests(unittest.TestCase):
         )
 
     def test_explicit_config_path_is_preserved(self) -> None:
-        config = Config.load(Path("D:/demo/custom.yaml"))
-        self.assertEqual(config.cfg_path, Path("D:/demo/custom.yaml"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            custom_path = root / "custom.yaml"
+            config = Config.load(custom_path)
+            self.assertEqual(config.cfg_path, custom_path)
 
-        data_config = Config.load(Path("D:/demo/data/config.yaml"))
-        self.assertEqual(data_config.db_path, Path("D:/demo/data/state.json"))
+            data_config = Config.load(root / "data" / "config.yaml")
+            self.assertEqual(data_config.db_path, root / "data" / "state.json")
 
     def test_save_preserves_comments_backup_and_revision(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

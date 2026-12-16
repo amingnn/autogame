@@ -9,34 +9,68 @@ import requests
 from autogame.logger import mlog, notify_logger
 
 
-_report: list[str] = []
-_report_lock = threading.Lock()
 NOTIFICATION_TITLE = "自动化任务报告"
+
+
+class SessionReport:
+    """隔离单次自动化或桌面批量会话的通知报告段落。"""
+
+    def __init__(self) -> None:
+        self._sections: list[str] = []
+        self._lock = threading.Lock()
+
+    def clear(self) -> None:
+        """清空已收集的报告内容。"""
+
+        with self._lock:
+            self._sections.clear()
+
+    def add_sections(self, contents: list[str]) -> None:
+        """批量记录报告段落并写入通知日志。"""
+
+        if not contents:
+            return
+        with self._lock:
+            self._sections.extend(contents)
+        for content in contents:
+            notify_logger.info("{}", content)
+        mlog.info("通知报告已写入通知日志，共 {} 段", len(contents))
+
+    def snapshot(self) -> list[str]:
+        """返回当前报告段落副本。"""
+
+        with self._lock:
+            return list(self._sections)
+
+    def push_wechat(self, send_key: str) -> None:
+        """把当前会话报告推送到 Server 酱。"""
+
+        reports = self.snapshot()
+        if not reports:
+            mlog.warning("推送内容为空，跳过")
+            return
+        _send_server_chan(send_key, reports)
+
+
+_default_report = SessionReport()
 
 
 def clear_report() -> None:
     """清空上一轮自动化会话留下的通知内容。"""
 
-    with _report_lock:
-        _report.clear()
+    _default_report.clear()
 
 
 def report(content: str) -> None:
     """保存一段任务报告，并写入独立的通知日志。"""
 
-    report_sections([content])
+    _default_report.add_sections([content])
 
 
 def report_sections(contents: list[str]) -> None:
     """批量保存多段任务报告，并只记录一次主日志。"""
 
-    if not contents:
-        return
-    with _report_lock:
-        _report.extend(contents)
-    for content in contents:
-        notify_logger.info("{}", content)
-    mlog.info("通知报告已写入通知日志，共 {} 段", len(contents))
+    _default_report.add_sections(contents)
 
 
 def _to_code_block(text: str) -> str:
@@ -54,15 +88,7 @@ def build_push_payload(reports: list[str]) -> dict[str, str]:
     }
 
 
-def push_wechat(send_key: str) -> None:
-    """把本次会话报告推送到 Server 酱。"""
-
-    with _report_lock:
-        reports = list(_report)
-    if not reports:
-        mlog.warning("推送内容为空，跳过")
-        return
-
+def _send_server_chan(send_key: str, reports: list[str]) -> None:
     url = f"https://sctapi.ftqq.com/{send_key}.send"
     params = build_push_payload(reports)
     try:
@@ -76,3 +102,9 @@ def push_wechat(send_key: str) -> None:
         mlog.info("Server 酱推送成功")
     except requests.RequestException as exc:
         mlog.error("Server 酱推送失败：{}", exc)
+
+
+def push_wechat(send_key: str) -> None:
+    """把本次会话报告推送到 Server 酱。"""
+
+    _default_report.push_wechat(send_key)

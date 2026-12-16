@@ -135,12 +135,16 @@ class PowerController:
             return True
 
         mlog.info("系统将在 {} 秒后执行 {}", delay_seconds, action)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if action == "shutdown":
             if cancel_event is not None and delay_seconds:
                 if await self._wait_or_cancel(delay_seconds, cancel_event):
                     return False
                 delay_seconds = 0
-            subprocess.Popen(["shutdown", "/s", "/t", str(delay_seconds)])
+            subprocess.Popen(
+                ["shutdown", "/s", "/t", str(delay_seconds)],
+                creationflags=creationflags,
+            )
             return True
 
         if delay_seconds:
@@ -149,13 +153,38 @@ class PowerController:
             elif await self._wait_or_cancel(delay_seconds, cancel_event):
                 return False
         if action == "hibernate":
-            subprocess.Popen(["shutdown", "/h"])
+            subprocess.Popen(["shutdown", "/h"], creationflags=creationflags)
         elif action == "sleep":
             try:
                 await asyncio.to_thread(_enter_sleep_state)
             except Exception as exc:
                 mlog.error("执行系统睡眠失败：{}", exc)
+                return False
         return True
+
+    @staticmethod
+    def abort_system_shutdown() -> bool:
+        """尝试取消 Windows 系统中已排队的关机倒计时（shutdown /a）。"""
+
+        if platform.system() != "Windows":
+            return False
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            result = subprocess.run(
+                ["shutdown", "/a"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                creationflags=creationflags,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            mlog.warning("尝试取消系统关机倒计时失败：{}", exc)
+            return False
+        if result.returncode == 0:
+            mlog.info("已通过 shutdown /a 取消 Windows 系统关机倒计时")
+            return True
+        return False
 
     @staticmethod
     async def _wait_or_cancel(

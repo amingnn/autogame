@@ -40,7 +40,24 @@ class SkylandClient:
         self._session = requests.Session()
         self._timeout_seconds = timeout_seconds
         self._device_id = get_d_id()
-        self._initialize_credential(passport_token)
+        try:
+            self._initialize_credential(passport_token)
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """关闭底层 HTTP 会话以释放连接池资源。"""
+
+        session = getattr(self, "_session", None)
+        if session is not None and hasattr(session, "close"):
+            session.close()
+
+    def __enter__(self) -> "SkylandClient":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
 
     @classmethod
     def from_password(

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from collections.abc import Iterable
+from pathlib import Path
 
 
 class IncrementalLogReader:
-    """只读取日志文件自上次检查以来新增的内容。"""
+    """只读取日志文件自上次检查以来新增的完整文本行。"""
 
     def __init__(self, patterns: Iterable[Path]) -> None:
         self.patterns = tuple(patterns)
@@ -22,8 +22,8 @@ class IncrementalLogReader:
             except OSError:
                 continue
 
-    def read_lines(self) -> list[tuple[Path, str]]:
-        """读取所有日志文件新增的文本行。"""
+    def read_lines(self, *, flush_incomplete: bool = False) -> list[tuple[Path, str]]:
+        """以字节偏移读取所有日志文件新增的完整行，避免截断正在写入的半行。"""
 
         result: list[tuple[Path, str]] = []
         for path in self._files():
@@ -32,12 +32,26 @@ class IncrementalLogReader:
                 offset = self._offsets.get(path, 0)
                 if size < offset:
                     offset = 0
-                with path.open("r", encoding="utf-8", errors="replace") as stream:
+                if size == offset:
+                    continue
+                with path.open("rb") as stream:
                     stream.seek(offset)
-                    text = stream.read()
-                    self._offsets[path] = stream.tell()
+                    chunk = stream.read()
             except OSError:
                 continue
+            if not chunk:
+                continue
+            if flush_incomplete:
+                complete = chunk
+                consumed = len(chunk)
+            else:
+                last_newline = chunk.rfind(b"\n")
+                if last_newline == -1:
+                    continue
+                consumed = last_newline + 1
+                complete = chunk[:consumed]
+            self._offsets[path] = offset + consumed
+            text = complete.decode("utf-8", errors="replace")
             result.extend((path, line) for line in text.splitlines() if line.strip())
         return result
 

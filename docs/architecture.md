@@ -2,62 +2,78 @@
 
 本文档按照当前代码实现编写。代码标识符使用英文，中文用于页面、日志、注释和文档。文档只说明主要类和公共函数，不展开模块内部辅助函数。
 
-`autogame/` 是应用内部 Python 包，用于建立清晰的模块边界，不表示项目必须发布为第三方软件包。普通用户仍然通过根目录的 `main.py` 启动程序。
+`autogame/` 是应用内部 Python 包，用于建立清晰的模块边界，不表示项目必须发布为第三方软件包。日常使用以桌面应用「游伴」为主，底层统一经由根目录的 `main.py` 启动（默认打开桌面窗口，`-a` 进入无界面自动化模式）。
 
 ## 1. 目录结构
 
 ```text
-D:\project\autogame
-├── main.py                         # 唯一命令入口
-├── config.yaml                     # 当前电脑正式配置
+autogame-repo/
+├── main.py                         # 统一启动入口（桌面前端 / 无界面自动化）
+├── config.yaml                     # 本机正式配置（不提交）
 ├── examples/
-│   ├── config.example.yaml         # 完整配置模板
-│   └── maa-config.example.yaml     # MAA/MaaEnd 配置示例
+│   └── config.example.yaml         # 完整配置模板
 ├── autogame/
-│   ├── config.py                   # 用户配置模型和应用路径
-│   ├── config_store.py             # 配置安全保存
-│   ├── models.py                   # 任务运行状态
-│   ├── registry.py                 # 受信任任务注册表
+│   ├── config.py                   # 用户配置模型与 AppPaths 集中路径定义
+│   ├── config_store.py             # config.yaml 注释保留与原子保存
+│   ├── models.py                   # 任务运行状态模型
+│   ├── registry.py                 # 受信任任务注册表与集中元信息
+│   ├── task_policy.py              # 每日成功额度与北京时间重置周期
+│   ├── report_time.py              # 北京时间时区与报告时间格式化
+│   ├── report_builder.py           # 共享自动化/桌面批量报告构建器
+│   ├── batch_executor.py           # 共享串行/并行批量任务编排引擎
 │   ├── task_manager.py             # 共享任务生命周期核心
-│   ├── logger.py                   # Loguru 配置
-│   ├── notify.py                   # 会话报告和 Server 酱推送
+│   ├── logger.py                   # Loguru 配置与 7 日清理
+│   ├── notify.py                   # SessionReport 与 Server 酱推送
 │   ├── automation/
-│   │   └── runner.py               # 无界面自动化会话
+│   │   ├── runner.py               # 无界面自动化会话
+│   │   ├── scheduler.py            # Windows 计划任务读写与配置复写
+│   │   └── wol_sync.py             # 本机物理网卡探测、WOL 同步与事件上报
 │   ├── desktop/
-│   │   ├── app.py                  # pywebview 和后台事件循环
+│   │   ├── app.py                  # pywebview 窗口与后台事件循环
 │   │   ├── bridge.py               # JavaScript 到 Python 的受控接口
 │   │   └── ui/
-│   │       ├── index.html          # 中文页面结构
-│   │       ├── app.js              # 状态展示和页面操作
-│   │       └── app.css             # 页面样式
+│   │       ├── index.html          # 页面结构
+│   │       ├── status_utils.js     # 纯状态与时间着色逻辑（浏览器/Node 共用）
+│   │       ├── app.js              # 状态展示与页面交互
+│   │       ├── app.css             # 页面样式
+│   │       └── assets/             # 应用与任务图标
 │   ├── runtime/
-│   │   ├── process.py              # Windows 进程管理
-│   │   ├── log_reader.py           # 外部日志增量读取
-│   │   ├── state_store.py          # 状态文件原子保存
+│   │   ├── process.py              # Windows 进程启动、跟踪与树清理
+│   │   ├── completion.py           # 完成后目标进程清理
+│   │   ├── log_reader.py           # 基于字节偏移的完整行增量日志读取
+│   │   ├── state_store.py          # 状态文件加锁与原子保存
 │   │   ├── execution_lock.py       # 跨进程执行锁
-│   │   └── power.py                # Windows 电源操作
+│   │   ├── volume.py               # Windows Core Audio 运行时静音控制
+│   │   └── power.py                # Windows 电源操作（睡眠/休眠/关机）
 │   └── tasks/
 │       ├── maa.py                  # MAA 任务
 │       ├── maaend.py               # MaaEnd 任务
 │       ├── core/
 │       │   ├── base.py             # 任务协议和公共结果模型
-│       │   └── process_script.py   # 通用外部脚本任务
-│       └── skyland_sign/            # 森空岛签到任务
-│           ├── adapter.py          # 森空岛生命周期适配
-│           ├── service.py          # 多账号签到业务
-│           ├── client.py            # 森空岛 HTTP 客户端
-│           ├── token_store.py       # Token 读取和保存
+│       │   └── process_script.py   # 通用外部脚本任务适配器
+│       └── skyland_sign/           # 森空岛签到任务
+│           ├── adapter.py          # 生命周期适配
+│           ├── service.py          # 多账号签到与 Token 刷新
+│           ├── client.py           # 森空岛 HTTP 客户端
+│           ├── token_store.py      # Token 读取和保存
 │           └── security_sm.py      # 设备标识签名实现
+├── wol/                            # 独立 NAS 端 Docker WOL 服务（纯标准库）
+│   ├── Dockerfile                  # 镜像定义
+│   ├── docker-compose.yml          # host 网络部署模板
+│   ├── wake.py                     # 魔术包构造、多广播发送与时间偏移
+│   ├── probe.py                    # 二层 ARP / ICMP / TCP 在线探测
+│   ├── store.py                    # 配置持久化、时区解析与轻量调度视图
+│   ├── service.py                  # 状态机、后台唤醒/关机离线校验
+│   ├── http_api.py                 # 多线程 HTTP JSON API 与静态页托管
+│   ├── server.py                   # CLI 入口与兼容导出
+│   └── static/                     # 响应式 PWA 网页前端
 ├── data/                           # 本地运行数据，不提交版本库
-│   ├── maa/config/                 # MAA 配置和自定义 copilot 脚本
-│   ├── maaend/config/              # MaaEnd 配置
-│   ├── state.json                  # 最近成功时间
-│   ├── locks/                      # 自动化和任务锁文件
-│   └── skyland_sign/token.txt      # 森空岛 Token
-└── scripts/                        # Windows 计划任务维护脚本
+├── logs/                           # 主日志与通知日志，不提交版本库
+├── scripts/                        # Windows 计划任务注册与启动脚本
+└── tests/                          # 单元测试与业务回归测试
 ```
 
-源码只存在于 `autogame/`。配置、状态、Token、锁和日志均不放入源码包。
+源码只存在于 `autogame/` 与 `wol/`。配置、状态、Token、锁和日志均不放入源码包。
 
 ## 2. 依赖关系
 
@@ -65,9 +81,11 @@ D:\project\autogame
 flowchart TD
     A["main.py"] --> B{"启动参数"}
     B -->|"默认"| C["desktop/app.py"]
-    B -->|"-a / --automation [-f] [-s]"| D["automation/runner.py"]
+    B -->|"-a / --automation"| D["automation/runner.py"]
     C --> E["DesktopBridge"]
     E --> F["TaskManager"]
+    C --> K["batch_executor / report_builder"]
+    D --> K
     D --> F
     F --> G["registry.py"]
     G --> H["tasks/"]
@@ -75,350 +93,110 @@ flowchart TD
     F --> J["StateStore / ExecutionLock"]
 ```
 
-依赖方向是单向的：
+依赖方向保持单向：
 
-- 桌面和自动化都依赖 `TaskManager`；
-- `TaskManager` 不导入桌面或自动化；
-- 自动化模式不创建桌面窗口或调用 pywebview；pywebview 是项目必选依赖；
+- 桌面批量运行与无界面自动化共用 `batch_executor.py`、`report_builder.py` 与 `TaskManager`；
+- `TaskManager` 不导入桌面或自动化层；
+- 自动化模式延迟导入，不创建桌面窗口或加载 pywebview；
 - 任务模块通过 `runtime/` 使用进程、日志和锁能力；
-- `runtime/` 不知道具体任务名称。
+- 全部运行数据路径集中在 `AppPaths` 中定义并向下传递。
 
 ## 3. 启动流程
 
 ### 3.1 `main.py`
 
-主要函数：
-
-- `main()`：解析启动参数、加载根目录 `config.yaml`、配置日志，并按需导入桌面或自动化入口。
-
-桌面模块使用延迟导入，因此自动化模式不会创建窗口或调用 pywebview；pywebview 本身是项目必选依赖。
+- `main()`：默认加载 `config.yaml` 并直接启动桌面应用「游伴」；当传入 `-a` / `--automation`（主要用于计划任务无界面运行，可选 `-s`、`--completion-action-once`、`--config-override`）时延迟导入并运行自动化会话。
 
 ### 3.2 桌面模式
-
-执行：
-
-```powershell
-uv run python main.py
-```
-
-流程：
 
 ```text
 读取配置 -> 配置 Loguru -> 创建 TaskManager
 -> 启动后台监控事件循环 -> 加载本地 HTML
--> 页面通过 DesktopBridge 操作 TaskManager
+-> 页面通过 DesktopBridge 调用后台线程操作 TaskManager
 ```
 
-桌面启动时不会调用 `run_task()`，不会扫描到期任务，也不会执行自动化电源策略。关闭窗口时，后台会停止本次由 AutoGame 启动且仍在运行的脚本。
+桌面启动时不自动启动任务。关闭窗口时，后台停止本次由 AutoGame 启动且仍在运行的脚本。
 
 ### 3.3 自动化模式
 
-执行：
-
-```powershell
-uv run python main.py -a
-```
-
-使用 `uv run python main.py -a -f` 时，自动化模式会尝试运行全部启用任务，但仍遵守每日成功次数上限；禁用任务仍会跳过。追加 `-s` 或 `--server-chan` 可强制推送本次报告到 Server 酱。
-
-流程：
-
 ```text
-获取自动化实例锁 -> 等待可配置秒数的可取消启动窗口（默认 10 秒）
+获取自动化实例锁 -> 等待可取消启动窗口（默认 10 秒）
 -> 按北京时间每日额度筛选任务并按保存顺序排列
--> 并行模式按整批开始时间累计延迟；串行模式在前一任务完成后等待 -> 启动监控循环
--> 等待全部进入终态
--> 超时时停止本次脚本 -> 汇总通知
--> 有可运行任务时按配置执行完成动作 -> 退出
+-> 上报 WOL session_started -> 可选静音
+-> batch_executor 执行串行/并行偏移启动与超时监控
+-> 恢复音量 -> report_builder 生成报告 -> 进程清理 -> 推送 Server 酱
+-> 上报 WOL power_scheduled/session_completed 并按配置执行电源动作 -> 退出
 ```
 
-自动化只在进程启动时扫描一次可运行任务。额度在北京时间重置：森空岛 00:00，MAA 和 MaaEnd 04:00；实际触发仍由 Windows 计划任务负责。
+## 4. 任务状态与每日额度
 
-## 4. 任务状态
+公开状态：`disabled` / `cooldown` / `pending` / `starting` / `running` / `completed` / `failed` / `timed_out`。
 
-公开状态：
+- `cooldown` 表示当期成功次数已满，下一个额度周期开始后自动恢复为 `pending`；
+- `data/state.json`（v2 结构）保存最近成功时间与当期成功次数；
+- 额度规则由 `registry.py` 中的 `TaskDefinition` 声明（`default_daily_limit`、`quota_reset_hour`、`allow_custom_daily_limit`），由 `task_policy.py` 统一计算周期起点与重置时刻。
 
-```text
-disabled
-cooldown
-pending
-starting
-running
-completed
-failed
-timed_out
-```
+## 5. 核心模块职责
 
-主要流转：
+### 5.1 配置与路径：`config.py` / `config_store.py`
 
-```text
-pending -> starting -> running -> completed
-pending -> starting -> completed
-starting -> failed
-running -> failed
-running -> timed_out
-pending -> cooldown -> pending
-```
+- `AppPaths`：集中定义 `config.yaml`、`logs/`、`data/state.json`、`data/locks/`、`data/skyland_sign/token.txt`、`data/schedule.json`、`data/schedule-override.yaml`；
+- `SystemConfig`：系统级运行策略，`server_chan_key` 使用 `SecretStr` 保护原文不落日志；
+- `TaskConfig`：单任务启用状态、每日次数、启动延迟、脚本路径、失败判定时长和可选账号配置；
+- `Config.load()` / `Config.load_with_override()`：严格校验配置，单次读取基础 YAML 并剥离遗留 `interval_hours`；
+- `ConfigStore`：文件锁 + SHA-256 冲突校验 + `.bak` 备份 + 保留注释的临时文件原子替换。
 
-`cooldown` 表示每日额度已用完；下一个额度周期开始后恢复为 `pending`。`data/state.json` 保存任务最近成功时间和当前额度周期的成功次数。额度周期键按北京时间计算；旧状态会通过保留日志和最近成功时间迁移。活动进程、日志偏移和临时错误保存在当前进程内存中。
+### 5.2 注册表与生命周期：`registry.py` / `task_manager.py`
 
-## 5. 核心类和公共函数
+- `TaskDefinition`：统一声明任务适配器工厂、显示名、图标、每日额度、是否允许自定义次数/失败判定时长、是否摘要附带错误原因以及完成后需清理的外部进程名；适配器工厂采用延迟导入以隔离重型依赖；
+- `TaskManager`：维护任务运行时状态、跨进程执行锁、单次加锁状态快照同步（`StateStore.load_snapshot()`）、活动任务轮询、超时处理与安全停机。
 
-### 5.1 `autogame/config.py`
+### 5.3 批量编排与报告：`batch_executor.py` / `report_builder.py` / `notify.py`
 
-- `AppPaths`：集中计算配置、日志、数据、状态、锁和 Token 路径；
-- `AppPaths.default()`：返回当前项目根目录对应的路径；
-- `SystemConfig`：日志级别、分钟级自动化超时、运行时静音、完成后进程清理、Server 酱通知开关和完成动作策略；
-- `TaskConfig`：任务启用状态、每日成功次数、启动延迟和脚本路径；
-- `Config`：完整用户配置和内部路径集合；
-- `Config.load()`：从 YAML 读取并严格校验配置。
-- `Config.ordered_task_names`：返回保存的首页顺序，并追加未显式列出的新任务。
-
-项目不再包含 `webhook_port` 或其他 HTTP 服务配置。
-
-### 5.2 `autogame/config_store.py`
-
-- `ConfigConflictError`：表示页面提交使用了过期配置版本；
-- `ConfigStore`：负责配置文件锁、注释保留、校验、备份和原子替换；
-- `ConfigStore.revision()`：计算当前配置的 SHA-256；
-- `ConfigStore.load()`：重新读取正式配置；
-- `ConfigStore.update_task()`：更新指定任务的允许字段；
-- `ConfigStore.update_task_order()`：保存首页顺序，供任务列表和运行调度共用；
-- `ConfigStore.update_system()`：更新允许修改的系统字段。
-
-保存流程：
-
-```text
-文件锁 -> SHA-256 检查 -> 合并补丁 -> Pydantic 校验
--> 创建 config.yaml.bak -> 写临时文件 -> 原子替换 -> 重新加载
-```
-
-### 5.3 `autogame/models.py`
-
-- `TaskState`：任务公开状态集合；
-- `TaskRuntime`：保存当前状态、开始时间、结束时间、最近成功时间和错误；
-- `TaskRuntime.elapsed_seconds()`：计算本次任务耗时；
-- `TaskRuntime.as_dict()`：生成桌面展示使用的字典；
-- `format_datetime()`：把内部时间转换为 UTC ISO 字符串。
-
-### 5.4 `autogame/registry.py`
-
-- `TaskDefinition`：保存任务名、任务工厂、描述和是否需要脚本路径；
-- `TASK_DEFINITIONS`：当前受信任任务注册表；
-- `get_task_definition()`：按名称返回任务定义。
-
-YAML 不能指定任意 Python 模块或函数，用户只能运行代码注册表中的任务。
-
-### 5.5 `autogame/task_manager.py`
-
-`TaskManager` 是桌面和自动化共享的生命周期核心。
-
-主要公共方法：
-
-- `active_task_names`：返回当前进程管理的活动任务；
-- `get_status_snapshot()`：生成桌面需要的任务、进度和安全系统配置；
-- `update_task_config()`：保存并应用任务配置；
-- `update_system_config()`：保存系统配置并热更新日志级别；
-- `reload_config()`：重新读取正式配置；
-- `should_run()`：判断任务是否启用且当前周期仍有成功次数；
-- `get_task_state()`：返回指定任务状态；
-- `get_task_result()`：返回任务状态、耗时、错误和可推送业务摘要；
-- `run_task()`：取得跨进程任务锁并启动任务；单任务桌面强制入口可越过每日额度；
-- `poll_active_tasks()`：轮询一次全部活动任务；
-- `monitor_loop()`：持续运行任务监控；
-- `wait_for_tasks()`：等待指定任务集合进入终态；
-- `timeout_tasks()`：停止并标记超时任务；
-- `shutdown()`：停止当前进程启动的脚本并释放锁。
-
-`TaskManager` 不负责决定自动化何时开始，也不执行系统电源操作。
+- `execute_task_batch()`：统一执行串行/并行偏移启动、全局超时判定与可取消等待；
+- `build_session_report_sections()`：统一构建任务总结代码块与逐任务明细代码块（含 `[ERR]` 计数、耗时格式化、次数已满/禁用状态展示）；
+- `SessionReport`：封装单次会话的通知段落收集与 Server 酱推送，模块级函数委托给默认实例以兼容调用方。
 
 ## 6. 任务实现
 
-### 6.1 `autogame/tasks/core/base.py`
+- `autogame/tasks/core/base.py`：定义 `TaskContext`、`AdapterResult`、`StartResult` 与 `TaskAdapter` 协议；
+- `autogame/tasks/core/process_script.py`：通用外部脚本适配器，负责日志基线建立、同路径旧实例重启、启动器换 PID 接管窗口、异步进程存活检查、退出尾部日志补读以及静默/总超时进程树停止；
+- `autogame/tasks/maa.py`：解析 `debug/gui.log` 中的任务完成/跳过/出错、库存保持、活动关选关与跨行专精信息；
+- `autogame/tasks/maaend.py`：加载本地化 entry 显示名（支持 JSONC 注释），按时间戳整理应用日志与 `maafw.log`（含轮转备份），识别前段业务终态、维护弹窗 OCR 与锁屏/无效句柄故障，按配置的 `failure_timeout_minutes`（默认 15 分钟）判定静默失败；
+- `autogame/tasks/skyland_sign/`：优先使用缓存 Token，认证失效时凭账号密码自动刷新并更新本地缓存；客户端支持 `close()` 释放 HTTP 连接池，数美接口调用附带明确超时与状态校验。
 
-- `TaskContext`：保存任务名、用户配置和启动时间；
-- `TaskContext.script_path`：返回用户配置的脚本路径；
-- `AdapterResult`：表示当前检查结果、展示消息和可推送业务摘要；
-- `StartResult`：表示启动结果和后续监控句柄；
-- `TaskAdapter`：规定 `start()`、`poll()`、`stop()` 生命周期。
+## 7. 运行能力（`autogame/runtime/`）
 
-### 6.2 `autogame/tasks/core/process_script.py`
+- `process.py`：`ProcessHandle`、`find_processes()`、`process_is_running()`、`start_process()`、`start_process_async()`、`stop_process_tree()`、`stop_processes_by_name()`；
+- `completion.py`：`stop_completion_processes()`，默认从 `registry.get_completion_process_names()` 聚合目标进程名并安全清理；
+- `log_reader.py`：`IncrementalLogReader` 按二进制字节偏移读取完整行（仅推进到最后一个 `\n`），避免截断正在写入的半行或多字节 UTF-8 字符，支持 `flush_incomplete=True` 在进程退出时补读尾行；
+- `state_store.py`：`StateStore` 加锁读写与原子保存，提供 `load_snapshot()` 单次加锁同时返回成功时间与每日计数；
+- `execution_lock.py`：`ExecutionLock` / `ExecutionLease` 提供 `automation-instance` 与 `task-{name}` 跨进程文件锁；
+- `volume.py`：`RuntimeMuteController` 通过 Windows Core Audio COM 接口在自动化期间静音并在结束或异常后恢复原状；
+- `power.py`：`PowerController` 支持可取消延迟后执行关机、休眠或 Windows PowrProf 睡眠，失败时明确返回 `False`。
 
-- `ProcessScriptSpec`：定义脚本进程、日志规则、启动超时和完成模式；
-- `TaskLogLine`：保存清洗后的业务日志及是否进入推送；任务开始等过程信息可以只写主日志；
-- `ProcessRun`：保存一次外部脚本运行的进程与日志状态；
-- `LogObservation`：保存一次增量日志解析结果；
-- `ProcessScriptAdapter.start()`：建立日志基线并启动脚本；启动器替换 PID 时按同路径 exe 继续跟踪，并保留短暂启动切换窗口；
-- `ProcessScriptAdapter.poll()`：读取新增日志并检查脚本进程；
-- `ProcessScriptAdapter.stop()`：停止本次 AutoGame 启动的脚本进程树；
-- `ProcessScriptAdapter.observe_logs()`：提供可由具体任务覆盖的日志观察入口。
+## 8. 桌面层与自动化调度
 
-脚本启动前只关闭可执行文件路径完全相同的旧实例，然后重新启动；其他目录下的同名进程不会被关闭。游戏进程由外部方式管理。
+- `desktop/app.py`：`DesktopBackend` 在后台线程运行 asyncio 事件循环，复用 `execute_task_batch()` 与 `build_session_report_sections()` 协调桌面单任务及批量运行；
+- `desktop/bridge.py`：`DesktopBridge` 为页面唯一 Python 接口，所有对 `TaskManager` 和配置的读取均经 `backend.call()` 切入后台线程保证线程安全；提供原生路径选择（`pick_path`）、电源动作立即取消（`cancel_power_action`）与 NAS WOL 探测（`get_wol_status`），任务历史日志按文件 `(mtime_ns, size)` 缓存避免高频轮询重复全量扫描；
+- `desktop/ui/`：`status_utils.js` 封装可独立测试的状态着色、WOL 唤醒时间预览和日志级别筛选逻辑；`app.js` 采用「概览 / 任务 / 计划 / 设置」四页极简架构，直连真实 `pywebview` API，采用防重入串行轮询，支持跟随系统/浅色/深色外观、实时 WOL 状态指示与自定义悬浮提示；
+- `scripts/create-shortcut.ps1` & `scripts/launch-desktop.vbs`：一键生成带 `autogame.ico` 图标的 Windows `.lnk` 快捷方式，经 `wscript.exe` 隐藏拉起 `.venv\Scripts\pythonw.exe main.py`，避免 `uv` 虚拟环境启动器弹出控制台黑窗，且修改源码后无需重新打包；
+- `automation/scheduler.py`：调用 `scripts/register-autogame-task.ps1` 管理 Windows 计划任务，原子写入 `schedule.json` 与 `schedule-override.yaml`；
+- `automation/wol_sync.py`：自动探测本机物理有线/无线网卡 MAC、IP 与子网广播地址，向 NAS WOL 服务同步计划时间并上报运行/关机/取消事件。
 
-### 6.3 MAA
+## 9. NAS WOL 子服务（`wol/`）
 
-`MaaAdapter` 固定以下规则：
+`wol/` 保持零第三方依赖以便独立构建极简 Docker 镜像：
 
-- 启动用户配置的 `MAA.exe`；
-- 只读取脚本目录下 `debug/gui.log`；
-- 只展示完成、跳过、出错、整轮完成和专精等级信息；
-- 清除 MAA 自带日志前缀并合并跨行专精信息；
-- “任务出错”以 `[ERR]` INFO 日志展示，不改变任务结果；
-- 检测“任务已全部完成”后立即完成；
-- 完成标记缺失或脚本异常退出时标记失败。
+- `wake.py`：MAC 校验、102 字节魔术包构造、多广播地址容错发送与跨日回绕时间计算；
+- `probe.py`：纯标准库二层 ARP（`AF_PACKET`）、ICMP Echo 与 TCP 端口综合在线探测；
+- `store.py`：`WolStateStore` 基于 `copy.deepcopy` 与原子文件替换持久化状态，并提供轻量 `read_scheduler_view()` 供每秒调度零拷贝读取；
+- `service.py`：`WolService` 维护 `offline / waking / online / shutting_down` 状态机、后台上线与离线校验线程，并将单次事件的网络信息、状态变更与历史记录合并为单次原子落盘；
+- `http_api.py` & `server.py`：多线程 HTTP 服务、可选 `X-WOL-Token` 鉴权与响应式 PWA 前端托管。
 
-### 6.4 MaaEnd
+## 10. 新增任务规则
 
-`MaaEndAdapter` 固定以下规则：
-
-- 不启动或管理终末地进程；
-- 启动用户配置的 `MaaEnd.exe`；已有实例先安全关闭再重新启动，没有实例时直接启动；
-- 读取任务列表日志、当前 `debug/maafw.log` 和轮转备份 `debug/maafw.bak.*.log`；部分版本的框架日志位于 `debug/cpp-algo/debug/`，同样读取当前日志和轮转备份；
-- `observe_logs()` 将任务事件和物资过程转换为中文展示日志；
-- 按日志时间整理轮转文件，识别前段业务任务的终态事件；
-- 前段业务任务全部进入终态后完成；`self-stop` 和手动停止不再单独影响任务结果；
-- 不单独解析手动停止；连续 5 分钟没有有效业务日志时判定本轮失败。
-
-### 6.5 森空岛
-
-- `SkylandSignAdapter`：把内置签到转换为统一任务结果，并把每条成功、今日已签到或失败的角色结果写入任务日志；
-- `run_sign_in()`：读取全部账号并执行多账号签到；
-- `SignInResult`：保存总体成功状态和通知消息；
-- `SkylandClient`：使用手机号密码或通行证 Token 换取凭据、读取绑定角色并调用签到接口；
-- `SkylandClient.sign_all()`：签到当前账号全部支持角色；
-- `TokenStore.load()`：在未配置手机号密码时，优先读取 `TOKEN` 环境变量，否则读取本地文件；
-- `TokenStore.save()`：保存去重后的 Token；
-- `TokenStore.is_configured()`：判断 Token 是否存在；
-- `TokenStore.parse()`：解析网页账号 JSON 或纯 Token；
-- `get_d_id()`：生成森空岛接口需要的设备标识。
-
-森空岛业务不再直接访问项目根目录，也不负责调度状态。
-
-## 7. 运行能力
-
-### 7.1 `autogame/runtime/process.py`
-
-- `ProcessHandle`：保存 PID、进程名、创建时间、进程归属、是否重启旧实例和实际 exe 路径；
-- `find_processes()`：按名称查找进程，可进一步要求可执行文件路径完全匹配；
-- `process_is_running()`：同时校验 PID、名称、创建时间和实际 exe 路径；启动器替换 PID 时按同路径接管；
-- `start_process()`：按策略关闭同路径旧实例，启动 exe 或快捷方式并验证目标进程；
-
-### 7.2 `autogame/runtime/volume.py`
-
-- `RuntimeMuteController`：在 Windows 自动化会话开始时保存默认播放设备的静音状态并静音，会话完成、失败、超时或异常退出后恢复原状态；音频接口不可用时只记录警告，不阻止任务执行。
-- `start_process_async()`：在线程池执行进程启动；
-- `stop_process_tree()`：只停止本次 AutoGame 拥有的进程树。
-
-### 7.3 `autogame/runtime/log_reader.py`
-
-- `IncrementalLogReader`：根据文件偏移读取一个或多个日志模式；
-- `prime()`：记录当前文件末尾，避免读取历史任务结果；
-- `read_lines()`：返回基线之后新增的完整日志行。
-
-### 7.4 `autogame/runtime/state_store.py`
-
-- `StateStore`：管理 `data/state.json`；
-- `load()`：读取有效任务成功时间；
-- `record_success()`：加锁、合并并原子保存成功时间。
-
-### 7.5 `autogame/runtime/execution_lock.py`
-
-- `ExecutionLock`：创建具名跨进程文件锁；
-- `ExecutionLock.acquire()`：立即尝试获取锁，冲突时返回 `None`；
-- `ExecutionLease`：表示当前持有的锁；
-- `ExecutionLease.release()`：安全释放锁。
-
-锁分为：
-
-- `automation-instance`：防止两个自动化会话同时运行；
-- `task-{name}`：防止桌面和自动化重复启动同一任务。
-
-### 7.6 `autogame/runtime/power.py`
-
-- `PowerController`：封装 Windows 电源操作；
-- `PowerController.execute()`：异步等待配置延迟并执行关机、睡眠、休眠或不操作。
-
-## 8. 桌面层
-
-### 8.1 `autogame/desktop/app.py`
-
-- `DesktopBackend`：在独立线程中运行任务监控事件循环；
-- `DesktopBackend.start()`：启动后台事件循环；
-- `DesktopBackend.call()`：在线程安全的前提下调用同步管理方法；
-- `DesktopBackend.submit()`：提交异步任务；
-- `DesktopBackend.stop()`：停止监控和当前进程拥有的任务；
-- `run_desktop_app()`：创建 pywebview 窗口并管理完整桌面生命周期。
-
-### 8.2 `autogame/desktop/bridge.py`
-
-`DesktopBridge` 是页面唯一能调用的 Python 接口：
-
-- `get_status()`：读取状态；
-- `run_task()`：手动或强制运行任务；
-- `update_task_config()`：保存任务配置；
-- `update_system_config()`：保存系统配置并保护 SendKey；
-- `reload_config()`：重载配置；
-- `get_recent_logs()`：读取近期项目日志。
-
-页面通过 `window.pywebview.api` 调用这些方法，不经过 HTTP、端口或 Webhook。
-
-## 9. 自动化层
-
-### `autogame/automation/runner.py`
-
-- `AutomationRunner`：负责一次无界面自动化会话；
-- `AutomationRunner.run()`：获取实例锁、按每日额度及任务顺序启动任务、应用任务延迟、处理分钟级超时、汇总通知，并在有任务时按配置执行完成动作；
-- `run_automation()`：创建并运行自动化会话；`force=True` 不会绕过每日成功次数，`server_chan=True` 强制推送 Server 酱。
-
-自动化层只负责策略，任务启动和状态变化仍由 `TaskManager` 完成。
-
-## 10. 日志和通知
-
-### `autogame/logger.py`
-
-- `configure_logging()`：配置控制台、主日志、通知日志、标准日志转发和七日保留；
-- `mlog`：项目主日志对象；
-- `notify_logger`：独立通知日志对象。
-- `get_task_logger()`：以任务名作为 component 创建任务日志对象。
-
-日志文件：
-
-```text
-logs/YYYY-MM-DD.log
-logs/notify-YYYY-MM-DD.log
-```
-
-### `autogame/notify.py`
-
-- `clear_report()`：开始自动化会话前清空旧报告；
-- `report()`：追加一段任务报告；
-- `report_sections()`：批量登记多个 Markdown 代码块并只写一条主日志；
-- `build_push_payload()`：生成 Server 酱实际接收的标题和 Markdown 分块正文；
-- `push_wechat()`：通过 Server 酱发送本次会话报告。
-
-自动化通知的第一个代码块是任务总结，按保存顺序列出本轮执行结果和用时，并把任务详情中的 `[ERR]` 数量备注在对应任务后；当期次数已用完的任务标为“当期次数已满”、禁用任务标为“已关闭”。总用时和完成后动作也位于该代码块末尾。之后每个实际执行的任务各使用一个独立代码块展示业务详情，过程性的“任务开始”不进入通知。任务与会话用时统一显示为“分钟 + 秒”。
-
-SendKey 不会出现在桌面状态、普通日志或页面响应中。
-
-## 11. 新增任务规则
-
-### 外部脚本任务
-
-1. 在 `autogame/tasks/` 新增任务文件；任务公共实现放在 `autogame/tasks/core/`；复杂任务使用自己的子目录；
-2. 复用 `ProcessScriptAdapter` 并声明固定进程和日志规则；
-3. 在 `registry.py` 注册任务工厂；
-4. 在 `examples/config.example.yaml` 增加用户需要填写的最少字段；
-5. 增加启动、日志、退出和失败测试。
-
-### 内置业务任务
-
-业务较小时可以使用单文件；需要 HTTP、认证或本地数据时建立任务子目录，并拆分：
-
-```text
-adapter.py       # 生命周期
-service.py       # 业务流程
-client.py        # 外部接口
-token_store.py   # 本地凭据
-```
-
-桌面、自动化和 `TaskManager` 不应增加任务名称分支；任务差异通过注册表和任务实现表达。
+1. 在 `autogame/tasks/` 新增任务实现（外部脚本复用 `ProcessScriptAdapter`，复杂内置任务建立子目录）；
+2. 在 `autogame/registry.py` 注册 `TaskDefinition`，声明适配器工厂、显示名、图标、每日额度、可选配置能力及完成后清理进程名；
+3. 在 `examples/config.example.yaml` 补充最少必填字段；
+4. 编写对应单元与回归测试。

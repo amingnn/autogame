@@ -1,0 +1,227 @@
+"use strict";
+
+(function attachStatusUtils(root) {
+  const stateLabels = {
+    disabled: "已禁用",
+    cooldown: "冷却中",
+    pending: "等待执行",
+    starting: "启动中",
+    running: "运行中",
+    completed: "已完成",
+    failed: "失败",
+    timed_out: "已超时",
+  };
+
+  function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>"]/g, (char) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+    }[char]));
+  }
+
+  function parseStatusDate(value) {
+    if (!value) return null;
+    if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+    const text = String(value).trim();
+    const local = text.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(.*)$/);
+    const normalized = local
+      ? `${local[1]}T${local[2]}${local[3] || "+08:00"}`
+      : text;
+    const date = new Date(normalized);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  const beijingFormatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+
+  function beijingDateParts(value = new Date()) {
+    const date = value instanceof Date ? value : parseStatusDate(value);
+    if (!date) return null;
+    const parts = beijingFormatter.formatToParts(date);
+    return Object.fromEntries(
+      parts
+        .filter((part) => part.type !== "literal")
+        .map((part) => [part.type, Number(part.value)]),
+    );
+  }
+
+  function beijingDayNumber(parts) {
+    return Math.floor(Date.UTC(parts.year, parts.month - 1, parts.day) / 86400000);
+  }
+
+  function formatStatusDateTime(value) {
+    const date = parseStatusDate(value);
+    const parts = beijingDateParts(date);
+    if (!parts) return "—";
+    const now = beijingDateParts(new Date());
+    const daysAgo = beijingDayNumber(now) - beijingDayNumber(parts);
+    const clock = `${String(parts.hour).padStart(2, "0")}:${String(parts.minute).padStart(2, "0")}`;
+    if (daysAgo === 0) return `今天 ${clock}`;
+    if (daysAgo === 1) return `昨天 ${clock}`;
+    if (daysAgo === 2) return `前天 ${clock}`;
+    return `${parts.month}月${parts.day}日 ${clock}`;
+  }
+
+  function formatElapsedHours(value) {
+    const date = parseStatusDate(value);
+    if (!date) return "—";
+    return `${Math.max(0, (Date.now() - date.getTime()) / 3600000).toFixed(1)} 小时`;
+  }
+
+  function taskResetHour(task) {
+    if (typeof task?.quota_reset_hour === "number") return task.quota_reset_hour;
+    return task?.name === "skyland_sign" ? 0 : 4;
+  }
+
+  function taskTimeStatusClass(task, value, now = new Date()) {
+    const timestamp = parseStatusDate(value);
+    if (!timestamp) return "status-gray";
+    const parts = beijingDateParts(timestamp);
+    const nowParts = beijingDateParts(now);
+    const daysAgo = beijingDayNumber(nowParts) - beijingDayNumber(parts);
+    const resetHour = taskResetHour(task);
+    if (resetHour === 0) {
+      if (daysAgo <= 0) return "status-green";
+      if (daysAgo === 1) return "status-blue";
+      if (daysAgo === 2) return "status-yellow";
+      return "status-red";
+    }
+    if (now - timestamp < 12 * 3600000) return "status-green";
+    const resets = daysAgo - Number(nowParts.hour < resetHour) + Number(parts.hour < resetHour);
+    if (resets < 3) return "status-blue";
+    if (resets < 5) return "status-yellow";
+    return "status-red";
+  }
+
+  function taskStatusPresentation(task, now = new Date()) {
+    const state = task.state || "pending";
+    const limit = Number(task.daily_success_limit || 0);
+    const count = Number(task.daily_success_count || 0);
+    const quotaFull = limit > 0 && count >= limit;
+
+    if (!task.enabled || state === "disabled") {
+      return { label: "已禁用", className: "status-gray" };
+    }
+    if (["failed", "timed_out"].includes(state)) {
+      return { label: stateLabels[state], className: "status-red" };
+    }
+    if (state === "starting") {
+      return { label: stateLabels.starting, className: "status-yellow" };
+    }
+    if (state === "running") {
+      return { label: stateLabels.running, className: "status-blue" };
+    }
+    if (quotaFull) {
+      return { label: "已完成", className: "status-green" };
+    }
+
+    const ageClass = taskTimeStatusClass(task, task.last_success_at, now);
+    if (ageClass === "status-green") return { label: "已运行", className: ageClass };
+    return {
+      label: "等待执行",
+      className: ageClass === "status-gray" ? "status-blue" : ageClass,
+    };
+  }
+
+  function taskTimeTooltip(task, fieldLabel) {
+    const resetHour = taskResetHour(task);
+    if (resetHour === 0) {
+      return `${fieldLabel}按北京时间：今天绿、昨天蓝、前天黄、更早红。无记录为灰色。`;
+    }
+    const clock = `${String(resetHour).padStart(2, "0")}:00`;
+    return `${fieldLabel}距今不足 12 小时为绿，满 12 小时转蓝。自记录时间起，经过第 3 个北京 ${clock} 转黄，第 5 个转红。无记录为灰色。`;
+  }
+
+  function taskStatusTooltip(task) {
+    return "次数已满显示绿色“已完成”。次数未满时，最近成功时间为绿色显示“已运行”，蓝、黄、红均显示“等待执行”。没有成功记录时为蓝色。\n"
+      + taskTimeTooltip(task, "最近成功时间")
+      + "\n启动中黄色，运行中蓝色，失败或超时红色，已禁用灰色。";
+  }
+
+  function taskRunDetailsTooltip() {
+    return "子任务开始或进行中为蓝色，成功为绿色，失败为红色，部分失败的阶段汇总为黄色，跳过或未执行为灰色。";
+  }
+
+  function subtaskStatusClass(message) {
+    const text = String(message || "");
+    if (/业务阶段完成.*(?:包含\s*[1-9]\d*\s*个子任务错误|子任务错误)/.test(text)) return "status-yellow";
+    if (/^\[ERR\]|(?:任务出错|任务失败|运行失败)/.test(text)) return "status-red";
+    if (/任务完成:|完成任务:|任务已全部完成/.test(text)) return "status-green";
+    if (/任务开始:|已进入运行中|等待任务完成/.test(text)) return "status-blue";
+    if (/跳过|未执行|次数已满/.test(text)) return "status-gray";
+    return "";
+  }
+
+  function taskQuotaTooltip(task) {
+    if (!task.daily_success_limit) return "";
+    const resetHour = taskResetHour(task);
+    const reset = `北京时间 ${String(resetHour).padStart(2, "0")}:00`;
+    return `每日成功次数；${reset} 刷新`;
+  }
+
+  function computeWolWakeTime(timeStr, leadMinutes = 5) {
+    const match = String(timeStr || "").trim().match(/^(\d{2}):(\d{2})$/);
+    if (!match) return "";
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (hour > 23 || minute > 59) return "";
+    const lead = Number.isFinite(Number(leadMinutes)) ? Math.max(0, Math.round(Number(leadMinutes))) : 5;
+    const total = (((hour * 60 + minute - lead) % 1440) + 1440) % 1440;
+    const wakeHour = String(Math.floor(total / 60)).padStart(2, "0");
+    const wakeMinute = String(total % 60).padStart(2, "0");
+    return `${wakeHour}:${wakeMinute}`;
+  }
+
+  const logLevelRanks = {
+    DEBUG: 10,
+    INFO: 20,
+    SUCCESS: 25,
+    WARN: 30,
+    WARNING: 30,
+    ERROR: 40,
+    CRITICAL: 50,
+  };
+
+  function filterLogEntries(entries, minLevel = "ALL") {
+    const threshold = logLevelRanks[String(minLevel || "ALL").toUpperCase()];
+    if (!threshold) return Array.isArray(entries) ? entries : [];
+    return (entries || []).filter((entry) => {
+      const rank = logLevelRanks[String(entry?.level || "INFO").toUpperCase()] ?? 20;
+      return rank >= threshold;
+    });
+  }
+
+  const exportsMap = {
+    stateLabels,
+    escapeHtml,
+    parseStatusDate,
+    beijingDateParts,
+    beijingDayNumber,
+    formatStatusDateTime,
+    formatElapsedHours,
+    taskTimeStatusClass,
+    taskStatusPresentation,
+    taskStatusTooltip,
+    taskTimeTooltip,
+    taskRunDetailsTooltip,
+    subtaskStatusClass,
+    taskQuotaTooltip,
+    computeWolWakeTime,
+    filterLogEntries,
+  };
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = exportsMap;
+  } else if (root) {
+    Object.assign(root, exportsMap);
+  }
+})(typeof globalThis !== "undefined" ? globalThis : window);

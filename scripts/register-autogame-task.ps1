@@ -93,8 +93,6 @@ if ($ConfigPath) {
 
 $uv = if ($UvPath -and (Test-Path $UvPath)) {
     $UvPath
-} elseif ($env:MY_ENV -and (Test-Path (Join-Path $env:MY_ENV 'uv\uv.exe'))) {
-    (Join-Path $env:MY_ENV 'uv\uv.exe')
 } else {
     (Get-Command uv -ErrorAction Stop).Source
 }
@@ -120,13 +118,13 @@ if ($existing -and [string]::IsNullOrWhiteSpace($TimesCsv)) {
 
 $action = New-ScheduledTaskAction `
     -Execute $uv `
-    -Argument "run python main.py -a -f -s" `
+    -Argument "run python main.py -a -s" `
     -WorkingDirectory $ProjectDir
 
 if ($null -ne $existing) {
     # 已存在任务时更新执行入口和触发时间，保留账户和其他设置。
     Set-ScheduledTask -TaskName $TaskName -TaskPath '\' -Action $action -Trigger $triggers | Out-Null
-    Write-Output ("已更新 {0}：每日 {1} 执行 python main.py -a -f -s。" -f $TaskName, ($times -join ', '))
+    Write-Output ("已更新 {0}：每日 {1} 执行 python main.py -a -s。" -f $TaskName, ($times -join ', '))
     exit 0
 }
 
@@ -138,19 +136,19 @@ $settings = New-ScheduledTaskSettingsSet `
     -ExecutionTimeLimit (New-TimeSpan -Hours 2) `
     -RestartCount 3 `
     -RestartInterval (New-TimeSpan -Minutes 1) `
-    -MultipleInstances IgnoreNew
+    -MultipleInstances StopExisting
 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal `
     -UserId $currentUser `
     -LogonType Interactive `
     -RunLevel Limited
-$task = New-ScheduledTask `
+Register-ScheduledTask `
+    -TaskName $TaskName `
+    -TaskPath '\' `
     -Action $action `
     -Trigger $triggers `
     -Settings $settings `
     -Principal $principal `
-    -Description ("Run AutoGame daily at {0}, waking the computer if asleep." -f ($times -join ', '))
-$xml = $task | Export-ScheduledTask
-$xml = $xml -replace '<MultipleInstancesPolicy>[^<]+</MultipleInstancesPolicy>', '<MultipleInstancesPolicy>StopExisting</MultipleInstancesPolicy>'
-Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -Xml $xml -Force | Out-Null
-Write-Output ("已创建 {0}：每日 {1} 执行 python main.py -a -f -s。" -f $TaskName, ($times -join ', '))
+    -Description ("Run AutoGame daily at {0}, waking the computer if asleep." -f ($times -join ', ')) `
+    -Force | Out-Null
+Write-Output ("已创建 {0}：每日 {1} 执行 python main.py -a -s。" -f $TaskName, ($times -join ', '))

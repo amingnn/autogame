@@ -1,425 +1,726 @@
-const stateLabels = {
-  disabled: "已禁用",
-  cooldown: "冷却中",
-  pending: "等待执行",
-  starting: "启动中",
-  running: "运行中",
-  completed: "已完成",
-  failed: "失败",
-  timed_out: "已超时",
-};
+const STORAGE_THEME_KEY = "autogame.ui.theme";
 
-const taskDisplayNames = {
-  skyland_sign: "森空岛签到",
-  maa: "MAA",
-  maaend: "MaaEnd",
-};
-
-const taskIconSources = {
-  skyland_sign: "assets/skland-task-icon.svg",
-  maa: "assets/maa-logo.png",
-  maaend: "assets/maaend-logo.png",
-};
-
-const previewState = {
-  status: "idle",
-  generated_at: new Date().toISOString(),
-  config_revision: "preview",
-  progress: { completed: 1, total: 3, percent: 33.3 },
-  system: {
-    log_level: "INFO",
-    automation_start_delay_seconds: 10,
-    completion_action_delay_seconds: 60,
-    automation_timeout_minutes: 40,
-    stop_processes_after_completion: true,
-    completion_action: "hibernate",
-    mute_during_automation: true,
-    server_chan_enabled: false,
-    server_chan_key_configured: true,
-  },
-  tasks: [
-    {
-      name: "skyland_sign",
-      state: "completed",
-      enabled: true,
-      daily_success_count: 1,
-      daily_success_limit: 1,
-      daily_reset_at: null,
-      start_delay_seconds: 0,
-      script_path: "",
-      requires_script: false,
-      completion_description: "执行森空岛多账号签到并汇总结果。",
-      waiting_for_completion: false,
-      elapsed_seconds: 8.4,
-      last_success_at: new Date(Date.now() - 3600000).toISOString(),
-      last_error: null,
-    },
-    {
-      name: "maa",
-      state: "pending",
-      enabled: true,
-      daily_success_count: 0,
-      daily_success_limit: 2,
-      daily_reset_at: null,
-      start_delay_seconds: 0,
-      script_path: "D:\\game\\MAA\\MAA.exe",
-      requires_script: true,
-      completion_description: "启动 MAA，监听任务日志并等待脚本完成。",
-      waiting_for_completion: false,
-      elapsed_seconds: null,
-      last_success_at: null,
-      last_error: null,
-    },
-    {
-      name: "maaend",
-      state: "cooldown",
-      enabled: true,
-      daily_success_count: 2,
-      daily_success_limit: 2,
-      daily_reset_at: null,
-      start_delay_seconds: 0,
-      script_path: "D:\\game\\MaaEnd\\MaaEnd.exe",
-      failure_timeout_minutes: 15,
-      requires_script: true,
-      completion_description: "启动 MaaEnd 并监听终末地任务日志。",
-      waiting_for_completion: false,
-      elapsed_seconds: null,
-      last_success_at: new Date(Date.now() - 7200000).toISOString(),
-      last_error: null,
-    },
-  ],
-};
-
-const previewLogs = [
-  "2026-11-15 20:18:19.920 | INFO     | skyland_sign | 任务开始，任务类型：skyland_sign",
-  "2026-11-15 20:18:20.120 | INFO     | skyland_sign | 多账号签到完成",
-  "2026-11-15 20:17:41.980 | INFO     | maa | 任务开始，任务类型：maa",
-  "2026-11-15 20:17:42.138 | INFO     | maa | 已进入运行中，等待任务完成",
-  "2026-11-15 20:16:21.142 | DEBUG    | maaend | 当期成功次数已达上限，跳过执行",
-];
-
-const previewConfigOptions = [
-  { path: "system.log_level", label: "日志级别", value: "INFO", type: "string" },
-  { path: "system.automation_timeout_minutes", label: "自动化超时（分钟）", value: 40, type: "number" },
-  { path: "system.automation_start_delay_seconds", label: "启动前等待（秒）", value: 10, type: "number" },
-  { path: "system.task_execution_mode", label: "任务执行方式", value: "parallel", type: "string" },
-  { path: "system.completion_action", label: "完成后动作", value: "hibernate", type: "string" },
-  { path: "system.stop_processes_after_completion", label: "完成后停止进程", value: true, type: "boolean" },
-  { path: "system.completion_action_delay_seconds", label: "完成后动作延时（秒）", value: 60, type: "number" },
-  { path: "system.mute_during_automation", label: "运行时静音", value: true, type: "boolean" },
-  { path: "system.server_chan_enabled", label: "Server 酱通知", value: false, type: "boolean" },
-  { path: "system.server_chan_key", label: "Server 酱 Key", value: "********", type: "string", sensitive: true },
-];
-
-const previewScheduleConfig = {
-  enabled: true,
-  times: ["08:00"],
-  program: "D:\\project\\autogame\\main.py",
-  arguments: "-a -f -s",
-  working_directory: "D:\\project\\autogame",
-  wake_to_run: true,
-  run_on_battery: true,
-  execution_limit_hours: 2,
-  multiple_instances: "IgnoreNew",
-  config_overrides: [],
-  current_config_options: previewConfigOptions,
-  wol_sync: {
-    enabled: false,
-    url: "",
-    lead_minutes: 5,
-    token: "",
-    token_configured: false,
-  },
+const ICONS = {
+  play: '<svg class="ui-icon ui-icon-fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 5.5 18.5 12 7.5 18.5Z" /></svg>',
+  pause: '<svg class="ui-icon ui-icon-fill" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5.5" width="4" height="13" rx="1" /><rect x="13.5" y="5.5" width="4" height="13" rx="1" /></svg>',
+  stop: '<svg class="ui-icon ui-icon-fill" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>',
+  grip: '<svg class="ui-icon ui-icon-fill" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.15" /><circle cx="10.5" cy="3.5" r="1.15" /><circle cx="5.5" cy="8" r="1.15" /><circle cx="10.5" cy="8" r="1.15" /><circle cx="5.5" cy="12.5" r="1.15" /><circle cx="10.5" cy="12.5" r="1.15" /></svg>',
+  chevron: '<svg class="ui-icon tsc-expand-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>',
+  folder: '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l1.8 2h9.2v8.2a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8Z" /><path d="M3.5 7.5V6.8A1.8 1.8 0 0 1 5.3 5h4l1.8 2.5" /></svg>',
+  close: '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" /></svg>',
+  eye: '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.2-5 9.5-5 9.5 5 9.5 5-3.2 5-9.5 5-9.5-5-9.5-5Z" /><circle cx="12" cy="12" r="2.2" /></svg>',
+  eyeOff: '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 4 16 16" /><path d="M10.6 6.2A10.8 10.8 0 0 1 12 6c6.3 0 9.5 6 9.5 6a17 17 0 0 1-3 3.8M6.3 6.4C3.8 8 2.5 12 2.5 12a17 17 0 0 0 5.2 4.8A10.5 10.5 0 0 0 12 18c1.1 0 2.1-.2 3-.5" /><path d="M9.8 9.8a3 3 0 0 0 4.4 4.4" /></svg>',
+  moon: '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 14.5A8.2 8.2 0 1 1 9.5 3.8a6.8 6.8 0 0 0 10.7 10.7Z" /></svg>',
+  sun: '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" /></svg>',
+  maximize: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5" /></svg>',
+  restore: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="8.5" width="10" height="10" rx="1.2" /><path d="M8.5 8.5V6.7A1.2 1.2 0 0 1 9.7 5.5h7.6a1.2 1.2 0 0 1 1.2 1.2v7.6a1.2 1.2 0 0 1-1.2 1.2h-1.8" /></svg>',
 };
 
 let currentState = null;
-let currentTaskName = null;
 let scheduledTimesCache = null;
 let scheduledTimesPromise = null;
-let previewMode = false;
+let wolTestInFlight = false;
+let themePreference = "system";
+const systemDarkQuery = window.matchMedia?.("(prefers-color-scheme: dark)") || null;
 let refreshTimer = null;
+let refreshInFlight = false;
+let disconnectToastShown = false;
+let toastTimer = null;
 let batchRunActive = false;
+
 let logsCleared = false;
+let logsAutoScroll = true;
+let logLevelFilter = "ALL";
+let activeLogTab = "session";
+let userSelectedLogTab = false;
+let latestSessionLogLines = [];
+let taskLogHistory = {};
+let renderedLogsKey = "";
+let renderedOverviewKey = "";
+let renderedTaskSwitchKey = "";
+let renderedLogTabsKey = "";
+let renderedBatchButtonKey = null;
+
 let settingsDirty = false;
-let taskConfigDirty = false;
 let scheduleDirty = false;
+const dirtyTasks = new Set();
+const expandedTaskNames = new Set();
 const autosaveTimers = new Map();
 const autosaveInFlight = new Map();
 let systemEditVersion = 0;
-let taskEditVersion = 0;
 let scheduleEditVersion = 0;
+const taskEditVersions = new Map();
 let completionActionBeforeOnce = null;
-const taskConfigOpenByName = {};
-let taskLogHistory = {};
-const lastRunScrollPositions = {};
-const detailScrollPositions = {};
 let currentConfigOptions = [];
+
 let draggedTaskName = null;
-let renderedTaskTableKey = null;
-let renderedTaskDetailKey = null;
 let taskDragPointerId = null;
 let taskDragOriginY = 0;
 let taskDragActive = false;
-let renderedBatchButtonKey = null;
+
+function readStorage(key) {
+  try { return window.localStorage.getItem(key); } catch { return null; }
+}
+
+function writeStorage(key, value) {
+  try { window.localStorage.setItem(key, String(value)); } catch {}
+}
 
 function hasDesktopApi() {
   return Boolean(window.pywebview?.api);
 }
 
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>\"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[char]));
-}
-
-function parseStatusDate(value) {
-  if (!value) return null;
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
-  const text = String(value).trim();
-  const local = text.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(.*)$/);
-  const normalized = local
-    ? `${local[1]}T${local[2]}${local[3] || "+08:00"}`
-    : text;
-  const date = new Date(normalized);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-const beijingFormatter = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-});
-
-function beijingDateParts(value = new Date()) {
-  const date = value instanceof Date ? value : parseStatusDate(value);
-  if (!date) return null;
-  const parts = beijingFormatter.formatToParts(date);
-  return Object.fromEntries(parts.filter((part) => part.type !== "literal").map((part) => [part.type, Number(part.value)]));
-}
-
-function beijingDayNumber(parts) {
-  return Math.floor(Date.UTC(parts.year, parts.month - 1, parts.day) / 86400000);
-}
-
-function formatStatusDateTime(value) {
-  const date = parseStatusDate(value);
-  const parts = beijingDateParts(date);
-  if (!parts) return "—";
-  const now = beijingDateParts(new Date());
-  const daysAgo = beijingDayNumber(now) - beijingDayNumber(parts);
-  const clock = `${String(parts.hour).padStart(2, "0")}:${String(parts.minute).padStart(2, "0")}`;
-  if (daysAgo === 0) return `今天 ${clock}`;
-  if (daysAgo === 1) return `昨天 ${clock}`;
-  if (daysAgo === 2) return `前天 ${clock}`;
-  return `${parts.month}月${parts.day}日 ${clock}`;
-}
-
-function formatElapsedHours(value) {
-  const date = parseStatusDate(value);
-  if (!date) return "—";
-  return `${Math.max(0, (Date.now() - date.getTime()) / 3600000).toFixed(1)} 小时`;
-}
-
-function taskTimeStatusClass(task, value, now = new Date()) {
-  const timestamp = parseStatusDate(value);
-  if (!timestamp) return "status-gray";
-  const parts = beijingDateParts(timestamp);
-  const nowParts = beijingDateParts(now);
-  const daysAgo = beijingDayNumber(nowParts) - beijingDayNumber(parts);
-  if (task.name === "skyland_sign") {
-    if (daysAgo <= 0) return "status-green";
-    if (daysAgo === 1) return "status-blue";
-    if (daysAgo === 2) return "status-yellow";
-    return "status-red";
+function renderWolConnectivity(info) {
+  const badge = document.getElementById("wolConnBadge");
+  const text = document.getElementById("wolConnText");
+  if (!badge || !text) return;
+  const status = info?.status || "unconfigured";
+  badge.classList.remove("is-online", "is-offline", "is-testing");
+  if (status === "testing") {
+    badge.hidden = false;
+    badge.classList.add("is-testing");
+    text.textContent = "测试中…";
+    badge.dataset.tooltip = "";
+    return;
   }
-  if (now - timestamp < 12 * 3600000) return "status-green";
-  const resets = daysAgo - Number(nowParts.hour < 4) + Number(parts.hour < 4);
-  if (resets < 3) return "status-blue";
-  if (resets < 5) return "status-yellow";
-  return "status-red";
+  if (status === "online") {
+    badge.hidden = false;
+    badge.classList.add("is-online");
+    const latency = Number.isFinite(info?.latency_ms) ? ` · ${info.latency_ms}ms` : "";
+    text.textContent = `可达${latency}`;
+    badge.dataset.tooltip = info?.url ? `NAS WOL 服务正常（${info.url}）` : "NAS WOL 服务可达";
+    return;
+  }
+  if (status === "offline") {
+    badge.hidden = false;
+    badge.classList.add("is-offline");
+    text.textContent = "不可达";
+    badge.dataset.tooltip = info?.error || "无法连接 NAS WOL 服务";
+    return;
+  }
+  badge.hidden = true;
+  text.textContent = "";
+  badge.dataset.tooltip = "";
 }
 
-function taskStatusPresentation(task, now = new Date()) {
-  const state = task.state || "pending";
-  const limit = Number(task.daily_success_limit || 0);
-  const count = Number(task.daily_success_count || 0);
-  const quotaFull = limit > 0 && count >= limit;
-
-  if (!task.enabled || state === "disabled") {
-    return { label: "已禁用", className: "status-gray" };
+async function testWolConnectivity(silent = false) {
+  if (!hasDesktopApi() || wolTestInFlight) return;
+  const url = document.getElementById("scheduleWolUrl")?.value.trim() || "";
+  if (!url) {
+    renderWolConnectivity({ status: "unconfigured" });
+    if (!silent) showToast("请先填写 NAS WOL 服务地址", true);
+    return;
   }
-  if (["failed", "timed_out"].includes(state)) {
-    return { label: stateLabels[state], className: "status-red" };
+  const button = document.getElementById("testWolButton");
+  wolTestInFlight = true;
+  if (button && !silent) button.disabled = true;
+  if (!silent) renderWolConnectivity({ status: "testing" });
+  try {
+    const result = await callDesktop("get_wol_status", { url, enabled: true });
+    const info = result.data || {};
+    renderWolConnectivity(info);
+    if (!silent) {
+      if (info.online) {
+        const latency = Number.isFinite(info.latency_ms) ? `（${info.latency_ms}ms）` : "";
+        showToast(`NAS WOL 服务可达${latency}`);
+      } else {
+        showToast(`无法连接 NAS WOL 服务${info.error ? `：${info.error}` : ""}`, true);
+      }
+    }
+  } catch (error) {
+    renderWolConnectivity({ status: "offline", error: error.message });
+    if (!silent) showToast(error.message, true);
+  } finally {
+    wolTestInFlight = false;
+    if (button) button.disabled = false;
   }
-  if (state === "starting") {
-    return { label: stateLabels.starting, className: "status-yellow" };
-  }
-  if (state === "running") {
-    return { label: stateLabels.running, className: "status-blue" };
-  }
-  if (quotaFull) {
-    return { label: "已完成", className: "status-green" };
-  }
-
-  const ageClass = taskTimeStatusClass(task, task.last_success_at, now);
-  if (ageClass === "status-green") return { label: "已运行", className: ageClass };
-  return {
-    label: "等待执行",
-    className: ageClass === "status-gray" ? "status-blue" : ageClass,
-  };
-}
-
-function taskStatusTooltip(task) {
-  return "次数已满显示绿色“已完成”。次数未满时，最近成功时间为绿色显示“已运行”，蓝、黄、红均显示“等待执行”。没有成功记录时为蓝色。\n"
-    + taskTimeTooltip(task, "最近成功时间")
-    + "\n启动中黄色，运行中蓝色，失败或超时红色，已禁用灰色。";
-}
-
-function taskTimeTooltip(task, fieldLabel) {
-  if (task.name === "skyland_sign") {
-    return `${fieldLabel}按北京时间：今天绿、昨天蓝、前天黄、更早红。无记录为灰色。`;
-  }
-  return `${fieldLabel}距今不足 12 小时为绿，满 12 小时转蓝。自记录时间起，经过第 3 个北京 04:00 转黄，第 5 个转红。无记录为灰色。`;
-}
-
-function taskRunDetailsTooltip() {
-  return "子任务开始或进行中为蓝色，成功为绿色，失败为红色，部分失败的阶段汇总为黄色，跳过或未执行为灰色。";
-}
-
-function subtaskStatusClass(message) {
-  const text = String(message || "");
-  if (/业务阶段完成.*(?:包含\s*[1-9]\d*\s*个子任务错误|子任务错误)/.test(text)) return "status-yellow";
-  if (/^\[ERR\]|(?:任务出错|任务失败|运行失败)/.test(text)) return "status-red";
-  if (/任务完成:|完成任务:|任务已全部完成/.test(text)) return "status-green";
-  if (/任务开始:|已进入运行中|等待任务完成/.test(text)) return "status-blue";
-  if (/跳过|未执行|次数已满/.test(text)) return "status-gray";
-  return "";
-}
-
-function taskQuotaTooltip(task) {
-  if (!task.daily_success_limit) return "";
-  const reset = task.name === "skyland_sign" ? "北京时间 00:00" : "北京时间 04:00";
-  return `每日成功次数；${reset} 刷新`;
 }
 
 function showToast(message, error = false) {
   const box = document.getElementById("toast");
+  if (!box) return;
   box.textContent = message;
-  box.style.borderColor = error ? "#b66c67" : "#8d7769";
+  box.classList.toggle("is-error", Boolean(error));
   box.classList.add("visible");
-  setTimeout(() => box.classList.remove("visible"), 2600);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => box.classList.remove("visible"), 2600);
 }
 
 async function callDesktop(method, ...args) {
-  if (!hasDesktopApi()) throw new Error("当前为预览模式，桌面通信接口尚未连接");
+  if (!hasDesktopApi()) throw new Error("未连接到桌面服务，请通过桌面程序启动");
   const result = await window.pywebview.api[method](...args);
   if (!result?.ok) throw new Error(result?.error || "桌面操作失败");
   return result;
 }
 
-function taskDisplayName(name) {
-  return taskDisplayNames[name] || name;
+/* ===== Theme (System / Light / Dark) ===== */
+
+function resolveEffectiveTheme(preference) {
+  if (preference === "dark" || preference === "light") return preference;
+  return systemDarkQuery?.matches ? "dark" : "light";
 }
 
-function renderTaskIcon(name) {
-  const source = taskIconSources[name];
-  if (!source) return `<span>${escapeHtml(String(name).slice(0, 1).toUpperCase())}</span>`;
-  return `<img class="task-icon-image" src="${source}" alt="">`;
+function applyTheme(preference, persist = false) {
+  const normalized = ["system", "light", "dark"].includes(preference) ? preference : "system";
+  themePreference = normalized;
+  document.documentElement.dataset.theme = resolveEffectiveTheme(normalized);
+  document.querySelectorAll("[data-theme-option]").forEach((button) => {
+    const active = button.dataset.themeOption === normalized;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-checked", String(active));
+  });
+  if (persist) writeStorage(STORAGE_THEME_KEY, normalized);
 }
 
-function renderHelpIcon(message, className = "inline-help") {
-  return `<span class="${className}" tabindex="0" title="${escapeHtml(message)}" aria-label="${escapeHtml(message)}">?</span>`;
+systemDarkQuery?.addEventListener?.("change", () => {
+  if (themePreference === "system") {
+    document.documentElement.dataset.theme = resolveEffectiveTheme("system");
+  }
+});
+
+/* ===== Floating Tooltip ===== */
+
+let activeTooltipTarget = null;
+let tooltipShowTimer = null;
+
+function positionFloatingTooltip(target, tip) {
+  const rect = target.getBoundingClientRect();
+  const margin = 10;
+  const gap = 8;
+  tip.style.left = "0px";
+  tip.style.top = "0px";
+  const tipRect = tip.getBoundingClientRect();
+
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  left = Math.max(margin, Math.min(left, window.innerWidth - tipRect.width - margin));
+
+  let top = rect.top - tipRect.height - gap;
+  if (top < margin) {
+    top = Math.min(window.innerHeight - tipRect.height - margin, rect.bottom + gap);
+  }
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
 }
 
-function renderStatusBadgeContent(task) {
-  const status = taskStatusPresentation(task);
-  const hint = taskStatusTooltip(task);
-  return `${escapeHtml(status.label)}${renderHelpIcon(hint, "status-help")}`;
+function hideFloatingTooltip() {
+  clearTimeout(tooltipShowTimer);
+  activeTooltipTarget = null;
+  const tip = document.getElementById("floatingTooltip");
+  if (!tip) return;
+  tip.classList.remove("visible");
+  tip.hidden = true;
 }
 
-function renderStatusBadge(task) {
-  const status = taskStatusPresentation(task);
-  return `<span class="status-badge ${status.className}">${renderStatusBadgeContent(task)}</span>`;
+function showFloatingTooltip(target, immediate = false) {
+  const text = target?.dataset?.tooltip?.trim();
+  if (!text) { hideFloatingTooltip(); return; }
+  clearTimeout(tooltipShowTimer);
+  activeTooltipTarget = target;
+  const render = () => {
+    if (activeTooltipTarget !== target || !target.isConnected) return;
+    const tip = document.getElementById("floatingTooltip");
+    if (!tip) return;
+    tip.textContent = text;
+    tip.hidden = false;
+    positionFloatingTooltip(target, tip);
+    tip.classList.add("visible");
+  };
+  if (immediate) render();
+  else tooltipShowTimer = setTimeout(render, 70);
 }
 
-function renderSummary() {
-  const tasks = currentState?.tasks || [];
-  const running = tasks.filter((task) => ["starting", "running"].includes(task.state)).length;
-  if (currentState?.batch_running) batchRunActive = true;
-  else if (running === 0 && currentState?.status !== "running") batchRunActive = false;
-  renderBatchButton();
+document.addEventListener("pointerover", (event) => {
+  const target = event.target.closest?.("[data-tooltip]");
+  if (!target) return;
+  if (target !== activeTooltipTarget) showFloatingTooltip(target, false);
+});
+document.addEventListener("pointerout", (event) => {
+  if (!activeTooltipTarget) return;
+  const related = event.relatedTarget?.closest?.("[data-tooltip]");
+  if (related === activeTooltipTarget) return;
+  if (related) showFloatingTooltip(related, false);
+  else hideFloatingTooltip();
+});
+document.addEventListener("focusin", (event) => {
+  const target = event.target.closest?.("[data-tooltip]");
+  if (target) showFloatingTooltip(target, true);
+});
+document.addEventListener("focusout", (event) => {
+  if (activeTooltipTarget && event.target.closest?.("[data-tooltip]") === activeTooltipTarget) {
+    hideFloatingTooltip();
+  }
+});
+document.addEventListener("pointerdown", hideFloatingTooltip, true);
+window.addEventListener("scroll", hideFloatingTooltip, true);
+window.addEventListener("blur", hideFloatingTooltip);
+
+/* ===== Helpers ===== */
+
+function taskDisplayName(task) {
+  if (task && typeof task === "object") return task.display_name || task.name;
+  return String(task ?? "");
 }
+
+function renderTaskIcon(task) {
+  const source = task?.icon || "";
+  if (!source) return `<span>${escapeHtml(String(task?.name || "").slice(0, 1).toUpperCase())}</span>`;
+  return `<img class="task-icon-image" src="${escapeHtml(source)}" alt="">`;
+}
+
+function renderHelpIcon(message, className = "field-help") {
+  if (!message) return "";
+  return `<span class="${className}" tabindex="0" data-tooltip="${escapeHtml(message)}" aria-label="${escapeHtml(message)}">?</span>`;
+}
+
+function nextScheduledLabel() {
+  if (!scheduledTimesCache?.enabled || !scheduledTimesCache.times?.length) return "";
+  const nowParts = beijingDateParts(new Date());
+  if (!nowParts) return "";
+  const nowMinutes = nowParts.hour * 60 + nowParts.minute;
+  const valid = scheduledTimesCache.times
+    .map((t) => String(t || "").trim())
+    .filter((t) => /^\d{2}:\d{2}$/.test(t))
+    .sort();
+  if (!valid.length) return "";
+  const upcoming = valid.find((t) => {
+    const [h, m] = t.split(":").map(Number);
+    return h * 60 + m > nowMinutes;
+  });
+  return upcoming ? `下次计划 ${upcoming}` : `明日计划 ${valid[0]}`;
+}
+
+/* ===== Page 1: Overview Rendering ===== */
 
 function renderBatchButton() {
   const button = document.getElementById("topRunButton");
   if (!button) return;
   const stopping = batchRunActive;
-  const label = stopping ? "■ 全部停止" : "▶ 全部运行";
-  button.classList.toggle("primary-button", !stopping);
-  button.classList.toggle("stop-button", stopping);
-  const hint = stopping
-    ? "停止全部运行中的任务。"
-    : "只启动次数未达标的任务";
-  const renderKey = `${stopping}:${label}:${hint}`;
+  const label = stopping ? "全部停止" : "全部运行";
+  const hint = stopping ? "停止全部运行中的任务" : "只启动次数未达标的任务";
+  const renderKey = `${stopping}:${label}`;
   if (renderedBatchButtonKey === renderKey) return;
   renderedBatchButtonKey = renderKey;
-  button.innerHTML = `<span>${label}</span>${renderHelpIcon(hint)}`;
-  button.querySelector(".inline-help")?.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-  });
-  button.title = hint;
-  button.setAttribute("aria-label", `${label}。${hint}`);
+  button.classList.toggle("primary-button", !stopping);
+  button.classList.toggle("stop-button", stopping);
+  button.innerHTML = `${stopping ? ICONS.stop : ICONS.play}<span>${label}</span>`;
+  button.dataset.tooltip = hint;
+  button.setAttribute("aria-label", `${label}，${hint}`);
 }
 
-function renderTaskTable() {
-  if (draggedTaskName) return;
-  const body = document.getElementById("taskTable");
+function renderOverviewSummary() {
+  const tasks = currentState?.tasks || [];
+  const enabledTasks = tasks.filter((task) => task.enabled);
+  const runningCount = tasks.filter((task) => ["starting", "running"].includes(task.state)).length;
+  const failedCount = enabledTasks.filter((task) => ["failed", "timed_out"].includes(task.state)).length;
+  const doneCount = enabledTasks.filter((task) => {
+    const limit = Number(task.daily_success_limit || 0);
+    return limit > 0 && Number(task.daily_success_count || 0) >= limit;
+  }).length;
+
+  if (currentState?.batch_running) batchRunActive = true;
+  else if (runningCount === 0 && currentState?.status !== "running") batchRunActive = false;
+  renderBatchButton();
+
+  const cancelPowerButton = document.getElementById("cancelPowerActionButton");
+  if (cancelPowerButton) {
+    cancelPowerButton.classList.toggle("is-active", Boolean(currentState?.power_pending));
+  }
+
+  const titleEl = document.getElementById("overviewSummaryTitle");
+  if (titleEl) {
+    if (!tasks.length) {
+      titleEl.textContent = "概览";
+    } else if (runningCount > 0) {
+      titleEl.textContent = `运行中 · ${runningCount} / ${enabledTasks.length || tasks.length}`;
+    } else if (failedCount > 0) {
+      titleEl.textContent = `今日 ${doneCount} / ${enabledTasks.length} · ${failedCount} 项异常`;
+    } else if (enabledTasks.length === 0) {
+      titleEl.textContent = "未启用任务";
+    } else if (doneCount === enabledTasks.length) {
+      titleEl.textContent = `今日全部完成 · ${doneCount} / ${enabledTasks.length}`;
+    } else {
+      titleEl.textContent = `今日进度 · ${doneCount} / ${enabledTasks.length}`;
+    }
+  }
+
+  const metaEl = document.getElementById("overviewSummaryMeta");
+  if (metaEl) {
+    const nextText = nextScheduledLabel();
+    metaEl.textContent = nextText;
+    metaEl.hidden = !nextText;
+  }
+}
+
+function renderOverviewTaskGrid() {
+  const grid = document.getElementById("overviewTaskGrid");
+  if (!grid) return;
   const tasks = currentState?.tasks || [];
   const renderKey = JSON.stringify([
-    currentTaskName,
+    activeLogTab,
+    tasks.map((task) => {
+      const latestRun = latestTaskRun(task.name);
+      return [
+        task.name,
+        task.state,
+        task.enabled,
+        task.daily_success_count,
+        task.daily_success_limit,
+        task.last_success_at,
+        latestRun?.finalEntry?.message || "",
+        taskStatusPresentation(task).label,
+        taskStatusPresentation(task).className,
+      ];
+    }),
+  ]);
+  if (renderKey === renderedOverviewKey) return;
+  renderedOverviewKey = renderKey;
+
+  if (!tasks.length) {
+    grid.innerHTML = "";
+    return;
+  }
+
+  grid.innerHTML = tasks.map((task) => {
+    const status = taskStatusPresentation(task);
+    const isRunning = ["starting", "running"].includes(task.state);
+    const isSelected = activeLogTab === task.name;
+    const count = Number(task.daily_success_count || 0);
+    const limit = Number(task.daily_success_limit || 0);
+    const quotaText = limit > 0 ? `${count} / ${limit}` : "—";
+    const quotaClass = limit > 0 ? (count >= limit ? "status-green" : "status-yellow") : "status-gray";
+    const quotaPercent = limit > 0 ? Math.min(100, Math.round((count / limit) * 100)) : 0;
+
+    const intervalText = formatElapsedHours(task.last_success_at);
+    const intervalClass = taskTimeStatusClass(task, task.last_success_at);
+    const lastSuccessText = formatStatusDateTime(task.last_success_at);
+    const lastSuccessClass = taskTimeStatusClass(task, task.last_success_at);
+
+    const latestRun = latestTaskRun(task.name);
+    const summaryText = latestRun?.finalEntry?.message || "—";
+    const summaryClass = latestRun?.finalEntry ? subtaskStatusClass(summaryText) : "";
+    const runHint = isRunning ? "暂停当前任务" : "无论次数是否达标均启动";
+
+    return `<article class="overview-task-card ${isSelected ? "is-selected" : ""} ${task.enabled ? "" : "is-disabled"}" data-select-log="${escapeHtml(task.name)}">
+      <div class="otc-head">
+        <div class="otc-identity">
+          <span class="task-icon">${renderTaskIcon(task)}</span>
+          <div class="otc-title-wrap">
+            <strong class="otc-title">${escapeHtml(taskDisplayName(task))}</strong>
+            <div class="otc-status-row">
+              <span class="status-inline ${status.className}"><i class="semantic-dot ${status.className}"></i>${escapeHtml(status.label)}</span>
+              ${renderHelpIcon(taskStatusTooltip(task))}
+            </div>
+          </div>
+        </div>
+        <button class="otc-run-button ${isRunning ? "is-running" : ""}" type="button" data-run-task="${escapeHtml(task.name)}" data-running="${isRunning}" data-tooltip="${escapeHtml(runHint)}" aria-label="${escapeHtml(taskDisplayName(task))}${isRunning ? "暂停" : "运行"}">
+          ${isRunning ? ICONS.pause : ICONS.play}
+        </button>
+      </div>
+
+      <div class="otc-quota">
+        <div class="otc-quota-row">
+          <span class="otc-quota-label">今日 ${escapeHtml(quotaText)}${renderHelpIcon(taskQuotaTooltip(task))}</span>
+          <span class="otc-interval"><i class="semantic-dot ${intervalClass}"></i>${escapeHtml(intervalText)}${renderHelpIcon(taskTimeTooltip(task, "执行间隔"))}</span>
+        </div>
+        <div class="quota-bar"><div class="quota-bar-fill ${quotaClass}" style="width:${quotaPercent}%"></div></div>
+      </div>
+
+      <div class="otc-meta-row">
+        <span>最近成功</span>
+        <span class="otc-meta-value"><i class="semantic-dot ${lastSuccessClass}"></i>${escapeHtml(lastSuccessText)}${renderHelpIcon(taskTimeTooltip(task, "最近成功时间"))}</span>
+      </div>
+
+      <div class="otc-last ${summaryClass}">${escapeHtml(summaryText)}</div>
+    </article>`;
+  }).join("");
+}
+
+/* ===== Unified Logs Viewer ===== */
+
+function setActiveLogTab(tab, explicit = true) {
+  if (explicit) userSelectedLogTab = true;
+  if (activeLogTab === tab) return;
+  activeLogTab = tab;
+  renderedLogsKey = "";
+  renderedOverviewKey = "";
+  renderOverviewTaskGrid();
+  renderLogSourceTabs();
+  renderActiveLogView();
+}
+
+function renderLogSourceTabs() {
+  const container = document.getElementById("logSourceTabs");
+  if (!container) return;
+  const tasks = currentState?.tasks || [];
+  const tabs = [
+    { id: "session", label: "本次会话" },
+    ...tasks.map((task) => ({ id: task.name, label: taskDisplayName(task) })),
+  ];
+  const key = JSON.stringify([activeLogTab, tabs]);
+  if (key !== renderedLogTabsKey) {
+    renderedLogTabsKey = key;
+    container.innerHTML = tabs.map((tab) => (
+      `<button class="segmented-tab ${tab.id === activeLogTab ? "active" : ""}" type="button" role="tab" aria-selected="${tab.id === activeLogTab}" data-log-tab="${escapeHtml(tab.id)}">${escapeHtml(tab.label)}</button>`
+    )).join("");
+  }
+
+  const isSession = activeLogTab === "session";
+  const levelFilter = document.getElementById("logLevelFilter");
+  const clearBtn = document.getElementById("clearLogsButton");
+  const helpIcon = document.getElementById("logSourceHelp");
+  if (levelFilter) levelFilter.hidden = !isSession;
+  if (clearBtn) clearBtn.hidden = !isSession;
+  if (helpIcon) {
+    helpIcon.hidden = isSession;
+    if (!isSession) {
+      const tip = taskRunDetailsTooltip();
+      helpIcon.dataset.tooltip = tip;
+      helpIcon.setAttribute("aria-label", tip);
+    }
+  }
+}
+
+function parseLogLine(line) {
+  const match = String(line).match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*\|\s*([A-Za-z]+)\s*\|\s*([^|]+?)\s*\|\s*(.*)$/);
+  if (!match) return { time: "", timestamp: "", level: "INFO", component: "", message: String(line) };
+  return { time: match[1].slice(11, 19), timestamp: match[1], level: match[2].toUpperCase(), component: match[3].trim(), message: match[4] };
+}
+
+function latestTaskRun(taskName) {
+  const entries = taskLogHistory[taskName] || [];
+  let lastStart = -1;
+  entries.forEach((entry, index) => {
+    if (/^任务开始[，,:：]\s*任务类型/.test(entry.message)) lastStart = index;
+  });
+  let runEntries = lastStart >= 0 ? entries.slice(lastStart) : entries.slice(-1);
+  if (lastStart >= 0) {
+    const terminalIndex = runEntries.findIndex((entry, index) => index > 0 && /^(?:任务完成，耗时 |任务失败[：:]|任务超时)/.test(entry.message));
+    if (terminalIndex >= 0) runEntries = runEntries.slice(0, terminalIndex + 1);
+  }
+  return runEntries.length
+    ? { startedAt: lastStart >= 0 ? entries[lastStart] : runEntries.at(-1), finalEntry: runEntries.at(-1), entries: runEntries }
+    : null;
+}
+
+function updatePinLogsButton() {
+  const button = document.getElementById("pinLogsButton");
+  if (!button) return;
+  button.classList.toggle("active", logsAutoScroll);
+  button.setAttribute("aria-pressed", String(logsAutoScroll));
+}
+
+function renderActiveLogView() {
+  const content = document.getElementById("logsContent");
+  if (!content) return;
+  renderLogSourceTabs();
+
+  if (activeLogTab === "session") {
+    const entries = filterLogEntries(latestSessionLogLines.map(parseLogLine), logLevelFilter);
+    const key = `session:${logLevelFilter}:${entries.length}:${entries.at(-1)?.timestamp || ""}:${entries.at(-1)?.message || ""}`;
+    if (key === renderedLogsKey) return;
+    renderedLogsKey = key;
+    if (!entries.length) {
+      content.innerHTML = '<div class="log-empty">—</div>';
+      return;
+    }
+    content.innerHTML = entries.map((entry) => {
+      const levelClass = `log-${entry.level.toLowerCase().replace(/[^a-z]/g, "")}`;
+      const componentTag = entry.component ? `<span class="log-component">${escapeHtml(entry.component)}</span>` : "";
+      return `<div class="log-line ${levelClass}"><time class="log-time">${escapeHtml(entry.time)}</time><span class="log-message">${componentTag}${escapeHtml(entry.message)}</span></div>`;
+    }).join("");
+  } else {
+    const run = latestTaskRun(activeLogTab);
+    const entries = run?.entries || [];
+    const key = `task:${activeLogTab}:${entries.length}:${entries.at(-1)?.timestamp || ""}:${entries.at(-1)?.message || ""}`;
+    if (key === renderedLogsKey) return;
+    renderedLogsKey = key;
+    if (!entries.length) {
+      content.innerHTML = '<div class="log-empty">—</div>';
+      return;
+    }
+    content.innerHTML = entries.map((entry) => {
+      const levelClass = `log-${entry.level.toLowerCase().replace(/[^a-z]/g, "")}`;
+      const statusClass = subtaskStatusClass(entry.message);
+      return `<div class="log-line ${levelClass}"><time class="log-time">${escapeHtml(entry.time)}</time><span class="log-message subtask-status ${statusClass}">${escapeHtml(entry.message)}</span></div>`;
+    }).join("");
+  }
+
+  if (logsAutoScroll) {
+    content.scrollTop = content.scrollHeight;
+  }
+}
+
+/* ===== Page 2: Tasks (cc-switch Style Cards) ===== */
+
+function buildTaskConfigSummary(task) {
+  const parts = [];
+  if (task.daily_success_limit) parts.push(`每日 ${task.daily_success_limit} 次`);
+  if (Number(task.start_delay_seconds || 0) > 0) parts.push(`延迟 ${task.start_delay_seconds} 秒`);
+  if (task.allow_failure_timeout) parts.push(`超时 ${task.failure_timeout_minutes ?? 15} 分钟`);
+  if (task.requires_script) parts.push(task.script_path || "未配置脚本路径");
+  if (task.name === "skyland_sign") {
+    parts.push(task.account_phone || (task.account_password_configured ? "已配置账号" : "使用缓存 Token"));
+  }
+  return parts.join(" · ");
+}
+
+function renderTaskCardConfigFields(task) {
+  const fields = [];
+  if (task.allow_custom_daily_limit) {
+    const hint = "只有成功完成才计入每日次数；失败或超时不计数。";
+    fields.push(`<div class="detail-field"><label><span>每日次数</span>${renderHelpIcon(hint)}</label><input type="number" min="1" step="1" data-field="daily_success_limit" value="${task.daily_success_limit ?? 2}"></div>`);
+  }
+  const delayHelp = "并行模式按任务顺序累计偏移，以整批开始时间为基准；串行模式等上一个任务完成后再计时。批次首个可运行任务立即启动。";
+  fields.push(`<div class="detail-field"><label><span>距上一个任务延迟（秒）</span>${renderHelpIcon(delayHelp)}</label><input type="number" min="0" max="86400" step="1" data-field="start_delay_seconds" value="${task.start_delay_seconds ?? 0}"></div>`);
+  if (task.allow_failure_timeout) {
+    const hint = "连续无有效业务日志达到该时长后，按超时失败结束本次运行。";
+    fields.push(`<div class="detail-field"><label><span>失败判定时长（分钟）</span>${renderHelpIcon(hint)}</label><input type="number" min="1" max="1440" step="1" data-field="failure_timeout_minutes" value="${task.failure_timeout_minutes ?? 15}"></div>`);
+  }
+  if (task.requires_script) {
+    const inputId = `taskScriptPath_${task.name}`;
+    fields.push(`<div class="detail-field full-field">
+      <label for="${escapeHtml(inputId)}">脚本 exe 路径</label>
+      <div class="input-action-wrap">
+        <input id="${escapeHtml(inputId)}" type="text" data-field="script_path" value="${escapeHtml(task.script_path || "")}">
+        <button class="field-icon-button" type="button" data-pick-target="${escapeHtml(inputId)}" data-pick-mode="file" data-tooltip="选择文件" aria-label="选择脚本路径">${ICONS.folder}</button>
+      </div>
+    </div>`);
+  }
+  if (task.name === "skyland_sign") {
+    fields.push(`<div class="detail-field"><label>森空岛手机号</label><input type="text" inputmode="tel" data-field="account_phone" value="${escapeHtml(task.account_phone || "")}"></div>`);
+    fields.push(`<div class="detail-field"><label>森空岛密码</label><input type="password" autocomplete="new-password" data-field="account_password" placeholder="${task.account_password_configured ? "已配置" : ""}"></div>`);
+  }
+  return `<div class="task-config-grid">${fields.join("")}</div>`;
+}
+
+function renderTaskSwitchList() {
+  if (draggedTaskName || dirtyTasks.size > 0) return;
+  const list = document.getElementById("taskSwitchList");
+  if (!list) return;
+  const tasks = currentState?.tasks || [];
+  const renderKey = JSON.stringify([
+    [...expandedTaskNames].sort(),
     tasks.map((task) => [
       task.name,
       task.state,
       task.enabled,
-      task.daily_success_count,
       task.daily_success_limit,
-      task.last_success_at,
-      taskStatusPresentation(task).label,
-      taskStatusPresentation(task).className,
+      task.start_delay_seconds,
+      task.failure_timeout_minutes,
+      task.script_path,
+      task.account_phone,
+      task.account_password_configured,
     ]),
   ]);
-  if (renderKey === renderedTaskTableKey) return;
-  renderedTaskTableKey = renderKey;
-  body.innerHTML = tasks.map((task) => {
-    const selected = task.name === currentTaskName ? "selected" : "";
-    const dailyCount = task.daily_success_limit
-      ? `<small class="task-daily-count ${task.daily_success_count >= task.daily_success_limit ? "status-green" : "status-yellow"}" title="${escapeHtml(taskQuotaTooltip(task))}">每日 ${task.daily_success_count}/${task.daily_success_limit} 次</small>`
-      : "";
-    return `<div class="task-item ${selected}" data-action="select" data-task="${escapeHtml(task.name)}" role="button" tabindex="0">
-      <span class="task-drag-handle" title="拖动调整任务顺序" aria-hidden="true">⠿</span>
-      <div class="task-item-main">
-        <span class="task-icon">${renderTaskIcon(task.name)}</span>
-        <div class="task-item-copy"><strong>${escapeHtml(taskDisplayName(task.name))}</strong>${dailyCount}</div>
+  if (renderKey === renderedTaskSwitchKey) return;
+  renderedTaskSwitchKey = renderKey;
+
+  if (!tasks.length) {
+    list.innerHTML = '<div class="log-empty">暂无任务</div>';
+    return;
+  }
+
+  list.innerHTML = tasks.map((task) => {
+    const expanded = expandedTaskNames.has(task.name);
+    const isRunning = ["starting", "running"].includes(task.state);
+    const runHint = isRunning ? "暂停当前任务" : "无论次数是否达标均启动";
+    return `<article class="task-switch-card ${expanded ? "is-expanded" : ""} ${task.enabled ? "" : "is-disabled"}" data-task="${escapeHtml(task.name)}">
+      <div class="tsc-header" data-toggle-expand="${escapeHtml(task.name)}">
+        <span class="task-drag-handle" data-tooltip="拖动调整顺序" aria-hidden="true">${ICONS.grip}</span>
+        <span class="task-icon">${renderTaskIcon(task)}</span>
+        <div class="tsc-info">
+          <div class="tsc-title-row">
+            <strong class="tsc-title">${escapeHtml(taskDisplayName(task))}</strong>
+          </div>
+          <div class="tsc-summary">${escapeHtml(buildTaskConfigSummary(task))}</div>
+        </div>
+        <div class="tsc-actions">
+          <button class="subtle-action-button ${isRunning ? "is-active" : ""}" type="button" data-run-task="${escapeHtml(task.name)}" data-running="${isRunning}" data-tooltip="${escapeHtml(runHint)}">
+            ${isRunning ? "暂停" : "运行"}
+          </button>
+          <label class="switch-field" data-tooltip="${task.enabled ? "已启用" : "已禁用"}">
+            <input type="checkbox" data-toggle-task="${escapeHtml(task.name)}" ${task.enabled ? "checked" : ""} aria-label="启用 ${escapeHtml(taskDisplayName(task))}">
+          </label>
+          ${ICONS.chevron}
+        </div>
       </div>
-      <div class="task-item-side">
-        ${renderStatusBadge(task)}
+      <div class="tsc-body">
+        ${renderTaskCardConfigFields(task)}
       </div>
-    </div>`;
-  }).join("") || `<div class="detail-empty">暂无任务</div>`;
+    </article>`;
+  }).join("");
+}
+
+async function saveTaskEnabledToggle(taskName, enabled) {
+  if (!hasDesktopApi()) return;
+  try {
+    await callDesktop("update_task_config", taskName, {
+      enabled: Boolean(enabled),
+      config_revision: currentState?.config_revision,
+    });
+    showToast(enabled ? "任务已启用" : "任务已禁用");
+    await refreshStatus();
+  } catch (error) {
+    showToast(error.message, true);
+    await refreshStatus();
+  }
+}
+
+async function saveTaskCard(taskName) {
+  const editVersion = taskEditVersions.get(taskName) || 0;
+  const task = (currentState?.tasks || []).find((item) => item.name === taskName);
+  const card = document.querySelector(`.task-switch-card[data-task="${CSS.escape(taskName)}"]`);
+  if (!task || !card || !hasDesktopApi()) return;
+
+  const patch = {
+    enabled: Boolean(card.querySelector(`[data-toggle-task]`)?.checked),
+    start_delay_seconds: Number(card.querySelector('[data-field="start_delay_seconds"]')?.value ?? 0),
+    config_revision: currentState.config_revision,
+  };
+  if (task.allow_custom_daily_limit) {
+    const el = card.querySelector('[data-field="daily_success_limit"]');
+    if (el) patch.daily_success_limit = Number(el.value);
+  }
+  if (task.allow_failure_timeout) {
+    const el = card.querySelector('[data-field="failure_timeout_minutes"]');
+    if (el) patch.failure_timeout_minutes = Number(el.value);
+  }
+  if (task.requires_script) {
+    const el = card.querySelector('[data-field="script_path"]');
+    if (el) patch.script_path = el.value.trim();
+  }
+  if (task.name === "skyland_sign") {
+    const phone = card.querySelector('[data-field="account_phone"]')?.value.trim() || "";
+    const password = card.querySelector('[data-field="account_password"]')?.value || "";
+    const account = { phone };
+    if (password) account.password = password;
+    patch.account = account;
+  }
+
+  try {
+    await callDesktop("update_task_config", task.name, patch);
+    showToast("任务配置已保存");
+    if ((taskEditVersions.get(taskName) || 0) === editVersion) {
+      dirtyTasks.delete(taskName);
+    }
+    await refreshStatus();
+  } catch (error) {
+    showToast(error.message, true);
+  }
 }
 
 async function persistTaskOrder(order) {
-  if (previewMode) {
-    showToast("预览模式不会保存任务顺序");
-    renderTaskTable();
+  if (!hasDesktopApi()) {
+    showToast("未连接到桌面服务，无法保存任务顺序", true);
+    renderTaskSwitchList();
     return;
   }
   try {
     const result = await callDesktop("update_task_order", order, currentState?.config_revision);
     currentState = { ...currentState, ...result.data };
+    renderedOverviewKey = "";
+    renderedTaskSwitchKey = "";
+    renderedLogTabsKey = "";
     renderAll();
     showToast("任务顺序已保存");
   } catch (error) {
@@ -428,141 +729,7 @@ async function persistTaskOrder(order) {
   }
 }
 
-function renderScriptForm(task) {
-  if (!task.requires_script) {
-    return "";
-  }
-  return `<div class="detail-field"><label>脚本 exe 路径</label><input id="scriptPath" value="${escapeHtml(task.script_path)}"></div>`;
-}
-
-function renderSkylandAccountForm(task) {
-  if (task.name !== "skyland_sign") return "";
-  return `<div class="detail-field"><label>森空岛手机号</label><input id="skylandPhone" inputmode="tel" value="${escapeHtml(task.account_phone || "")}"></div>
-    <div class="detail-field"><label>森空岛密码</label><input id="skylandPassword" type="password" autocomplete="new-password" placeholder="${task.account_password_configured ? "已配置" : ""}"></div>`;
-}
-
-function renderDailyQuotaForm(task) {
-  if (!["maa", "maaend"].includes(task.name)) return "";
-  const hint = "只有成功完成才计入每日次数；失败或超时不计数。";
-  return `<div class="detail-field"><label for="taskDailyLimit">每日次数 ${renderHelpIcon(hint, "field-help")}</label><input id="taskDailyLimit" type="number" min="1" step="1" value="${task.daily_success_limit ?? 2}"></div>`;
-}
-
-function renderStartDelayForm(task) {
-  const help = "并行模式按任务顺序累计偏移，以整批开始时间为基准；串行模式等上一个任务完成后再计时。批次首个可运行任务立即启动。";
-  return `<div class="detail-field"><label for="taskStartDelay">距上一个任务延迟（秒） <span class="field-help" tabindex="0" title="${help}" aria-label="启动延迟说明">?</span></label><input id="taskStartDelay" type="number" min="0" max="86400" step="1" value="${task.start_delay_seconds ?? 0}"></div>`;
-}
-
-function renderTaskDetails() {
-  if (taskConfigDirty) return;
-  const content = document.getElementById("detailContent");
-  if (content.dataset.taskName) {
-    detailScrollPositions[content.dataset.taskName] = content.scrollTop;
-  }
-  const previousLastRun = document.getElementById("lastRunContent");
-  if (previousLastRun) saveLastRunScroll(previousLastRun);
-  const task = (currentState?.tasks || []).find((item) => item.name === currentTaskName);
-  const title = document.getElementById("detailTitle");
-  if (!task) {
-    renderedTaskDetailKey = null;
-    title.textContent = "";
-    document.getElementById("detailStatus").hidden = true;
-    content.className = "detail-content detail-empty";
-    content.dataset.taskName = "";
-    content.textContent = "";
-    return;
-  }
-
-  title.textContent = taskDisplayName(task.name);
-  const isRunning = ["starting", "running"].includes(task.state);
-  const intervalText = formatElapsedHours(task.last_success_at);
-  const intervalClass = taskTimeStatusClass(task, task.last_success_at);
-  const lastSuccessText = formatStatusDateTime(task.last_success_at);
-  const lastSuccessClass = taskTimeStatusClass(task, task.last_success_at);
-  const latestRun = latestTaskRun(task.name);
-  const lastRunTimestamp = latestRun?.startedAt?.timestamp || task.started_at || task.finished_at;
-  const lastRunTime = formatStatusDateTime(lastRunTimestamp);
-  const lastRunClass = taskTimeStatusClass(task, lastRunTimestamp);
-  const detailKey = JSON.stringify([
-    task.name, task.state, task.enabled, task.daily_success_count, task.daily_success_limit,
-    task.start_delay_seconds, task.script_path, task.requires_script, task.failure_timeout_minutes,
-    task.account_phone, task.account_password_configured, task.last_success_at,
-    task.started_at, task.finished_at, task.completion_description,
-  ]);
-  const sameDetail = content.dataset.taskName === task.name && detailKey === renderedTaskDetailKey;
-  if (sameDetail) {
-    const interval = content.querySelector('[data-status-value="interval"]');
-    const lastSuccess = content.querySelector('[data-status-value="last-success"]');
-    if (interval) {
-      interval.textContent = intervalText;
-      interval.className = `status-value ${intervalClass}`;
-    }
-    if (lastSuccess) {
-      lastSuccess.textContent = lastSuccessText;
-      lastSuccess.className = `status-value ${lastSuccessClass}`;
-    }
-    const lastRun = content.querySelector("#lastRunTime");
-    if (lastRun) {
-      const latestRun = latestTaskRun(task.name);
-      const timestamp = latestRun?.startedAt?.timestamp || task.started_at || task.finished_at;
-      lastRun.textContent = formatStatusDateTime(timestamp);
-      lastRun.className = `status-value ${taskTimeStatusClass(task, timestamp)}`;
-    }
-    const status = document.getElementById("detailStatus");
-    const presentation = taskStatusPresentation(task);
-    status.className = `status-badge ${presentation.className}`;
-    status.innerHTML = renderStatusBadgeContent(task);
-    return;
-  }
-  const status = document.getElementById("detailStatus");
-  status.className = `status-badge ${taskStatusPresentation(task).className}`;
-  status.innerHTML = renderStatusBadgeContent(task);
-  status.hidden = false;
-  renderedTaskDetailKey = detailKey;
-  content.className = "detail-content";
-  content.dataset.taskName = task.name;
-  const configWasOpen = taskConfigOpenByName[task.name] === true;
-  content.innerHTML = `<div class="task-overview-stats">
-      <div class="overview-stat"><span>执行间隔 ${renderHelpIcon(taskTimeTooltip(task, "执行间隔"), "field-help")}</span><strong data-status-value="interval" class="status-value ${intervalClass}">${escapeHtml(intervalText)}</strong></div>
-      <div class="overview-stat"><span>最近成功运行时间 ${renderHelpIcon(taskTimeTooltip(task, "最近成功运行时间"), "field-help")}</span><strong data-status-value="last-success" class="status-value ${lastSuccessClass}">${escapeHtml(lastSuccessText)}</strong></div>
-      <div class="overview-stat"><span>最后运行时间 ${renderHelpIcon(taskTimeTooltip(task, "最后运行时间"), "field-help")}</span><strong id="lastRunTime" class="status-value ${lastRunClass}">${escapeHtml(lastRunTime)}</strong></div>
-    </div>
-    <details class="config-section">
-      <summary><span>任务配置</span></summary>
-      <div class="config-section-body">
-        <div class="detail-field"><label>是否启用</label><select id="taskEnabled"><option value="true" ${task.enabled ? "selected" : ""}>启用</option><option value="false" ${!task.enabled ? "selected" : ""}>禁用</option></select></div>
-        ${renderDailyQuotaForm(task)}
-        ${renderStartDelayForm(task)}
-        ${renderScriptForm(task)}
-        ${renderSkylandAccountForm(task)}
-      </div>
-    </details>
-    <section class="last-run-section"><h3>最后运行情况 ${renderHelpIcon(taskRunDetailsTooltip(), "field-help")}</h3><div id="lastRunContent" data-task-name="${escapeHtml(task.name)}" class="last-run-content">${renderLatestTaskRun(task.name)}</div></section>
-    <div class="detail-actions"><div class="detail-run-actions"><button class="secondary-button" id="detailRun" title="${isRunning ? "暂停当前任务" : "无论次数是否达标均启动"}"><span>${isRunning ? "⏸ 暂停" : "▶ 运行"}</span>${isRunning ? "" : renderHelpIcon("无论次数是否达标均启动")}</button></div></div>`;
-  content.scrollTop = detailScrollPositions[task.name] || 0;
-  const lastRunContent = document.getElementById("lastRunContent");
-  restoreLastRunScroll(lastRunContent, task.name);
-  lastRunContent.addEventListener("scroll", () => saveLastRunScroll(lastRunContent), { passive: true });
-  const configSection = content.querySelector(".config-section");
-  if (configSection) {
-    configSection.open = configWasOpen;
-    configSection.addEventListener("toggle", () => {
-      taskConfigOpenByName[task.name] = configSection.open;
-    });
-  }
-  const detailRunButton = document.getElementById("detailRun");
-  detailRunButton.title = isRunning
-    ? "暂停当前任务"
-    : "无论次数是否达标均启动";
-  detailRunButton.querySelector(".inline-help")?.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-  });
-  detailRunButton.onclick = () => (isRunning ? stopTask(task.name) : runTask(task.name, true));
-  content.querySelectorAll(".config-section input, .config-section select").forEach((field) => {
-    field.addEventListener("input", () => queueAutosave("task", saveTask));
-    field.addEventListener("change", () => queueAutosave("task", saveTask, 0));
-  });
-}
+/* ===== Autosave & System Config ===== */
 
 function queueAutosave(key, save, delay = 500) {
   clearTimeout(autosaveTimers.get(key));
@@ -584,15 +751,14 @@ function resetServerKeyField(configured = Boolean(currentState?.system?.server_c
   input.value = configured ? "••••••••••••" : "";
   input.dataset.masked = String(configured);
   input.dataset.keyLoaded = "false";
-  button.title = "显示 Server 酱 Key";
-  button.setAttribute("aria-label", button.title);
-  button.innerHTML = `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.2-5 9.5-5 9.5 5 9.5 5-3.2 5-9.5 5-9.5-5-9.5-5Z"></path><circle cx="12" cy="12" r="2.2"></circle></svg>`;
+  button.dataset.tooltip = "显示 Server 酱 Key";
+  button.setAttribute("aria-label", "显示 Server 酱 Key");
+  button.innerHTML = ICONS.eye;
 }
 
 function renderSystemConfig() {
   const system = currentState?.system;
-  if (!system) return;
-  if (settingsDirty) return;
+  if (!system || settingsDirty) return;
   document.getElementById("systemLogLevel").value = system.log_level;
   document.getElementById("systemTimeout").value = system.automation_timeout_minutes;
   document.getElementById("systemStartDelay").value = system.automation_start_delay_seconds;
@@ -610,74 +776,134 @@ function renderSystemConfig() {
   resetServerKeyField(system.server_chan_key_configured);
 }
 
+async function saveSystemConfig() {
+  const editVersion = systemEditVersion;
+  if (!hasDesktopApi()) return;
+  const sendKey = document.getElementById("systemSendKey").value.trim();
+  const patch = {
+    log_level: document.getElementById("systemLogLevel").value,
+    automation_timeout_minutes: Number(document.getElementById("systemTimeout").value),
+    automation_start_delay_seconds: Number(document.getElementById("systemStartDelay").value),
+    task_execution_mode: document.getElementById("systemTaskExecutionMode").value,
+    stop_processes_after_completion: document.getElementById("systemStopProcessesAfterCompletion").checked,
+    completion_action: document.getElementById("systemCompletionAction").value,
+    completion_action_delay_seconds: Number(document.getElementById("systemDelay").value),
+    mute_during_automation: document.getElementById("systemMuteDuringAutomation").checked,
+    server_chan_enabled: document.getElementById("systemServerChanEnabled").checked,
+    config_revision: currentState.config_revision,
+  };
+  if (document.getElementById("completionActionOnce").checked) delete patch.completion_action;
+  if (sendKey && document.getElementById("systemSendKey").dataset.masked !== "true") {
+    patch.server_chan_key = sendKey;
+  }
+  try {
+    await callDesktop("update_system_config", patch);
+    showToast("设置已保存");
+    if (editVersion === systemEditVersion) settingsDirty = false;
+    await refreshStatus();
+  } catch (error) { showToast(error.message, true); }
+}
+
+/* ===== Global Render & Navigation ===== */
+
 function renderAll() {
-  renderSummary();
-  renderTaskTable();
-  renderTaskDetails();
+  renderOverviewSummary();
+  renderOverviewTaskGrid();
+  renderLogSourceTabs();
+  renderActiveLogView();
+  renderTaskSwitchList();
   renderSystemConfig();
 }
 
 function setActivePage(page) {
+  hideFloatingTooltip();
   document.querySelector(".app-shell").dataset.activePage = page;
-  document.querySelectorAll("[data-page-panel]").forEach((panel) => panel.classList.toggle("hidden", panel.dataset.pagePanel !== page));
-  document.querySelectorAll(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.page === page));
-  const taskPage = page === "tasks";
+  document.querySelectorAll("[data-page-panel]").forEach((panel) => {
+    panel.classList.toggle("hidden", panel.dataset.pagePanel !== page);
+  });
+  document.querySelectorAll(".nav-item").forEach((button) => {
+    button.classList.toggle("active", button.dataset.page === page);
+  });
   if (page === "schedule") void loadScheduleTimes();
   if (page === "config") renderSystemConfig();
+  if (page === "tasks") renderTaskSwitchList();
+  if (page === "overview") {
+    renderOverviewSummary();
+    renderOverviewTaskGrid();
+    renderActiveLogView();
+  }
 }
 
-function applyPreviewState() {
-  previewMode = true;
-  currentState = previewState;
-  currentTaskName = currentTaskName || "maa";
-  document.getElementById("connectionText").textContent = "预览模式";
-  if (!logsCleared) renderLogs([]);
-  renderAll();
-  updateTaskRecentLogs(previewLogs);
+function renderDisconnectedState() {
+  const grid = document.getElementById("overviewTaskGrid");
+  if (grid && !currentState) {
+    grid.innerHTML = '<div class="log-empty">未连接桌面服务</div>';
+  }
 }
 
 async function refreshStatus() {
   if (!hasDesktopApi()) {
-    applyPreviewState();
+    renderDisconnectedState();
     return;
   }
+  if (refreshInFlight) return;
+  refreshInFlight = true;
   try {
     currentState = (await callDesktop("get_status")).data;
-    previewMode = false;
-    document.getElementById("connectionText").textContent = "已连接";
-    if (!currentTaskName || !currentState.tasks.some((task) => task.name === currentTaskName)) {
-      currentTaskName = currentState.tasks[0]?.name || null;
-    }
+    disconnectToastShown = false;
     renderAll();
     await loadLogs();
-  } catch (error) {
-    document.getElementById("connectionText").textContent = "连接失败";
+  } catch {
+    if (!disconnectToastShown) {
+      disconnectToastShown = true;
+      showToast("桌面服务连接异常", true);
+    }
+  } finally {
+    refreshInFlight = false;
   }
 }
 
+async function loadLogs() {
+  if (!hasDesktopApi()) return;
+  try {
+    const [sessionResult, historyResult] = await Promise.all([
+      callDesktop("get_recent_logs", 120),
+      callDesktop("get_recent_task_logs"),
+    ]);
+    const history = {};
+    for (const line of historyResult.data || []) {
+      const entry = parseLogLine(line);
+      if (currentState?.tasks?.some((task) => task.name === entry.component)) {
+        (history[entry.component] ||= []).push(entry);
+      }
+    }
+    taskLogHistory = history;
+    if (!logsCleared) {
+      latestSessionLogLines = sessionResult.data || [];
+    }
+    if (!userSelectedLogTab && activeLogTab === "session" && latestSessionLogLines.length === 0) {
+      const firstWithHistory = (currentState?.tasks || []).find((t) => (taskLogHistory[t.name] || []).length > 0);
+      if (firstWithHistory) activeLogTab = firstWithHistory.name;
+    }
+    renderOverviewTaskGrid();
+    renderActiveLogView();
+  } catch (error) { showToast(error.message, true); }
+}
+
+/* ===== Actions ===== */
+
 async function runTask(taskName, force) {
-  if (previewMode) {
-    showToast("预览模式不会真正运行任务");
-    logsCleared = false;
-    renderLogs(previewLogs);
-    return;
-  }
   try {
     const result = await callDesktop("run_task", taskName, force);
     showToast(result.message || "操作已提交");
     logsCleared = false;
+    setActiveLogTab("session", true);
     await loadLogs();
     await refreshStatus();
   } catch (error) { showToast(error.message, true); }
 }
 
 async function stopTask(taskName) {
-  if (previewMode) {
-    showToast("预览模式不会真正停止任务");
-    logsCleared = false;
-    renderLogs(previewLogs);
-    return;
-  }
   try {
     const result = await callDesktop("stop_task", taskName);
     showToast(result.message || "任务已暂停");
@@ -690,14 +916,6 @@ async function stopTask(taskName) {
 async function runAllTasks() {
   batchRunActive = true;
   renderBatchButton();
-  if (previewMode) {
-    batchRunActive = false;
-    renderBatchButton();
-    showToast("预览模式不会真正运行任务");
-    logsCleared = false;
-    renderLogs(previewLogs);
-    return;
-  }
   const tasks = (currentState?.tasks || []).filter((task) => task.enabled);
   if (!tasks.length) {
     batchRunActive = false;
@@ -719,6 +937,8 @@ async function runAllTasks() {
     if (!result.accepted) {
       batchRunActive = false;
       renderBatchButton();
+    } else {
+      setActiveLogTab("session", true);
     }
     showToast(result.message || "批量任务已提交");
   } catch (error) {
@@ -734,12 +954,6 @@ async function runAllTasks() {
 async function stopAllTasks() {
   batchRunActive = false;
   renderBatchButton();
-  if (previewMode) {
-    showToast("预览模式不会真正停止任务");
-    logsCleared = false;
-    renderLogs(previewLogs);
-    return;
-  }
   try {
     const result = await callDesktop("stop_all_tasks");
     showToast(result.message || "已停止全部运行中的任务");
@@ -754,10 +968,6 @@ async function stopAllTasks() {
 }
 
 async function stopTargetProcesses() {
-  if (previewMode) {
-    showToast("预览模式不会停止目标进程");
-    return;
-  }
   const button = document.getElementById("stopTargetProcessesButton");
   if (button.disabled) return;
   button.disabled = true;
@@ -777,72 +987,130 @@ async function stopTargetProcesses() {
   }
 }
 
-async function saveTask() {
-  const editVersion = taskEditVersion;
-  const task = (currentState?.tasks || []).find((item) => item.name === currentTaskName);
-  if (!task || previewMode) {
-    if (previewMode) showToast("预览模式不会保存配置");
-    return;
-  }
-  const patch = {
-    enabled: document.getElementById("taskEnabled").value === "true",
-    start_delay_seconds: Number(document.getElementById("taskStartDelay").value),
-    config_revision: currentState.config_revision,
-  };
-  if (["maa", "maaend"].includes(task.name)) {
-    patch.daily_success_limit = Number(document.getElementById("taskDailyLimit").value);
-  }
-  if (task.requires_script) patch.script_path = document.getElementById("scriptPath").value.trim();
-  if (task.name === "skyland_sign") {
-    const account = { phone: document.getElementById("skylandPhone").value.trim() };
-    const password = document.getElementById("skylandPassword").value;
-    if (password) account.password = password;
-    patch.account = account;
-  }
+async function cancelPowerAction() {
+  const button = document.getElementById("cancelPowerActionButton");
+  if (button.disabled) return;
+  button.disabled = true;
   try {
-    await callDesktop("update_task_config", task.name, patch);
-    showToast("任务配置已自动更新");
-    if (editVersion === taskEditVersion) taskConfigDirty = false;
+    const result = await callDesktop("cancel_power_action");
+    showToast(result.message || "已取消电源动作");
+    logsCleared = false;
+    await loadLogs();
+    await refreshStatus();
+  } catch (error) {
+    showToast(error.message, true);
+    await refreshStatus();
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function pickPathForInput(targetId, mode) {
+  const input = document.getElementById(targetId);
+  if (!input) return;
+  try {
+    const fileTypes = mode === "file" ? ["可执行文件 (*.exe)", "全部文件 (*.*)"] : null;
+    const result = await callDesktop("pick_path", mode, input.value.trim(), fileTypes);
+    const chosen = result.data?.path || "";
+    if (!chosen) return;
+    input.value = chosen;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+function clearLogs() {
+  logsCleared = true;
+  latestSessionLogLines = [];
+  renderedLogsKey = "";
+  renderActiveLogView();
+}
+
+async function openLogsFolder() {
+  try {
+    const result = await callDesktop("open_logs_folder");
+    showToast(result.message || "日志文件夹已打开");
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function reloadConfig() {
+  try {
+    await callDesktop("reload_config");
+    showToast("配置已重新加载");
     await refreshStatus();
   } catch (error) { showToast(error.message, true); }
 }
 
-async function saveSystemConfig() {
-  const editVersion = systemEditVersion;
-  if (previewMode) {
-    showToast("预览模式不会保存配置");
+async function toggleServerKeyVisibility() {
+  const input = document.getElementById("systemSendKey");
+  const button = document.getElementById("toggleServerKey");
+  if (!input || !button) return;
+  settingsDirty = true;
+  if (input.type === "password") {
+    if (input.dataset.masked === "true" || !input.value) {
+      try {
+        const key = (await callDesktop("get_server_chan_key")).data?.key || "";
+        input.value = key;
+        input.dataset.masked = "false";
+        input.dataset.keyLoaded = "true";
+      } catch (error) {
+        showToast(error.message, true);
+        return;
+      }
+    }
+    input.type = "text";
+    button.dataset.tooltip = "隐藏 Server 酱 Key";
+    button.setAttribute("aria-label", "隐藏 Server 酱 Key");
+    button.innerHTML = ICONS.eyeOff;
     return;
   }
-  const sendKey = document.getElementById("systemSendKey").value.trim();
-  const patch = {
-    log_level: document.getElementById("systemLogLevel").value,
-    automation_timeout_minutes: Number(document.getElementById("systemTimeout").value),
-    automation_start_delay_seconds: Number(document.getElementById("systemStartDelay").value),
-    task_execution_mode: document.getElementById("systemTaskExecutionMode").value,
-    stop_processes_after_completion: document.getElementById("systemStopProcessesAfterCompletion").checked,
-    completion_action: document.getElementById("systemCompletionAction").value,
-    completion_action_delay_seconds: Number(document.getElementById("systemDelay").value),
-    mute_during_automation: document.getElementById("systemMuteDuringAutomation").checked,
-    server_chan_enabled: document.getElementById("systemServerChanEnabled").checked,
-    config_revision: currentState.config_revision,
-  };
-  if (document.getElementById("completionActionOnce").checked) delete patch.completion_action;
-  if (sendKey && document.getElementById("systemSendKey").dataset.masked !== "true") {
-    patch.server_chan_key = sendKey;
+  input.type = "password";
+  button.dataset.tooltip = "显示 Server 酱 Key";
+  button.setAttribute("aria-label", "显示 Server 酱 Key");
+  button.innerHTML = ICONS.eye;
+}
+
+/* ===== Schedule & WOL ===== */
+
+function renderWolWakePreview() {
+  const preview = document.getElementById("wolWakePreview");
+  if (!preview) return;
+  const wolEnabled = document.getElementById("scheduleWolEnabled")?.checked;
+  if (!wolEnabled) {
+    preview.hidden = true;
+    preview.replaceChildren();
+    return;
   }
-  try {
-    const result = await callDesktop("update_system_config", patch);
-    showToast("设置已自动保存");
-    if (editVersion === systemEditVersion) settingsDirty = false;
-    await refreshStatus();
-  } catch (error) { showToast(error.message, true); }
+  const rawLead = document.getElementById("scheduleWolLeadMinutes")?.value;
+  const lead = rawLead === "" ? 5 : Number(rawLead);
+  const times = [...document.querySelectorAll("#scheduleTimes input[type='time']")]
+    .map((input) => input.value)
+    .filter(Boolean);
+  const pairs = times
+    .map((time) => ({ trigger: time, wake: computeWolWakeTime(time, lead) }))
+    .filter((item) => Boolean(item.wake));
+  if (!pairs.length) {
+    preview.hidden = true;
+    preview.replaceChildren();
+    return;
+  }
+  preview.hidden = false;
+  preview.innerHTML = `<span>唤醒预览</span>${pairs.map((item) => `<span class="wol-wake-chip">${escapeHtml(item.trigger)} → ${escapeHtml(item.wake)}</span>`).join("")}`;
 }
 
 function addScheduleTimeRow(value = "08:00") {
   const row = document.createElement("div");
   row.className = "schedule-time-row";
-  row.innerHTML = `<input type="time" value="${escapeHtml(value)}" aria-label="每日运行时间"><button class="icon-button" type="button" aria-label="删除时间">×</button>`;
-  row.querySelector("button").onclick = () => row.remove();
+  row.innerHTML = `<input type="time" value="${escapeHtml(value)}" aria-label="每日运行时间"><button class="schedule-time-remove" type="button" aria-label="删除时间">${ICONS.close}</button>`;
+  row.querySelector("button").addEventListener("click", () => {
+    row.remove();
+    renderWolWakePreview();
+    scheduleDirty = true;
+    scheduleEditVersion += 1;
+    queueAutosave("schedule", saveScheduleTimes, 0);
+  });
   document.getElementById("scheduleTimes").append(row);
 }
 
@@ -872,7 +1140,7 @@ function updateOverrideValueControl(row, option, value = option.value) {
   const inputType = option.sensitive ? "password" : option.type === "number" ? "number" : "text";
   const shownValue = option.sensitive && value === "********" ? "" : value ?? "";
   const placeholder = option.sensitive && value === "********" ? "已配置" : "";
-  slot.innerHTML = `<input type="${inputType}" aria-label="参数" data-value-type="${escapeHtml(option.type)}" value="${escapeHtml(shownValue)}" placeholder="${placeholder}" ${option.type === "number" ? "step=\"any\"" : ""}>`;
+  slot.innerHTML = `<input type="${inputType}" aria-label="参数" data-value-type="${escapeHtml(option.type)}" value="${escapeHtml(shownValue)}" placeholder="${placeholder}" ${option.type === "number" ? 'step="any"' : ""}>`;
 }
 
 function refreshOverrideOptionAvailability() {
@@ -908,7 +1176,7 @@ function addScheduleOverrideRow(item = {}) {
 
   const row = document.createElement("div");
   row.className = "schedule-override-row";
-  row.innerHTML = `<select data-role="config" aria-label="配置项"></select><div class="schedule-override-value"></div><button class="schedule-override-remove" type="button" aria-label="移除配置项">×</button>`;
+  row.innerHTML = `<select data-role="config" aria-label="配置项"></select><div class="schedule-override-value"></div><button class="schedule-override-remove" type="button" aria-label="移除配置项">${ICONS.close}</button>`;
   const select = row.querySelector("select[data-role='config']");
   select.innerHTML = `<option value="">配置项</option>${currentConfigOptions.map((entry) => `<option value="${escapeHtml(entry.path)}">${escapeHtml(entry.label)} · ${escapeHtml(entry.path)}</option>`).join("")}`;
   select.value = option.path;
@@ -948,8 +1216,9 @@ function readScheduleOverrides() {
 async function loadScheduleTimes() {
   if (scheduleDirty) return;
   const container = document.getElementById("scheduleTimes");
-  if (previewMode) {
-    renderScheduleConfig(previewScheduleConfig);
+  if (!hasDesktopApi()) {
+    container.replaceChildren();
+    showToast("未连接到桌面服务，无法读取计划任务", true);
     return;
   }
   if (scheduledTimesCache) { renderScheduleConfig(scheduledTimesCache); return; }
@@ -959,6 +1228,7 @@ async function loadScheduleTimes() {
     const config = await scheduledTimesPromise;
     if (!config) throw new Error("读取计划任务失败，请重新进入此页面");
     renderScheduleConfig(config);
+    renderOverviewSummary();
   } catch (error) {
     container.replaceChildren();
     showToast(error.message, true);
@@ -969,17 +1239,12 @@ function readScheduleWolConfig() {
   const tokenInput = document.getElementById("scheduleWolToken");
   const rawLead = document.getElementById("scheduleWolLeadMinutes").value;
   const leadMinutes = rawLead === "" ? 5 : Number(rawLead);
-  const wol = {
+  return {
     enabled: document.getElementById("scheduleWolEnabled").checked,
     url: document.getElementById("scheduleWolUrl").value.trim(),
     lead_minutes: leadMinutes,
+    token: tokenInput.dataset.secretMasked === "true" ? "********" : tokenInput.value.trim(),
   };
-  if (tokenInput.dataset.secretMasked === "true") {
-    wol.token = "********";
-  } else {
-    wol.token = tokenInput.value.trim();
-  }
-  return wol;
 }
 
 function renderScheduleConfig(config) {
@@ -1003,10 +1268,16 @@ function renderScheduleConfig(config) {
   wolToken.value = hasToken ? "********" : (wol.token || "");
   wolToken.dataset.secretMasked = String(hasToken);
   wolToken.placeholder = hasToken ? "已配置" : "可选";
-  currentConfigOptions = config.current_config_options || previewConfigOptions;
+  currentConfigOptions = config.current_config_options || [];
   document.getElementById("scheduleOverrideList").replaceChildren();
   (config.config_overrides || []).forEach(addScheduleOverrideRow);
   refreshOverrideOptionAvailability();
+  renderWolWakePreview();
+  if (wol.url) {
+    void testWolConnectivity(true);
+  } else {
+    renderWolConnectivity({ status: "unconfigured" });
+  }
 }
 
 function collectSchedulePayload() {
@@ -1027,32 +1298,31 @@ function collectSchedulePayload() {
 
 async function saveScheduleTimes() {
   const editVersion = scheduleEditVersion;
-  if (previewMode) {
-    showToast("预览模式不会写入 Windows 定时任务");
-    return;
-  }
+  if (!hasDesktopApi()) return;
   const config = collectSchedulePayload();
   try {
     const result = await callDesktop("update_schedule_config", config);
     scheduledTimesCache = result.data || config;
     scheduledTimesPromise = Promise.resolve(scheduledTimesCache);
     if (editVersion === scheduleEditVersion) scheduleDirty = false;
+    renderOverviewSummary();
+    if (document.getElementById("scheduleWolUrl")?.value.trim()) {
+      void testWolConnectivity(true);
+    } else {
+      renderWolConnectivity({ status: "unconfigured" });
+    }
     const wolResult = result.data?.wol_sync_result;
     if (wolResult?.error) {
       showToast(result.message || `计划安排已更新，但 WOL 同步失败：${wolResult.error}`, true);
     } else if (wolResult?.synced) {
       showToast(result.message || "计划安排已更新并同步至 NAS WOL");
     } else {
-      showToast("计划安排已自动更新");
+      showToast("计划安排已保存");
     }
   } catch (error) { showToast(error.message, true); }
 }
 
 async function syncWolNow() {
-  if (previewMode) {
-    showToast("预览模式不会连接 NAS WOL 服务");
-    return;
-  }
   const button = document.getElementById("syncWolButton");
   if (button.disabled) return;
   button.disabled = true;
@@ -1060,6 +1330,7 @@ async function syncWolNow() {
     const payload = collectSchedulePayload();
     const result = await callDesktop("sync_wol_schedule", payload);
     showToast(result.message || "已同步到 NAS WOL 服务");
+    void testWolConnectivity(true);
   } catch (error) {
     showToast(error.message, true);
   } finally {
@@ -1067,267 +1338,14 @@ async function syncWolNow() {
   }
 }
 
-async function reloadConfig() {
-  if (previewMode) {
-    showToast("预览模式没有可重新加载的配置");
-    return;
-  }
-  try { await callDesktop("reload_config"); showToast("配置已重新加载"); await refreshStatus(); }
-  catch (error) { showToast(error.message, true); }
-}
-
-function parseLogLine(line) {
-  const match = String(line).match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*\|\s*([A-Za-z]+)\s*\|\s*([^|]+?)\s*\|\s*(.*)$/);
-  if (!match) return { time: "", timestamp: "", level: "INFO", component: "", message: String(line) };
-  return { time: match[1].slice(11,19), timestamp:match[1], level: match[2].toUpperCase(), component: match[3].trim(), message: match[4] };
-}
-
-function renderLogs(lines) {
-  const content = document.getElementById("logsContent");
-  const entries = (lines || []).map(parseLogLine);
-  content.innerHTML = entries.map((entry) => {
-    const levelClass = `log-${entry.level.toLowerCase().replace(/[^a-z]/g, "")}`;
-    return `<div class="log-line ${levelClass}"><time class="log-time">${escapeHtml(entry.time)}</time><span class="log-message"><span class="log-component">${escapeHtml(entry.component)}</span>${escapeHtml(entry.message)}</span></div>`;
-  }).join("");
-}
-
-function latestTaskRun(taskName) {
-  const entries = taskLogHistory[taskName] || [];
-  let lastStart = -1;
-  entries.forEach((entry, index) => {
-    if (/^任务开始[，,:：]\s*任务类型/.test(entry.message)) lastStart = index;
-  });
-  let runEntries = lastStart >= 0 ? entries.slice(lastStart) : entries.slice(-1);
-  if (lastStart >= 0) {
-    const terminalIndex = runEntries.findIndex((entry, index) => index > 0 && /^(?:任务完成，耗时 |任务失败[：:]|任务超时)/.test(entry.message));
-    if (terminalIndex >= 0) runEntries = runEntries.slice(0, terminalIndex + 1);
-  }
-  return runEntries.length
-    ? { startedAt:lastStart >= 0 ? entries[lastStart] : runEntries.at(-1), finalEntry:runEntries.at(-1), entries:runEntries }
-    : null;
-}
-
-function renderLatestTaskRun(taskName) {
-  const run = latestTaskRun(taskName);
-  if (!run) return '<div class="last-run-empty">—</div>';
-  return run.entries.map((entry) => {
-    const levelClass = `log-${entry.level.toLowerCase().replace(/[^a-z]/g, "")}`;
-    const statusClass = subtaskStatusClass(entry.message);
-    return `<div class="last-run-entry"><time>${escapeHtml(entry.time)}</time><span class="log-message ${levelClass} subtask-status ${statusClass}" title="${escapeHtml(entry.message)}">${escapeHtml(entry.message)}</span></div>`;
-  }).join("");
-}
-
-function saveLastRunScroll(element) {
-  const taskName = element?.dataset.taskName;
-  if (!taskName) return;
-  lastRunScrollPositions[taskName] = {
-    top: element.scrollTop,
-    stickToBottom: element.scrollHeight - element.clientHeight - element.scrollTop <= 4,
-  };
-}
-
-function restoreLastRunScroll(element, taskName) {
-  if (!element) return;
-  const position = lastRunScrollPositions[taskName];
-  if (!position) return;
-  element.scrollTop = position.stickToBottom ? element.scrollHeight : position.top;
-}
-
-async function loadLogs() {
-  if (previewMode || !hasDesktopApi()) {
-    updateTaskRecentLogs(previewLogs);
-    if (!logsCleared) renderLogs(previewLogs);
-    return;
-  }
-  try {
-    const [sessionResult, historyResult] = await Promise.all([
-      callDesktop("get_recent_logs", 100),
-      callDesktop("get_recent_task_logs"),
-    ]);
-    updateTaskRecentLogs(historyResult.data || []);
-    if (!logsCleared) renderLogs(sessionResult.data || []);
-  } catch (error) { showToast(error.message, true); }
-}
-
-function updateTaskRecentLogs(lines) {
-  const history = {};
-  for (const line of lines || []) {
-    const entry = parseLogLine(line);
-    if (currentState?.tasks?.some((task) => task.name === entry.component)) {
-      (history[entry.component] ||= []).push(entry);
-    }
-  }
-  taskLogHistory = history;
-  renderTaskTable();
-  const currentTask = currentState?.tasks?.find((task) => task.name === currentTaskName);
-  const lastRunTime = document.getElementById("lastRunTime");
-  if (lastRunTime) {
-    const latestRun = latestTaskRun(currentTaskName);
-    const timestamp = latestRun?.startedAt?.timestamp || currentTask?.started_at || currentTask?.finished_at;
-    lastRunTime.textContent = formatStatusDateTime(timestamp);
-    lastRunTime.className = `status-value ${taskTimeStatusClass(currentTask, timestamp)}`;
-  }
-  const lastRunContent = document.getElementById("lastRunContent");
-  if (lastRunContent) {
-    saveLastRunScroll(lastRunContent);
-    const updatedContent = renderLatestTaskRun(currentTaskName);
-    if (lastRunContent.innerHTML !== updatedContent) {
-      lastRunContent.innerHTML = updatedContent;
-      restoreLastRunScroll(lastRunContent, currentTaskName);
-    }
-  }
-}
-
-function clearLogs() {
-  logsCleared = true;
-  document.getElementById("logsContent").replaceChildren();
-}
-
-async function openLogsFolder() {
-  if (previewMode) {
-    showToast("预览模式无法打开日志文件夹");
-    return;
-  }
-  try {
-    const result = await callDesktop("open_logs_folder");
-    showToast(result.message || "日志文件夹已打开");
-  } catch (error) { showToast(error.message, true); }
-}
-
-function setSettingsOpen(open) {
-  setActivePage(open ? "config" : "tasks");
-}
-
-async function toggleServerKeyVisibility() {
-  const input = document.getElementById("systemSendKey");
-  const button = document.getElementById("toggleServerKey");
-  if (!input || !button) return;
-  settingsDirty = true;
-  if (input.type === "password") {
-    if (input.dataset.masked === "true" || !input.value) {
-      try {
-        const key = previewMode ? "SCT-preview-key" : (await callDesktop("get_server_chan_key")).data?.key || "";
-        input.value = key;
-        input.dataset.masked = "false";
-        input.dataset.keyLoaded = "true";
-      } catch (error) {
-        showToast(error.message, true);
-        return;
-      }
-    }
-    input.type = "text";
-    button.title = "隐藏 Server 酱 Key";
-    button.setAttribute("aria-label", button.title);
-    button.innerHTML = `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 4 16 16"></path><path d="M10.6 6.2A10.8 10.8 0 0 1 12 6c6.3 0 9.5 6 9.5 6a17 17 0 0 1-3 3.8M6.3 6.4C3.8 8 2.5 12 2.5 12a17 17 0 0 0 5.2 4.8A10.5 10.5 0 0 0 12 18c1.1 0 2.1-.2 3-.5"></path><path d="M9.8 9.8a3 3 0 0 0 4.4 4.4"></path></svg>`;
-    return;
-  }
-  input.type = "password";
-  button.title = "显示 Server 酱 Key";
-  button.setAttribute("aria-label", button.title);
-  button.innerHTML = `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.2-5 9.5-5 9.5 5 9.5 5-3.2 5-9.5 5-9.5-5-9.5-5Z"></path><circle cx="12" cy="12" r="2.2"></circle></svg>`;
-}
+/* ===== Frameless Window Controls & Resize ===== */
 
 async function runWindowAction(method) {
-  if (previewMode) {
-    showToast("预览模式无法控制窗口");
-    return;
-  }
-  try {
-    return await callDesktop(method);
-  } catch (error) {
-    showToast(error.message, true);
-    return null;
-  }
+  try { return await callDesktop(method); }
+  catch (error) { showToast(error.message, true); return null; }
 }
 
 let resizeState = null;
-
-let paneResizeState = null;
-
-function clamp(value, minimum, maximum) {
-  return Math.min(Math.max(value, minimum), maximum);
-}
-
-function paneResizeHost(pane) {
-  return pane === "sidebar" ? document.querySelector(".app-shell") : document.querySelector(".workspace");
-}
-
-function paneResizeBounds(state) {
-  const rect = state.host.getBoundingClientRect();
-  const styles = getComputedStyle(state.host);
-  const paddingLeft = Number.parseFloat(styles.paddingLeft) || 0;
-  const paddingRight = Number.parseFloat(styles.paddingRight) || 0;
-  const contentWidth = rect.width - paddingLeft - paddingRight;
-  if (state.pane === "sidebar") {
-    const minimum = 220;
-    const maximum = Math.max(minimum, rect.width - 8 - 390 - 8 - 270 - 46);
-    return { minimum, maximum };
-  }
-  const minimum = 270;
-  const maximum = Math.max(minimum, contentWidth - 390 - 8);
-  return { minimum, maximum };
-}
-
-function applyPaneResize(state, event) {
-  const rect = state.host.getBoundingClientRect();
-  const styles = getComputedStyle(state.host);
-  const paddingRight = Number.parseFloat(styles.paddingRight) || 0;
-  const bounds = paneResizeBounds(state);
-  if (state.pane === "sidebar") {
-    const width = clamp(event.clientX - rect.left, bounds.minimum, bounds.maximum);
-    document.querySelector(".app-shell").style.setProperty("--sidebar-width", `${Math.round(width)}px`);
-    return;
-  }
-  const width = clamp(rect.right - paddingRight - event.clientX, bounds.minimum, bounds.maximum);
-  document.querySelector(".workspace").style.setProperty("--logs-width", `${Math.round(width)}px`);
-}
-
-function beginPaneResize(event) {
-  if (event.button !== 0) return;
-  const pane = event.currentTarget.dataset.paneResizer;
-  const host = paneResizeHost(pane);
-  if (!host) return;
-  event.preventDefault();
-  event.stopPropagation();
-  paneResizeState = { pane, host, pointerId: event.pointerId };
-  document.body.classList.add("is-pane-resizing");
-  window.addEventListener("pointermove", updatePaneResize);
-  window.addEventListener("pointerup", endPaneResize, { once: true });
-  window.addEventListener("pointercancel", endPaneResize, { once: true });
-  event.currentTarget.setPointerCapture?.(event.pointerId);
-}
-
-function updatePaneResize(event) {
-  if (!paneResizeState) return;
-  event.preventDefault();
-  applyPaneResize(paneResizeState, event);
-}
-
-function endPaneResize(event) {
-  if (!paneResizeState) return;
-  event.preventDefault();
-  if (event.type === "pointerup") applyPaneResize(paneResizeState, event);
-  window.removeEventListener("pointermove", updatePaneResize);
-  document.body.classList.remove("is-pane-resizing");
-  paneResizeState = null;
-}
-
-function handlePaneResizeKeydown(event) {
-  if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-  const pane = event.currentTarget.dataset.paneResizer;
-  const host = paneResizeHost(pane);
-  if (!host) return;
-  const bounds = paneResizeBounds({ pane, host });
-  const property = pane === "sidebar" ? "--sidebar-width" : "--logs-width";
-  const currentElement = pane === "sidebar" ? document.querySelector(".task-sidebar") : document.querySelector(".logs-panel");
-  const current = currentElement?.getBoundingClientRect().width || bounds.minimum;
-  const direction = pane === "logs"
-    ? (event.key === "ArrowLeft" ? 1 : -1)
-    : (event.key === "ArrowRight" ? 1 : -1);
-  const width = clamp(current + direction * 16, bounds.minimum, bounds.maximum);
-  host.style.setProperty(property, `${Math.round(width)}px`);
-  event.preventDefault();
-}
 
 function resizeDimensions(state, event) {
   const deltaX = event.screenX - state.startX;
@@ -1344,10 +1362,7 @@ function resizeDimensions(state, event) {
 async function flushWindowResize() {
   const state = resizeState;
   if (!state) return;
-  if (state.inFlight) {
-    await state.inFlight;
-    return;
-  }
+  if (state.inFlight) { await state.inFlight; return; }
   state.inFlight = (async () => {
     try {
       while (resizeState === state && state.pending) {
@@ -1355,16 +1370,14 @@ async function flushWindowResize() {
         state.pending = null;
         await callDesktop("resize_window", dimensions.width, dimensions.height, dimensions.edge);
       }
-    } catch (error) {
-      showToast(error.message, true);
-    }
+    } catch (error) { showToast(error.message, true); }
   })();
   await state.inFlight;
   state.inFlight = null;
 }
 
 async function beginWindowResize(event) {
-  if (event.button !== 0 || previewMode || !hasDesktopApi()) return;
+  if (event.button !== 0 || !hasDesktopApi()) return;
   event.preventDefault();
   event.stopPropagation();
   const edge = event.currentTarget.dataset.resizeEdge;
@@ -1384,9 +1397,7 @@ async function beginWindowResize(event) {
     window.addEventListener("pointerup", endWindowResize, { once: true });
     window.addEventListener("pointercancel", endWindowResize, { once: true });
     event.currentTarget.setPointerCapture?.(event.pointerId);
-  } catch (error) {
-    showToast(error.message, true);
-  }
+  } catch (error) { showToast(error.message, true); }
 }
 
 function updateWindowResize(event) {
@@ -1407,22 +1418,16 @@ async function endWindowResize(event) {
   document.body.classList.remove("is-resizing");
 }
 
-document.querySelectorAll(".resize-handle").forEach((handle) => {
-  handle.addEventListener("pointerdown", beginWindowResize);
-});
+/* ===== Task Card Drag-to-Reorder ===== */
 
-document.querySelectorAll(".pane-resizer").forEach((resizer) => {
-  resizer.addEventListener("pointerdown", beginPaneResize);
-  resizer.addEventListener("keydown", handlePaneResizeKeydown);
-});
+const taskSwitchListEl = document.getElementById("taskSwitchList");
 
-const taskTableElement = document.getElementById("taskTable");
-taskTableElement.addEventListener("pointerdown", (event) => {
+taskSwitchListEl.addEventListener("pointerdown", (event) => {
   const handle = event.target.closest(".task-drag-handle");
-  const item = handle?.closest(".task-item");
-  if (!item || event.button !== 0) return;
+  const card = handle?.closest(".task-switch-card");
+  if (!card || event.button !== 0) return;
   event.preventDefault();
-  draggedTaskName = item.dataset.task;
+  draggedTaskName = card.dataset.task;
   taskDragPointerId = event.pointerId;
   taskDragOriginY = event.clientY;
   taskDragActive = false;
@@ -1433,7 +1438,7 @@ function resetTaskDrag() {
   draggedTaskName = null;
   taskDragPointerId = null;
   taskDragActive = false;
-  taskTableElement.querySelectorAll(".task-item").forEach((item) => item.classList.remove("dragging", "drop-target"));
+  taskSwitchListEl.querySelectorAll(".task-switch-card").forEach((card) => card.classList.remove("dragging", "drop-target"));
 }
 
 document.addEventListener("pointermove", (event) => {
@@ -1441,29 +1446,27 @@ document.addEventListener("pointermove", (event) => {
   if (!taskDragActive && Math.abs(event.clientY - taskDragOriginY) < 4) return;
   event.preventDefault();
   taskDragActive = true;
-  [...taskTableElement.querySelectorAll(".task-item")]
-    .find((item) => item.dataset.task === draggedTaskName)
+  [...taskSwitchListEl.querySelectorAll(".task-switch-card")]
+    .find((card) => card.dataset.task === draggedTaskName)
     ?.classList.add("dragging");
-  const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".task-item");
-  taskTableElement.querySelectorAll(".task-item.drop-target").forEach((item) => item.classList.remove("drop-target"));
-  if (target && target.dataset.task !== draggedTaskName) {
-    target.classList.add("drop-target");
-  }
+  const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".task-switch-card");
+  taskSwitchListEl.querySelectorAll(".task-switch-card.drop-target").forEach((card) => card.classList.remove("drop-target"));
+  if (target && target.dataset.task !== draggedTaskName) target.classList.add("drop-target");
 });
 
 document.addEventListener("pointerup", async (event) => {
   if (taskDragPointerId !== event.pointerId || !draggedTaskName) return;
   const wasDragging = taskDragActive;
   const sourceName = draggedTaskName;
-  const pointedItem = document.elementFromPoint(event.clientX, event.clientY)?.closest(".task-item");
-  const targetName = pointedItem?.dataset.task || null;
-  let order = (currentState?.tasks || []).map((task) => task.name);
+  const pointedCard = document.elementFromPoint(event.clientX, event.clientY)?.closest(".task-switch-card");
+  const targetName = pointedCard?.dataset.task || null;
+  const order = (currentState?.tasks || []).map((task) => task.name);
   const from = order.indexOf(sourceName);
   const to = order.indexOf(targetName);
   if (wasDragging && from >= 0 && to >= 0 && from !== to) {
     const [moved] = order.splice(from, 1);
-    const target = [...taskTableElement.querySelectorAll(".task-item")]
-      .find((item) => item.dataset.task === targetName);
+    const target = [...taskSwitchListEl.querySelectorAll(".task-switch-card")]
+      .find((card) => card.dataset.task === targetName);
     const rect = target?.getBoundingClientRect();
     let insertAt = rect
       ? to + (event.clientY > rect.top + rect.height / 2 ? 1 : 0)
@@ -1475,43 +1478,149 @@ document.addEventListener("pointerup", async (event) => {
   if (wasDragging && order.some((name, index) => name !== currentState?.tasks?.[index]?.name)) {
     await persistTaskOrder(order);
   } else {
-    renderTaskTable();
+    renderTaskSwitchList();
   }
 });
 
 document.addEventListener("pointercancel", (event) => {
   if (taskDragPointerId !== event.pointerId) return;
   resetTaskDrag();
-  renderTaskTable();
+  renderTaskSwitchList();
 });
 
-taskTableElement.addEventListener("click", (event) => {
-  if (event.target.closest(".task-drag-handle")) event.stopPropagation();
+/* ===== Global Event Bindings ===== */
+
+document.querySelectorAll(".resize-handle").forEach((handle) => {
+  handle.addEventListener("pointerdown", beginWindowResize);
+});
+
+document.querySelectorAll(".nav-item").forEach((button) => {
+  button.addEventListener("click", () => setActivePage(button.dataset.page));
 });
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest("[data-action]");
-  if (target) {
-    const name = target.dataset.task;
-    if (target.dataset.action === "select") { currentTaskName = name; taskConfigDirty = false; renderAll(); }
+  const picker = event.target.closest("[data-pick-target]");
+  if (picker) {
+    event.stopPropagation();
+    void pickPathForInput(picker.dataset.pickTarget, picker.dataset.pickMode || "file");
+    return;
+  }
+
+  const runButton = event.target.closest("[data-run-task]");
+  if (runButton) {
+    event.stopPropagation();
+    const name = runButton.dataset.runTask;
+    const isRunning = runButton.dataset.running === "true";
+    void (isRunning ? stopTask(name) : runTask(name, true));
+    return;
+  }
+
+  const logTabButton = event.target.closest("[data-log-tab]");
+  if (logTabButton) {
+    setActiveLogTab(logTabButton.dataset.logTab, true);
+    return;
+  }
+
+  const overviewCard = event.target.closest("[data-select-log]");
+  if (overviewCard && !event.target.closest("button, .field-help")) {
+    setActiveLogTab(overviewCard.dataset.selectLog, true);
+    return;
+  }
+
+  const expandHeader = event.target.closest("[data-toggle-expand]");
+  if (expandHeader && !event.target.closest("button, label, input, .task-drag-handle")) {
+    const name = expandHeader.dataset.toggleExpand;
+    const card = expandHeader.closest(".task-switch-card");
+    if (expandedTaskNames.has(name)) {
+      expandedTaskNames.delete(name);
+      card?.classList.remove("is-expanded");
+    } else {
+      expandedTaskNames.add(name);
+      card?.classList.add("is-expanded");
+    }
   }
 });
 
+taskSwitchListEl.addEventListener("change", (event) => {
+  const toggle = event.target.closest("[data-toggle-task]");
+  if (toggle) {
+    void saveTaskEnabledToggle(toggle.dataset.toggleTask, toggle.checked);
+    return;
+  }
+  const card = event.target.closest(".task-switch-card");
+  if (card && event.target.matches("[data-field]")) {
+    const name = card.dataset.task;
+    dirtyTasks.add(name);
+    taskEditVersions.set(name, (taskEditVersions.get(name) || 0) + 1);
+    queueAutosave(`task:${name}`, () => saveTaskCard(name), 0);
+  }
+});
+
+taskSwitchListEl.addEventListener("input", (event) => {
+  const card = event.target.closest(".task-switch-card");
+  if (card && event.target.matches("[data-field]")) {
+    const name = card.dataset.task;
+    dirtyTasks.add(name);
+    taskEditVersions.set(name, (taskEditVersions.get(name) || 0) + 1);
+    queueAutosave(`task:${name}`, () => saveTaskCard(name), 500);
+  }
+});
+
+document.querySelectorAll("[data-theme-option]").forEach((button) => {
+  button.addEventListener("click", () => applyTheme(button.dataset.themeOption, true));
+});
 document.getElementById("reloadButton").onclick = reloadConfig;
 document.getElementById("clearLogsButton").onclick = clearLogs;
 document.getElementById("openLogsFolderButton").onclick = openLogsFolder;
-document.getElementById("addScheduleTime").onclick = () => {
-  addScheduleTimeRow();
-  scheduleEditVersion += 1;
-  scheduleDirty = true;
-  queueAutosave("schedule", saveScheduleTimes, 0);
-};
-document.getElementById("addScheduleOverride").onclick = () => {
-  if (!addScheduleOverrideRow()) return;
-  scheduleDirty = true;
-  scheduleEditVersion += 1;
-  queueAutosave("schedule", saveScheduleTimes, 0);
-};
+document.getElementById("logLevelFilter").addEventListener("change", (event) => {
+  logLevelFilter = event.target.value || "ALL";
+  renderedLogsKey = "";
+  renderActiveLogView();
+});
+document.getElementById("pinLogsButton").addEventListener("click", () => {
+  logsAutoScroll = !logsAutoScroll;
+  updatePinLogsButton();
+  if (logsAutoScroll) {
+    const content = document.getElementById("logsContent");
+    if (content) content.scrollTop = content.scrollHeight;
+  }
+});
+document.getElementById("logsContent").addEventListener("scroll", (event) => {
+  const el = event.currentTarget;
+  const nearBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= 16;
+  if (logsAutoScroll !== nearBottom) {
+    logsAutoScroll = nearBottom;
+    updatePinLogsButton();
+  }
+}, { passive: true });
+
+document.getElementById("topRunButton").onclick = () => (batchRunActive ? stopAllTasks() : runAllTasks());
+document.getElementById("stopTargetProcessesButton").onclick = stopTargetProcesses;
+document.getElementById("cancelPowerActionButton").onclick = cancelPowerAction;
+document.getElementById("completionActionOnce").addEventListener("change", (event) => {
+  if (event.target.checked) {
+    completionActionBeforeOnce = document.getElementById("systemCompletionAction").value;
+  } else if (completionActionBeforeOnce !== null) {
+    document.getElementById("systemCompletionAction").value = completionActionBeforeOnce;
+    completionActionBeforeOnce = null;
+  } else {
+    renderSystemConfig();
+  }
+});
+
+document.querySelector(".task-global-config").addEventListener("input", (event) => {
+  if (event.target.id === "completionActionOnce") return;
+  settingsDirty = true;
+  systemEditVersion += 1;
+  if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig);
+});
+document.querySelector(".task-global-config").addEventListener("change", (event) => {
+  if (event.target.id === "completionActionOnce") return;
+  settingsDirty = true;
+  systemEditVersion += 1;
+  if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig, 0);
+});
+
 document.getElementById("toggleServerKey").onclick = toggleServerKeyVisibility;
 document.getElementById("systemSendKey").addEventListener("focus", (event) => {
   const input = event.currentTarget;
@@ -1530,43 +1639,40 @@ document.getElementById("configPage").addEventListener("change", (event) => {
   settingsDirty = true;
   if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig, 0);
 });
-document.getElementById("tasksSection").addEventListener("input", (event) => {
-  if (event.target.closest(".config-section")) { taskConfigDirty = true; taskEditVersion += 1; }
-  if (["systemCompletionAction", "systemServerChanEnabled"].includes(event.target.id)) settingsDirty = true;
-});
-document.getElementById("tasksSection").addEventListener("change", (event) => {
-  if (event.target.closest(".config-section")) { taskConfigDirty = true; taskEditVersion += 1; }
-  if (["systemCompletionAction", "systemServerChanEnabled"].includes(event.target.id)) settingsDirty = true;
-});
-document.querySelector(".task-global-config").addEventListener("input", (event) => {
-  if (event.target.id === "completionActionOnce") return;
-  settingsDirty = true;
-  systemEditVersion += 1;
-  if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig);
-});
-document.querySelector(".task-global-config").addEventListener("change", (event) => {
-  if (event.target.id === "completionActionOnce") return;
-  settingsDirty = true;
-  systemEditVersion += 1;
-  if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig, 0);
-});
+
+document.getElementById("addScheduleTime").onclick = () => {
+  addScheduleTimeRow();
+  renderWolWakePreview();
+  scheduleEditVersion += 1;
+  scheduleDirty = true;
+  queueAutosave("schedule", saveScheduleTimes, 0);
+};
+document.getElementById("addScheduleOverride").onclick = () => {
+  if (!addScheduleOverrideRow()) return;
+  scheduleDirty = true;
+  scheduleEditVersion += 1;
+  queueAutosave("schedule", saveScheduleTimes, 0);
+};
+document.getElementById("testWolButton").onclick = () => void testWolConnectivity(false);
 document.getElementById("syncWolButton").onclick = syncWolNow;
 document.getElementById("scheduleWolToken").addEventListener("focus", (event) => {
-  const input = event.currentTarget;
-  if (input.dataset.secretMasked === "true") {
-    input.value = "";
-  }
+  if (event.currentTarget.dataset.secretMasked === "true") event.currentTarget.value = "";
 });
 document.getElementById("scheduleWolToken").addEventListener("blur", (event) => {
-  const input = event.currentTarget;
-  if (input.dataset.secretMasked === "true" && !input.value) {
-    input.value = "********";
+  if (event.currentTarget.dataset.secretMasked === "true" && !event.currentTarget.value) {
+    event.currentTarget.value = "********";
   }
 });
 document.getElementById("schedulePage").addEventListener("input", (event) => {
   const overrideRow = event.target.closest(".schedule-override-row");
   if (overrideRow && event.target.type === "password") overrideRow.dataset.secretMasked = "false";
   if (event.target.id === "scheduleWolToken") event.target.dataset.secretMasked = "false";
+  if (event.target.id === "scheduleWolUrl" && !event.target.value.trim()) {
+    renderWolConnectivity({ status: "unconfigured" });
+  }
+  if (event.target.matches("#scheduleTimes input, #scheduleWolLeadMinutes, #scheduleWolEnabled")) {
+    renderWolWakePreview();
+  }
   if (event.target.matches("input, select, textarea")) {
     scheduleDirty = true;
     scheduleEditVersion += 1;
@@ -1574,60 +1680,70 @@ document.getElementById("schedulePage").addEventListener("input", (event) => {
   }
 });
 document.getElementById("schedulePage").addEventListener("change", (event) => {
+  if (event.target.id === "scheduleWolUrl" && !event.target.value.trim()) {
+    renderWolConnectivity({ status: "unconfigured" });
+  }
+  if (event.target.matches("#scheduleTimes input, #scheduleWolLeadMinutes, #scheduleWolEnabled")) {
+    renderWolWakePreview();
+  }
   if (event.target.matches("input, select, textarea")) {
     scheduleDirty = true;
     scheduleEditVersion += 1;
     queueAutosave("schedule", saveScheduleTimes, 0);
   }
 });
-document.getElementById("scheduleTimes").addEventListener("click", (event) => {
-  if (event.target.closest(".schedule-time-row button")) {
-    scheduleDirty = true;
-    scheduleEditVersion += 1;
-    queueAutosave("schedule", saveScheduleTimes, 0);
-  }
-});
-document.querySelectorAll(".nav-item").forEach((button) => button.addEventListener("click", () => setActivePage(button.dataset.page)));
-document.getElementById("topRunButton").onclick = () => (batchRunActive ? stopAllTasks() : runAllTasks());
-document.getElementById("stopTargetProcessesButton").onclick = stopTargetProcesses;
-document.getElementById("completionActionOnce").addEventListener("change", (event) => {
-  if (event.target.checked) {
-    completionActionBeforeOnce = document.getElementById("systemCompletionAction").value;
-  } else {
-    if (completionActionBeforeOnce !== null) {
-      document.getElementById("systemCompletionAction").value = completionActionBeforeOnce;
-      completionActionBeforeOnce = null;
-    } else {
-      renderSystemConfig();
-    }
-  }
-});
-document.getElementById("minimizeButton").onclick = () => runWindowAction("minimize_window");
-document.getElementById("closeButton").onclick = () => runWindowAction("close_window");
-document.getElementById("maximizeButton").onclick = async () => {
+
+async function toggleMaximizeWindow() {
   const result = await runWindowAction("toggle_maximize_window");
   if (result) {
     const button = document.getElementById("maximizeButton");
-    button.title = result.maximized ? "还原" : "最大化";
-    button.setAttribute("aria-label", button.title);
+    const label = result.maximized ? "还原" : "最大化";
+    button.innerHTML = result.maximized ? ICONS.restore : ICONS.maximize;
+    button.setAttribute("aria-label", label);
   }
-};
+}
 
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") setSettingsOpen(false);
+document.getElementById("minimizeButton").onclick = () => runWindowAction("minimize_window");
+document.getElementById("closeButton").onclick = () => runWindowAction("close_window");
+document.getElementById("maximizeButton").onclick = toggleMaximizeWindow;
+document.querySelectorAll(".window-drag-space").forEach((el) => {
+  el.addEventListener("dblclick", toggleMaximizeWindow);
 });
 
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    hideFloatingTooltip();
+    setActivePage("overview");
+  }
+});
+
+applyTheme(readStorage(STORAGE_THEME_KEY) || "system", false);
+updatePinLogsButton();
+
 let desktopSyncStarted = false;
-let previewFallbackTimer = null;
+let connectFallbackTimer = null;
+
+function scheduleNextRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(async () => {
+    await refreshStatus();
+    scheduleNextRefresh();
+  }, 2500);
+}
 
 async function initializeDesktopSync() {
   if (desktopSyncStarted || !hasDesktopApi()) return;
   desktopSyncStarted = true;
-  if (previewFallbackTimer) clearTimeout(previewFallbackTimer);
-  previewMode = false;
-  scheduledTimesPromise ||= callDesktop("get_schedule_config").then((result) => (scheduledTimesCache = result.data || null)).catch(() => { scheduledTimesPromise = null; });
+  if (connectFallbackTimer) clearTimeout(connectFallbackTimer);
+  scheduledTimesPromise ||= callDesktop("get_schedule_config")
+    .then((result) => {
+      scheduledTimesCache = result.data || null;
+      renderOverviewSummary();
+      return scheduledTimesCache;
+    })
+    .catch(() => { scheduledTimesPromise = null; });
   await refreshStatus();
-  refreshTimer = refreshTimer || setInterval(refreshStatus, 2500);
+  scheduleNextRefresh();
 }
 
 document.addEventListener("pywebviewready", initializeDesktopSync);
@@ -1639,6 +1755,6 @@ const desktopReadyPoll = setInterval(() => {
   }
 }, 100);
 
-previewFallbackTimer = setTimeout(() => {
-  if (!desktopSyncStarted && !hasDesktopApi()) applyPreviewState();
+connectFallbackTimer = setTimeout(() => {
+  if (!desktopSyncStarted && !hasDesktopApi()) renderDisconnectedState();
 }, 1000);

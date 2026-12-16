@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import os
 import sys
 import threading
 import time
@@ -14,11 +15,12 @@ from typing import Any
 from ctypes import wintypes
 
 from autogame.automation.wol_sync import notify_wol_event_safely
+from autogame.batch_executor import execute_task_batch
 from autogame.config import Config
 from autogame.desktop.bridge import DesktopBridge
 from autogame.logger import mlog
 from autogame.notify import clear_report, push_wechat, report_sections
-from autogame.report_time import format_report_datetime
+from autogame.report_builder import build_session_report_sections
 from autogame.runtime.completion import stop_completion_processes
 from autogame.runtime.execution_lock import ExecutionLease, ExecutionLock
 from autogame.runtime.power import PowerController
@@ -26,13 +28,37 @@ from autogame.runtime.volume import RuntimeMuteController
 from autogame.task_manager import TaskManager
 
 
-_WINDOW_ICON_HANDLE: int | None = None
+_WINDOW_ICON_HANDLES: list[int] = []
+
+
+def _find_process_top_window(user32: Any, title: str) -> int:
+    """优先按窗口标题查找句柄，找不到时回退到当前进程的可见顶层窗口。"""
+
+    hwnd = user32.FindWindowW(None, title)
+    if hwnd:
+        return int(hwnd)
+
+    current_pid = os.getpid()
+    found: list[int] = []
+    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _callback(candidate: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(candidate):
+            return True
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(candidate, ctypes.byref(pid))
+        if pid.value == current_pid:
+            found.append(int(candidate))
+            return False
+        return True
+
+    user32.EnumWindows(enum_proc(_callback), 0)
+    return found[0] if found else 0
 
 
 def _apply_windows_window_icon(title: str, icon_path: Path) -> None:
-    """把应用图标设到已显示的原生窗口及 Windows 任务栏。"""
+    """把应用图标按系统大小图标规格设到原生窗口及 Windows 任务栏。"""
 
-    global _WINDOW_ICON_HANDLE
     if sys.platform != "win32" or not icon_path.is_file():
         return
     user32 = ctypes.windll.user32
@@ -40,17 +66,36 @@ def _apply_windows_window_icon(title: str, icon_path: Path) -> None:
     user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
     user32.FindWindowW.restype = wintypes.HWND
     user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-    icon = user32.LoadImageW(None, str(icon_path), 1, 0, 0, 0x0010)
-    if not icon:
+    user32.GetSystemMetrics.restype = ctypes.c_int
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+
+    sm_cxicon, sm_cyicon = 11, 12
+    sm_cxsmicon, sm_cysmicon = 49, 50
+    big_w = max(32, user32.GetSystemMetrics(sm_cxicon))
+    big_h = max(32, user32.GetSystemMetrics(sm_cyicon))
+    small_w = max(16, user32.GetSystemMetrics(sm_cxsmicon))
+    small_h = max(16, user32.GetSystemMetrics(sm_cysmicon))
+
+    lr_loadfromfile = 0x0010
+    big_icon = user32.LoadImageW(None, str(icon_path), 1, big_w, big_h, lr_loadfromfile)
+    small_icon = user32.LoadImageW(None, str(icon_path), 1, small_w, small_h, lr_loadfromfile)
+    if not big_icon and not small_icon:
         mlog.warning("无法加载应用图标：{}", icon_path)
         return
-    hwnd = user32.FindWindowW(None, title)
+
+    hwnd = _find_process_top_window(user32, title)
     if not hwnd:
         mlog.warning("无法定位桌面窗口设置应用图标")
         return
-    _WINDOW_ICON_HANDLE = icon
-    user32.SendMessageW(hwnd, 0x0080, 0, icon)  # ICON_SMALL
-    user32.SendMessageW(hwnd, 0x0080, 1, icon)  # ICON_BIG
+
+    _WINDOW_ICON_HANDLES.clear()
+    if small_icon:
+        _WINDOW_ICON_HANDLES.append(int(small_icon))
+    if big_icon:
+        _WINDOW_ICON_HANDLES.append(int(big_icon))
+
+    user32.SendMessageW(hwnd, 0x0080, 0, small_icon or big_icon)  # ICON_SMALL
+    user32.SendMessageW(hwnd, 0x0080, 1, big_icon or small_icon)  # ICON_BIG
 
 
 class DesktopBackend:
@@ -67,6 +112,11 @@ class DesktopBackend:
         self._batch_running = False
         self._batch_cancel_requested = threading.Event()
         self._batch_cancel_event: asyncio.Event | None = None
+        self._power_cancel_requested = threading.Event()
+        self._power_cancel_event: asyncio.Event | None = None
+        self._power_pending = False
+        self._power_pending_action: str | None = None
+        self._batch_planned_power_action: str = "none"
         self._batch_target_names: set[str] = set()
         self._instance_lock = ExecutionLock(config.paths.lock_dir)
         self._batch_lease: ExecutionLease | None = None
@@ -78,6 +128,26 @@ class DesktopBackend:
         """批量运行流程是否仍在执行，包括完成动作延迟。"""
 
         return self._batch_running
+
+    @property
+    def power_pending(self) -> bool:
+        """是否正处于完成后电源倒计时，或当前批次已计划执行电源动作。"""
+
+        return self._power_pending or (
+            self._batch_running
+            and self._batch_planned_power_action != "none"
+            and not self._power_cancel_requested.is_set()
+        )
+
+    @property
+    def power_pending_action(self) -> str | None:
+        """当前待执行或已计划的电源动作名称。"""
+
+        if self._power_pending:
+            return self._power_pending_action
+        if self.power_pending:
+            return self._batch_planned_power_action
+        return None
 
     def start(self) -> None:
         """启动后台事件循环并等待初始化完成。"""
@@ -118,7 +188,6 @@ class DesktopBackend:
         self,
         completion_action: str | None = None,
         task_names: list[str] | None = None,
-        force: bool = False,
         allow_over_quota: bool = False,
     ) -> bool:
         """在后台循环中启动桌面任务，不阻塞页面调用。"""
@@ -139,6 +208,11 @@ class DesktopBackend:
                 raise RuntimeError("另一个自动化批次正在运行，请等待其结束")
             self._batch_cancel_requested.clear()
             self._batch_cancel_event = asyncio.Event()
+            self._power_cancel_requested.clear()
+            self._power_cancel_event = asyncio.Event()
+            self._power_pending = False
+            self._power_pending_action = None
+            self._batch_planned_power_action = "none"
             self._batch_running = True
             self._batch_target_names = set(
                 task_names
@@ -153,7 +227,6 @@ class DesktopBackend:
                 self._run_batch(
                     completion_action,
                     task_names,
-                    force,
                     allow_over_quota,
                 ),
                 name="autogame-desktop-batch",
@@ -167,8 +240,33 @@ class DesktopBackend:
         """标记当前批量运行由用户停止，完成后不执行电源动作。"""
 
         self._batch_cancel_requested.set()
-        if self._loop is not None and self._batch_cancel_event is not None:
-            self._loop.call_soon_threadsafe(self._batch_cancel_event.set)
+        self._power_cancel_requested.set()
+        if self._loop is not None:
+            if self._batch_cancel_event is not None:
+                self._loop.call_soon_threadsafe(self._batch_cancel_event.set)
+            if self._power_cancel_event is not None:
+                self._loop.call_soon_threadsafe(self._power_cancel_event.set)
+
+    async def cancel_power_action(self) -> tuple[bool, bool]:
+        """立即取消等待中的电源倒计时、当前批次电源计划以及 Windows 系统关机倒计时。"""
+
+        had_pending = self.power_pending
+        pending_action = self.power_pending_action or "shutdown"
+        self._power_cancel_requested.set()
+        if self._power_cancel_event is not None:
+            self._power_cancel_event.set()
+        if had_pending:
+            mlog.info("用户立即取消了电源动作：{}", pending_action)
+        cancelled_os = await asyncio.to_thread(self._power.abort_system_shutdown)
+        if had_pending or cancelled_os:
+            await asyncio.to_thread(
+                notify_wol_event_safely,
+                "power_canceled",
+                action=pending_action,
+                detail="用户已立即取消电源动作，保持在线",
+                schedule_file=self.manager.config.paths.schedule_file,
+            )
+        return had_pending, cancelled_os
 
     def cancel_task(self, task_name: str) -> None:
         """单任务批量运行被停止时，同时取消它的完成后动作。"""
@@ -205,13 +303,13 @@ class DesktopBackend:
         self,
         completion_action: str | None,
         task_names: list[str] | None,
-        force: bool,
         allow_over_quota: bool,
     ) -> None:
         """协调一轮桌面任务的静音、等待和完成后动作。"""
 
         manager = self.manager
         config = manager.config
+        schedule_file = config.paths.schedule_file
         requested = set(task_names) if task_names is not None else None
         targets = [
             name
@@ -227,102 +325,40 @@ class DesktopBackend:
             return
 
         action = completion_action or config.system.completion_action
+        if self._power_cancel_event is None:
+            self._power_cancel_event = asyncio.Event()
+        self._batch_planned_power_action = action if task_names is None else "none"
+        send_key = config.system.server_chan_key_value
         should_send_server_chan = (
             task_names is None
             and config.system.server_chan_enabled
-            and bool(config.system.server_chan_key)
+            and bool(send_key)
         )
         if should_send_server_chan:
             clear_report()
         mute_controller = RuntimeMuteController()
         started_at = time.monotonic()
         batch_started_at = datetime.now(tz=timezone.utc)
+        timed_out = False
         mlog.info("桌面批量运行开始：{}", "、".join(targets))
         if task_names is None:
             await asyncio.to_thread(
                 notify_wol_event_safely,
                 "session_started",
                 detail=f"桌面批量运行已启动（{len(targets)} 项）",
+                schedule_file=schedule_file,
             )
         try:
             if config.system.mute_during_automation:
                 mute_controller.mute()
-
-            timeout_seconds = config.system.automation_timeout_minutes * 60
-            if config.system.task_execution_mode == "sequential":
-                for index, task_name in enumerate(targets):
-                    if self._batch_cancel_requested.is_set():
-                        break
-                    if index > 0:
-                        remaining = max(
-                            0.0,
-                            timeout_seconds - (time.monotonic() - started_at),
-                        )
-                        task_delay = config.tasks[task_name].start_delay_seconds
-                        if task_delay >= remaining:
-                            await self._wait_for_batch_delay(remaining)
-                            await manager.timeout_tasks(set(targets))
-                            break
-                        if not await self._wait_for_batch_delay(task_delay):
-                            break
-                    await manager.run_task(
-                        task_name,
-                        force=force,
-                        allow_over_quota=allow_over_quota,
-                    )
-                    if self._batch_cancel_requested.is_set():
-                        break
-                    remaining = max(
-                        0.0,
-                        timeout_seconds - (time.monotonic() - started_at),
-                    )
-                    task_completed = await manager.wait_for_tasks(
-                        {task_name}, remaining
-                    )
-                    if not task_completed:
-                        await manager.timeout_tasks(set(targets[index:]))
-                        break
-            else:
-                offsets: list[tuple[str, float]] = []
-                offset_seconds = 0.0
-                for index, task_name in enumerate(targets):
-                    if index > 0:
-                        offset_seconds += config.tasks[task_name].start_delay_seconds
-                    offsets.append((task_name, offset_seconds))
-
-                async def launch_at_offset(task_name: str, offset: float) -> None:
-                    elapsed = time.monotonic() - started_at
-                    if not await self._wait_for_batch_delay(max(0.0, offset - elapsed)):
-                        return
-                    await manager.run_task(
-                        task_name,
-                        force=force,
-                        allow_over_quota=allow_over_quota,
-                    )
-
-                remaining = max(
-                    0.0,
-                    timeout_seconds - (time.monotonic() - started_at),
-                )
-                launch_tasks = asyncio.gather(
-                    *(launch_at_offset(name, offset) for name, offset in offsets)
-                )
-                try:
-                    await asyncio.wait_for(launch_tasks, timeout=remaining)
-                except asyncio.TimeoutError:
-                    await manager.timeout_tasks(set(targets))
-                else:
-                    if self._batch_cancel_requested.is_set():
-                        return
-                    remaining = max(
-                        0.0,
-                        timeout_seconds - (time.monotonic() - started_at),
-                    )
-                    tasks_completed = await manager.wait_for_tasks(
-                        set(targets), remaining
-                    )
-                    if not tasks_completed:
-                        await manager.timeout_tasks(set(targets))
+            timed_out = await execute_task_batch(
+                manager,
+                config,
+                targets,
+                allow_over_quota=allow_over_quota,
+                cancel_requested=self._batch_cancel_requested,
+                cancel_event=self._batch_cancel_event,
+            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -339,6 +375,7 @@ class DesktopBackend:
                     "power_canceled",
                     action=action if action != "none" else "shutdown",
                     detail="桌面批量运行已手动停止，保持在线",
+                    schedule_file=schedule_file,
                 )
             return
 
@@ -353,6 +390,7 @@ class DesktopBackend:
                 "power_canceled",
                 action=action if action != "none" else "shutdown",
                 detail="桌面批量运行已手动停止，保持在线",
+                schedule_file=schedule_file,
             )
             return
 
@@ -362,30 +400,31 @@ class DesktopBackend:
         mlog.info("桌面批量运行结束：{}/{} 个任务成功", completed_count, len(targets))
         if should_send_server_chan:
             report_sections(
-                self._build_batch_report_sections(
+                build_session_report_sections(
+                    config,
                     results,
                     int(time.monotonic() - started_at),
-                    action,
-                    config.system.completion_action_delay_seconds,
-                    stop_processes_after_completion=config.system.stop_processes_after_completion,
+                    timed_out=timed_out,
+                    completion_action=action,
                     started_at=batch_started_at,
                     finished_at=batch_finished_at,
                 )
             )
-            await asyncio.to_thread(push_wechat, config.system.server_chan_key)
+            await asyncio.to_thread(push_wechat, send_key)
         elif (
             task_names is None
             and config.system.server_chan_enabled
-            and not config.system.server_chan_key
+            and not send_key
         ):
             mlog.warning("已启用 Server 酱通知，但未配置推送 Key")
-        if self._batch_cancel_requested.is_set():
-            mlog.info("桌面批量运行已停止，跳过电源动作")
+        if self._batch_cancel_requested.is_set() or self._power_cancel_requested.is_set():
+            mlog.info("电源动作已被用户取消，跳过执行")
             await asyncio.to_thread(
                 notify_wol_event_safely,
                 "power_canceled",
                 action=action if action != "none" else "shutdown",
-                detail="桌面批量运行已手动停止，保持在线",
+                detail="电源动作已手动取消，保持在线",
+                schedule_file=schedule_file,
             )
             return
         if action == "none":
@@ -395,6 +434,7 @@ class DesktopBackend:
                 "session_completed",
                 action="none",
                 detail="桌面批量任务已完成，保持在线",
+                schedule_file=schedule_file,
             )
             return
         delay_seconds = config.system.completion_action_delay_seconds
@@ -403,107 +443,35 @@ class DesktopBackend:
             "power_scheduled",
             action=action,
             delay_seconds=delay_seconds,
+            schedule_file=schedule_file,
         )
-        executed = await self._power.execute(
-            action,
-            delay_seconds,
-            cancel_event=self._batch_cancel_event,
-        )
-        if not executed or self._batch_cancel_requested.is_set():
+        self._power_pending = True
+        self._power_pending_action = action
+        try:
+            executed = await self._power.execute(
+                action,
+                delay_seconds,
+                cancel_event=self._power_cancel_event,
+            )
+        finally:
+            self._power_pending = False
+            self._power_pending_action = None
+        if not executed or self._batch_cancel_requested.is_set() or self._power_cancel_requested.is_set():
             await asyncio.to_thread(
                 notify_wol_event_safely,
                 "power_canceled",
                 action=action,
                 detail="已取消电源倒计时，保持在线",
+                schedule_file=schedule_file,
             )
-
-    async def _wait_for_batch_delay(self, seconds: float) -> bool:
-        """等待任务启动间隔；批次停止时立即返回。"""
-
-        if self._batch_cancel_requested.is_set():
-            return False
-        if seconds <= 0:
-            return True
-        event = self._batch_cancel_event
-        if event is None:
-            await asyncio.sleep(seconds)
-            return not self._batch_cancel_requested.is_set()
-        try:
-            await asyncio.wait_for(event.wait(), timeout=seconds)
-            return False
-        except asyncio.TimeoutError:
-            return not self._batch_cancel_requested.is_set()
-
-    @staticmethod
-    def _build_batch_report_sections(
-        results: list[dict[str, object]],
-        elapsed_seconds: int,
-        completion_action: str,
-        completion_action_delay_seconds: int,
-        started_at: datetime | None = None,
-        finished_at: datetime | None = None,
-        stop_processes_after_completion: bool = False,
-    ) -> list[str]:
-        """为桌面“全部开始”构造 Server 酱报告。"""
-
-        state_names = {
-            "completed": "完成",
-            "failed": "失败",
-            "timed_out": "超时",
-            "cooldown": "次数已满",
-            "disabled": "已关闭",
-        }
-        summary = ["任务总结"]
-        start_text = format_report_datetime(started_at)
-        finish_text = format_report_datetime(finished_at)
-        if start_text:
-            summary.append(f"开始时间：{start_text}")
-        if finish_text:
-            summary.append(f"结束时间：{finish_text}")
-        summary.append("任务列表：")
-        details: list[str] = []
-        for result in results:
-            name = str(result["name"])
-            state = state_names.get(str(result["state"]), str(result["state"]))
-            elapsed = max(0, int(round(float(result["elapsed_seconds"]))))
-            minutes, seconds = divmod(elapsed, 60)
-            duration = f"{minutes} 分 {seconds} 秒"
-            lines = [str(line) for line in result.get("lines", [])]
-            error = result.get("error")
-            error_suffix = (
-                f"，原因：{error}"
-                if (
-                    name == "maaend"
-                    and error
-                    and str(result["state"]) in {"failed", "timed_out"}
-                )
-                else ""
-            )
-            summary.append(f"- {name}：{state}（用时 {duration}{error_suffix}）")
-            body = [f"{name}：{state} ({duration})", *lines]
-            error = result.get("error")
-            if error:
-                body.append(f"错误：{error}")
-            details.append("\n".join(body))
-
-        minutes, seconds = divmod(max(0, elapsed_seconds), 60)
-        summary.append(f"总用时：{minutes} 分 {seconds} 秒")
-        completion_steps: list[str] = []
-        if stop_processes_after_completion:
-            completion_steps.append("停止全部进程")
-        if completion_action != "none":
-            completion_steps.append(
-                f"{completion_action}，延迟 {completion_action_delay_seconds} 秒"
-            )
-        summary.append(
-            "完成后动作：" + (" → ".join(completion_steps) if completion_steps else "不执行")
-        )
-        return ["\n".join(summary), *details]
 
     def _batch_task_finished(self, task: asyncio.Task[None]) -> None:
         """回收后台批量任务并记录未处理异常。"""
 
         self._batch_running = False
+        self._power_pending = False
+        self._power_pending_action = None
+        self._batch_planned_power_action = "none"
         if self._batch_lease is not None and not self._stop_lock.locked():
             self._batch_lease.release()
             self._batch_lease = None
@@ -573,6 +541,7 @@ def run_desktop_app(config: Config) -> None:
             resizable=True,
             frameless=True,
             easy_drag=False,
+            background_color="#f5f5f7",
         )
         bridge._bind_window(window)
         window.events.shown += lambda: _apply_windows_window_icon("游伴", icon_path)

@@ -18,40 +18,118 @@ if str(PROJECT_ROOT) not in sys.path:
 from autogame.automation.scheduler import (
     SCHEDULE_SCRIPT,
     _run_script,
-    get_scheduled_times,
-    set_scheduled_times,
+    get_schedule_config,
+    set_schedule_config,
 )
 
 
 class SchedulerTests(unittest.TestCase):
-    def test_reads_and_sorts_script_time_list(self) -> None:
-        with patch(
-            "autogame.automation.scheduler._run_script",
-            return_value='["19:00", "07:30"]',
-        ) as run_script:
-            self.assertEqual(get_scheduled_times(), ["07:30", "19:00"])
-        run_script.assert_called_once_with("-List")
+    def test_reads_schedule_config_from_script_when_json_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            schedule_file = root / "schedule.json"
+            override_file = root / "schedule-override.yaml"
+            script_payload = json.dumps({
+                "enabled": True,
+                "times": ["19:00", "07:30"],
+                "program": "",
+                "arguments": "",
+                "working_directory": str(root),
+                "wake_to_run": True,
+                "run_on_battery": True,
+                "execution_limit_hours": 2,
+                "multiple_instances": "IgnoreNew",
+            })
+            with patch(
+                "autogame.automation.scheduler._run_script",
+                return_value=script_payload,
+            ) as run_script:
+                result = get_schedule_config(
+                    schedule_file=schedule_file,
+                    override_file=override_file,
+                    config_path=root / "config.yaml",
+                )
+        self.assertEqual(result["times"], ["19:00", "07:30"])
+        self.assertEqual(result["arguments"], "-a -s")
+        self.assertTrue(result["enabled"])
+        run_script.assert_called_once_with("-ListConfig")
 
-    def test_saves_multiple_unique_times_through_existing_script(self) -> None:
-        with patch(
-            "autogame.automation.scheduler._run_script",
-            side_effect=["updated", '["07:30", "19:00"]'],
-        ) as run_script:
-            result = set_scheduled_times(["19:00", "07:30", "19:00"])
+    def test_strips_legacy_force_flag_from_saved_schedule_arguments(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            schedule_file = root / "schedule.json"
+            schedule_file.write_text(
+                json.dumps({
+                    "enabled": True,
+                    "times": ["08:00"],
+                    "program": str(root / "main.py"),
+                    "arguments": "-a -f -s",
+                    "working_directory": str(root),
+                }),
+                encoding="utf-8",
+            )
+            result = get_schedule_config(
+                schedule_file=schedule_file,
+                override_file=root / "schedule-override.yaml",
+                config_path=root / "config.yaml",
+            )
+        self.assertEqual(result["arguments"], "-a -s")
 
-        self.assertEqual(result, ["07:30", "19:00"])
-        self.assertEqual(
-            run_script.call_args_list[0].args,
-            ("-TimesCsv", "07:30,19:00"),
-        )
-        self.assertEqual(run_script.call_args_list[1].args, ("-List",))
+    def test_saves_deduplicated_sorted_times_and_writes_json_atomically(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_program = root / "main.py"
+            fake_program.write_text("# stub\n", encoding="utf-8")
+            schedule_file = root / "schedule.json"
+            override_file = root / "schedule-override.yaml"
+            with patch(
+                "autogame.automation.scheduler._run_script",
+                return_value="计划任务配置已更新。",
+            ) as run_script:
+                result = set_schedule_config(
+                    {
+                        "enabled": True,
+                        "times": ["19:00", "07:30", "19:00"],
+                        "program": str(fake_program),
+                        "arguments": "-a -s",
+                        "working_directory": str(root),
+                        "wake_to_run": True,
+                        "run_on_battery": True,
+                        "execution_limit_hours": 2,
+                        "multiple_instances": "IgnoreNew",
+                        "config_overrides": [],
+                    },
+                    schedule_file=schedule_file,
+                    override_file=override_file,
+                    config_path=root / "config.yaml",
+                )
+
+            self.assertEqual(result["times"], ["07:30", "19:00"])
+            self.assertTrue(schedule_file.is_file())
+            saved = json.loads(schedule_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["times"], ["07:30", "19:00"])
+            self.assertEqual(run_script.call_args_list[0].args[0], "-ConfigPath")
 
     def test_rejects_empty_or_invalid_time_without_running_script(self) -> None:
-        with patch("autogame.automation.scheduler._run_script") as run_script:
-            for times in ([], ["25:61"]):
-                with self.subTest(times=times), self.assertRaises(ValueError):
-                    set_scheduled_times(times)
-        run_script.assert_not_called()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_program = root / "main.py"
+            fake_program.write_text("# stub\n", encoding="utf-8")
+            with patch("autogame.automation.scheduler._run_script") as run_script:
+                for times in ([], ["25:61"]):
+                    with self.subTest(times=times), self.assertRaises(ValueError):
+                        set_schedule_config(
+                            {
+                                "enabled": True,
+                                "times": times,
+                                "program": str(fake_program),
+                                "working_directory": str(root),
+                            },
+                            schedule_file=root / "schedule.json",
+                            override_file=root / "schedule-override.yaml",
+                            config_path=root / "config.yaml",
+                        )
+            run_script.assert_not_called()
 
 
 @unittest.skipUnless(sys.platform == "win32" and shutil.which("powershell.exe"), "需要 Windows PowerShell")

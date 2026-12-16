@@ -49,6 +49,15 @@ docker compose up -d --build
 - `POST /api/event`：接收 PC 端 `session_started`、`power_scheduled`、`power_canceled`、`session_completed` 事件
 - `POST /api/probe`：立即手动探测目标主机当前在线状态
 
+## 模块结构
+
+- `wake.py`：MAC 规范化、102 字节魔术包构造、多广播发送与提前时间计算；
+- `probe.py`：纯标准库二层 ARP、ICMP 与 TCP 主机在线探测；
+- `store.py`：配置持久化、时区解析与轻量定时调度视图；
+- `service.py`：设备状态机、后台上线探测与延迟离线校验；
+- `http_api.py`：多线程 HTTP JSON API 与静态资源托管；
+- `server.py`：命令行启动入口与兼容导出。
+
 ## 本地直接运行
 
 ```bash

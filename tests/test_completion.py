@@ -52,15 +52,15 @@ class CompletionTests(unittest.IsolatedAsyncioTestCase):
                         self.events.clear()
                         self.config.system.stop_processes_after_completion = stop
                         self.config.system.server_chan_enabled = notify
-                        await self.backend._run_batch(power, None, False, False)
+                        await self.backend._run_batch(power, None, False)
                         expected = (["stop"] if stop else []) + (["notify"] if notify else []) + (["power"] if power == "sleep" else [])
                         self.assertEqual(self.events, expected)
         print("完成动作：8 种开关组合通过，执行顺序为 stop → notify → power")
 
     async def test_no_due_tasks_and_single_task_skip_completion(self):
         with patch.object(self.backend.manager, "should_run", return_value=False):
-            await self.backend._run_batch(None, None, False, False)
-        await self.backend._run_batch("none", ["demo"], True, True)
+            await self.backend._run_batch(None, None, False)
+        await self.backend._run_batch("none", ["demo"], True)
         self.assertEqual(self.events, [])
 
     async def test_stop_during_start_waits_for_handle_then_cleans(self):
@@ -72,7 +72,7 @@ class CompletionTests(unittest.IsolatedAsyncioTestCase):
             return True
 
         self.backend.manager.run_task.side_effect = starting
-        batch = asyncio.create_task(self.backend._run_batch(None, None, False, False))
+        batch = asyncio.create_task(self.backend._run_batch(None, None, False))
         self.backend._batch_task = batch
         self.backend._batch_lease = self.backend._instance_lock.acquire("automation-instance")
         await entered.wait()
@@ -94,7 +94,7 @@ class CompletionTests(unittest.IsolatedAsyncioTestCase):
             await self.backend._batch_cancel_event.wait()
             return True
         self.backend.manager.wait_for_tasks.side_effect = waiting
-        self.backend._batch_task = asyncio.create_task(self.backend._run_batch(None, None, False, False))
+        self.backend._batch_task = asyncio.create_task(self.backend._run_batch(None, None, False))
         await entered.wait()
         await asyncio.wait_for(self.backend.stop_batch(), 2)
         self.assertEqual(self.events, [])
@@ -112,6 +112,35 @@ class CompletionTests(unittest.IsolatedAsyncioTestCase):
             await controller.execute("sleep", 0, cancel)
             sleep.assert_not_called()
         print("电源倒计时取消：立即退出等待，零延时也遵守取消标记")
+
+    async def test_cancel_power_action_aborts_countdown_and_os_shutdown(self):
+        entered = asyncio.Event()
+
+        async def fake_execute(action, delay_seconds, cancel_event=None):
+            entered.set()
+            assert cancel_event is not None
+            await cancel_event.wait()
+            return False
+
+        self.backend._power.execute = AsyncMock(side_effect=fake_execute)
+        with (
+            patch.object(self.backend._power, "abort_system_shutdown", return_value=True) as abort_os,
+            patch("autogame.desktop.app.notify_wol_event_safely") as notify_wol,
+        ):
+            batch = asyncio.create_task(self.backend._run_batch("shutdown", None, False))
+            await asyncio.wait_for(entered.wait(), 2)
+            self.assertTrue(self.backend.power_pending)
+            self.assertEqual(self.backend.power_pending_action, "shutdown")
+            cancelled_batch, cancelled_os = await self.backend.cancel_power_action()
+            await asyncio.wait_for(batch, 2)
+
+        self.assertTrue(cancelled_batch)
+        self.assertTrue(cancelled_os)
+        self.assertFalse(self.backend.power_pending)
+        abort_os.assert_called_once_with()
+        events = [call.args[0] for call in notify_wol.call_args_list]
+        self.assertIn("power_canceled", events)
+        print("电源动作立即取消：已中断倒计时、调用 shutdown /a 并上报 power_canceled")
 
 
 if __name__ == "__main__":

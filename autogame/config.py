@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Literal
 
@@ -47,6 +48,14 @@ class AppPaths(BaseModel):
     def skyland_token_file(self) -> Path:
         return self.data_dir / "skyland_sign" / "token.txt"
 
+    @property
+    def schedule_file(self) -> Path:
+        return self.data_dir / "schedule.json"
+
+    @property
+    def schedule_override_file(self) -> Path:
+        return self.data_dir / "schedule-override.yaml"
+
 
 class SystemConfig(BaseModel):
     """系统级运行配置。"""
@@ -62,7 +71,13 @@ class SystemConfig(BaseModel):
     completion_action_delay_seconds: int = Field(default=60, ge=0, le=86400)
     mute_during_automation: bool = True
     server_chan_enabled: bool = True
-    server_chan_key: str = ""
+    server_chan_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+
+    @property
+    def server_chan_key_value(self) -> str:
+        """返回 Server 酱 Key 原文，供实际推送和显式查看接口使用。"""
+
+        return self.server_chan_key.get_secret_value()
 
 
 class SkylandAccountConfig(BaseModel):
@@ -133,20 +148,8 @@ class Config(BaseModel):
     def load(cls, path: Path | None = None) -> "Config":
         """从 YAML 文件读取并校验配置。"""
 
-        if path:
-            config_path = Path(path).resolve()
-            root = (
-                config_path.parent.parent
-                if config_path.parent.name.lower() == "data"
-                else config_path.parent
-            )
-            paths = AppPaths(
-                root=root,
-                config_file_override=config_path,
-            )
-        else:
-            paths = AppPaths.default()
-            config_path = paths.config_file
+        paths = cls._resolve_paths(path)
+        config_path = paths.config_file
         if not config_path.exists():
             return cls(paths=paths)
 
@@ -155,15 +158,15 @@ class Config(BaseModel):
             raw = yaml_loader.load(stream) or {}
         if not isinstance(raw, dict):
             raise ValueError("配置文件的顶层必须是对象")
-        raw = _drop_legacy_interval_hours(raw)
+        raw = drop_legacy_interval_hours(raw)
         raw["paths"] = paths
         return cls.model_validate(raw)
 
     @classmethod
-    def load_with_override(cls, override_path: Path) -> "Config":
-        """把 YAML 复写项合并到当前配置后进行校验。"""
+    def load_with_override(cls, override_path: Path, path: Path | None = None) -> "Config":
+        """把 YAML 复写项合并到当前配置后进行校验，只读取一次基础配置。"""
 
-        base = cls.load()
+        paths = cls._resolve_paths(path)
         override_path = Path(override_path).resolve()
         yaml_loader = YAML(typ="safe")
         with override_path.open("r", encoding="utf-8") as stream:
@@ -172,20 +175,40 @@ class Config(BaseModel):
             raise ValueError("配置复写的顶层必须是对象")
 
         base_raw: dict[str, object] = {}
-        if base.cfg_path.is_file():
-            with base.cfg_path.open("r", encoding="utf-8") as stream:
+        if paths.config_file.is_file():
+            with paths.config_file.open("r", encoding="utf-8") as stream:
                 loaded = yaml_loader.load(stream) or {}
             if not isinstance(loaded, dict):
                 raise ValueError("配置文件的顶层必须是对象")
             base_raw = loaded
         merged = _merge_config_values(base_raw, override)
-        merged = _drop_legacy_interval_hours(merged)
-        merged["paths"] = base.paths
+        merged = drop_legacy_interval_hours(merged)
+        merged["paths"] = paths
         return cls.model_validate(merged)
 
+    @staticmethod
+    def _resolve_paths(path: Path | None = None) -> AppPaths:
+        if path:
+            config_path = Path(path).resolve()
+            root = (
+                config_path.parent.parent
+                if config_path.parent.name.lower() == "data"
+                else config_path.parent
+            )
+            return AppPaths(root=root, config_file_override=config_path)
+        return AppPaths.default()
 
-def _drop_legacy_interval_hours(raw: dict[str, object]) -> dict[str, object]:
+
+def drop_legacy_interval_hours(raw: MutableMapping[str, object], *, in_place: bool = False) -> MutableMapping[str, object]:
     """清理旧版任务配置中的间隔字段。"""
+
+    if in_place:
+        tasks = raw.get("tasks")
+        if isinstance(tasks, MutableMapping):
+            for value in tasks.values():
+                if isinstance(value, MutableMapping):
+                    value.pop("interval_hours", None)
+        return raw
 
     normalized = dict(raw)
     tasks = normalized.get("tasks")

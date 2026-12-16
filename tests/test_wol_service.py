@@ -222,6 +222,26 @@ class WolEndToEndTests(unittest.TestCase):
             html = resp.read().decode("utf-8")
         self.assertIn("AutoGame WOL", html)
         self.assertIn("立即发送唤醒包", html)
+        self.assertIn("favicon.ico", html)
+        self.assertIn('src="icon.png"', html)
+
+        with urlopen(f"{self.base_url}/manifest.json", timeout=5) as resp:
+            manifest = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(manifest["theme_color"], "#007aff")
+        icon_srcs = [item["src"] for item in manifest["icons"]]
+        self.assertIn("/icon-192.png", icon_srcs)
+        self.assertIn("/icon-512.png", icon_srcs)
+
+        for asset_path, prefix in (
+            ("/favicon.ico", b"\x00\x00\x01\x00"),
+            ("/icon.png", b"\x89PNG\r\n\x1a\n"),
+            ("/icon-180.png", b"\x89PNG\r\n\x1a\n"),
+            ("/icon-192.png", b"\x89PNG\r\n\x1a\n"),
+            ("/icon-512.png", b"\x89PNG\r\n\x1a\n"),
+        ):
+            with urlopen(f"{self.base_url}{asset_path}", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(resp.read().startswith(prefix), asset_path)
 
         health = self._http_json("/api/health", token=None)
         self.assertTrue(health["ok"])
@@ -251,7 +271,7 @@ class WolEndToEndTests(unittest.TestCase):
                 "enabled": True,
                 "times": ["07:00", "19:00", "00:02"],
                 "program": str(fake_program),
-                "arguments": "-a -f -s",
+                "arguments": "-a -s",
                 "working_directory": str(self.root),
                 "wake_to_run": True,
                 "run_on_battery": True,
@@ -299,7 +319,7 @@ class WolEndToEndTests(unittest.TestCase):
                 "enabled": True,
                 "times": ["08:00"],
                 "program": str(fake_program),
-                "arguments": "-a -f -s",
+                "arguments": "-a -s",
                 "working_directory": str(self.root),
                 "wake_to_run": True,
                 "run_on_battery": True,
@@ -364,7 +384,7 @@ class WolEndToEndTests(unittest.TestCase):
                 "enabled": True,
                 "times": ["07:00"],
                 "program": str(fake_program),
-                "arguments": "-a -f -s",
+                "arguments": "-a -s",
                 "working_directory": str(self.root),
                 "wake_to_run": True,
                 "run_on_battery": True,

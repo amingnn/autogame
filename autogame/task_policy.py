@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
-
-BEIJING_TIME = timezone(timedelta(hours=8), name="Beijing")
+from autogame.registry import get_task_definition
+from autogame.report_time import BEIJING_TIME
 
 
 @dataclass(frozen=True)
@@ -18,13 +18,21 @@ class DailyQuota:
 
 
 def daily_quota(task_name: str, configured_limit: int | None = None) -> DailyQuota | None:
-    """返回内置每日次数规则；其它任务不使用每日额度。"""
+    """按任务注册元信息返回每日次数规则；无额度声明的任务不使用每日额度。"""
 
-    if task_name == "skyland_sign":
-        return DailyQuota(limit=1, reset_hour=0)
-    if task_name in {"maa", "maaend"}:
-        return DailyQuota(limit=configured_limit or 2, reset_hour=4)
-    return None
+    definition = get_task_definition(task_name)
+    if (
+        definition is None
+        or definition.default_daily_limit is None
+        or definition.quota_reset_hour is None
+    ):
+        return None
+    limit = (
+        configured_limit
+        if definition.allow_custom_daily_limit and configured_limit is not None
+        else definition.default_daily_limit
+    )
+    return DailyQuota(limit=limit, reset_hour=definition.quota_reset_hour)
 
 
 def quota_cycle_start(task_name: str, moment: datetime) -> datetime:

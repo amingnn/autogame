@@ -90,8 +90,21 @@ class TaskManager:
             item.update(
                 {
                     "enabled": task_config.enabled,
+                    "display_name": (
+                        definition.display_name if definition and definition.display_name else name
+                    ),
+                    "icon": definition.icon if definition else "",
                     "daily_success_count": self._daily_success_counts.get(name, 0),
                     "daily_success_limit": self._daily_limit(name),
+                    "quota_reset_hour": (
+                        definition.quota_reset_hour if definition else None
+                    ),
+                    "allow_custom_daily_limit": (
+                        definition.allow_custom_daily_limit if definition else False
+                    ),
+                    "allow_failure_timeout": (
+                        definition.allow_failure_timeout if definition else False
+                    ),
                     "daily_reset_at": (
                         next_quota_reset(name, now).astimezone(timezone.utc).isoformat()
                         if daily_quota(name, task_config.daily_success_limit)
@@ -107,16 +120,16 @@ class TaskManager:
                     "elapsed_seconds": runtime.elapsed_seconds(now),
                 }
             )
-            if name == "skyland_sign" and task_config.account is not None:
+            if task_config.account is not None:
                 item["account_phone"] = task_config.account.phone
                 item["account_password_configured"] = bool(
                     task_config.account.password.get_secret_value()
                 )
-            if name == "maaend":
+            if definition is not None and definition.allow_failure_timeout:
                 item["failure_timeout_minutes"] = (
                     task_config.failure_timeout_minutes
                     if task_config.failure_timeout_minutes is not None
-                    else 15
+                    else (definition.default_failure_timeout_minutes or 15)
                 )
             tasks.append(item)
 
@@ -215,7 +228,6 @@ class TaskManager:
     async def run_task(
         self,
         task_name: str,
-        force: bool = False,
         allow_over_quota: bool = False,
     ) -> bool:
         """启动注册任务；仅详情页的单任务强制入口可越过每日额度。"""
@@ -246,10 +258,6 @@ class TaskManager:
         ):
             self._set_runtime_state(task_name, "cooldown")
             get_task_logger(task_name).debug("当期成功次数已达上限，跳过执行")
-            return False
-        if not force and not self.should_run(task_name):
-            self._set_runtime_state(task_name, "cooldown")
-            get_task_logger(task_name).debug("当前没有可运行额度，跳过执行")
             return False
 
         lease = self._execution_lock.acquire(f"task-{task_name}")
@@ -629,13 +637,12 @@ class TaskManager:
         now: datetime,
         task_name: str | None = None,
     ) -> None:
-        """合并其它 AutoGame 进程刚写入的每日计数。"""
+        """合并其它 AutoGame 进程刚写入的每日计数（单次加锁读取状态快照）。"""
 
-        self._state = self._state_store.load()
+        self._state, stored_counts = self._state_store.load_snapshot()
         for name, runtime in self._runtime.items():
             if name not in self._active:
                 runtime.last_success_at = self._parse_time(self._state.get(name))
-        stored_counts = self._state_store.load_daily_counts()
         names = [task_name] if task_name is not None else list(self.config.tasks)
         for name in names:
             task = self.config.tasks.get(name)
@@ -725,8 +732,10 @@ class TaskManager:
         """返回不包含 SendKey 原文的系统配置。"""
 
         system = self.config.system.model_dump()
-        configured = bool(system.pop("server_chan_key", ""))
-        system["server_chan_key_configured"] = configured
+        system.pop("server_chan_key", None)
+        system["server_chan_key_configured"] = bool(
+            self.config.system.server_chan_key_value
+        )
         return system
 
     def _record_outcome(self, task_name: str, outcome: AdapterResult) -> None:

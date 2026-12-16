@@ -230,3 +230,4 @@ data/config.yaml.tmp
 logs/
 data/
 wol/data/
+*.lnk

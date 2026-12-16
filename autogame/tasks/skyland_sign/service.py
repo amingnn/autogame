@@ -34,8 +34,10 @@ def run_sign_in(
     success = True
 
     for token in tokens:
+        client = None
         try:
-            client_messages = SkylandClient(token).sign_all()
+            client = SkylandClient(token)
+            client_messages = client.sign_all()
             normalized_messages = client_messages or ["当前账号没有可签到角色"]
             messages.extend(normalized_messages)
             if any("签到失败" in message for message in normalized_messages):
@@ -48,6 +50,9 @@ def run_sign_in(
             message = f"森空岛签到失败：{exc}"
             messages.append(message)
             mlog.exception(message)
+        finally:
+            if client is not None and hasattr(client, "close"):
+                client.close()
 
     if expired_tokens == 0 and tokens:
         return SignInResult(success, tuple(messages))
@@ -61,6 +66,7 @@ def run_sign_in(
             messages.append(f"未配置森空岛 Token：{token_store.path}")
         return SignInResult(False, tuple(messages))
 
+    refreshed_client = None
     try:
         refreshed_client = SkylandClient.from_password(
             account.phone.strip(),
@@ -78,3 +84,6 @@ def run_sign_in(
         messages.append(message)
         mlog.exception(message)
         return SignInResult(False, tuple(messages))
+    finally:
+        if refreshed_client is not None and hasattr(refreshed_client, "close"):
+            refreshed_client.close()

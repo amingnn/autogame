@@ -5,148 +5,379 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>游伴</title>
     <link rel="icon" href="assets/autogame.ico" sizes="any" />
+    <link rel="icon" type="image/png" href="assets/autogame.png" />
     <link rel="stylesheet" href="app.css" />
   </head>
   <body>
-    <div class="app-shell">
-      <header class="window-chrome">
-        <div class="window-brand pywebview-drag-region">
-          <img class="window-brand-mark" src="assets/autogame.ico" alt="">
-          <div class="window-brand-copy">
-            <strong>游伴</strong>
-          </div>
+    <div class="app-shell" data-active-page="overview">
+      <aside class="app-sidebar">
+        <div class="sidebar-brand pywebview-drag-region">
+          <img class="window-brand-mark" src="assets/autogame.png" alt="" />
+          <strong class="window-brand-title">游伴</strong>
         </div>
-        <nav class="primary-nav" aria-label="主导航">
-          <button class="nav-item active" data-page="tasks"><span>▦</span>任务中心</button>
-          <button class="nav-item" data-page="config"><span>⚙</span>运行设置</button>
-          <button class="nav-item" data-page="schedule"><span>◷</span>计划安排</button>
-        </nav>
-        <div class="window-toolbar">
-          <div class="header-summary">
-            <span class="connection-status"><i class="status-dot"></i><span id="connectionText">正在连接</span></span>
-          </div>
-        </div>
-        <div class="window-drag-space pywebview-drag-region"></div>
-        <div class="window-header-actions">
-          <button class="icon-button toolbar-icon-button" id="reloadButton" title="重新加载配置" aria-label="重新加载配置">↻</button>
-        </div>
-        <div class="window-actions">
-          <button class="window-control" id="minimizeButton" title="最小化" aria-label="最小化"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /></svg></button>
-          <button class="window-control" id="maximizeButton" title="最大化" aria-label="最大化"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1" /></svg></button>
-          <button class="window-control" id="closeButton" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
-        </div>
-      </header>
 
-      <aside class="task-sidebar panel">
-        <div class="task-list" id="taskTable"></div>
-        <div class="task-global-config">
-          <div class="sidebar-config-heading"><div class="sidebar-section-title">完成后动作</div><label class="check-field one-time-field"><input id="completionActionOnce" type="checkbox"> <span>仅本次</span></label></div>
-          <div class="stop-process-row">
-            <label class="check-field"><input id="systemStopProcessesAfterCompletion" type="checkbox" checked> <span>停止全部进程</span></label>
-            <span class="inline-help" tabindex="0" title="进程包含maa，maaend，mumu模拟器，终末地" aria-label="进程包含maa，maaend，mumu模拟器，终末地">?</span>
-            <button class="secondary-button" id="stopTargetProcessesButton" type="button" aria-label="立即停止目标进程" title="取消当前任务并立即关闭目标进程，不发送通知或执行电源动作">立即</button>
-          </div>
-          <label class="check-field"><input id="systemServerChanEnabled" type="checkbox"> <span>发送 Server 酱</span></label>
-          <div class="detail-field"><label for="systemCompletionAction">电源动作</label><select id="systemCompletionAction" aria-label="电源动作"><option value="none">不执行</option><option value="sleep">睡眠</option><option value="hibernate">休眠</option><option value="shutdown">关机</option></select></div>
-        </div>
-        <div class="task-sidebar-footer">
-          <button class="primary-button" id="topRunButton" title="只启动次数未达标的任务" aria-label="全部运行。只启动次数未达标的任务">▶ 全部运行 <span class="inline-help" title="只启动次数未达标的任务">?</span></button>
+        <nav class="sidebar-nav" aria-label="主导航">
+          <button class="nav-item active" data-page="overview" type="button">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="7" height="7" rx="1.5" /><rect x="13.5" y="4" width="7" height="7" rx="1.5" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.5" /></svg>
+            <span>概览</span>
+          </button>
+          <button class="nav-item" data-page="tasks" type="button">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6" width="17" height="12" rx="6" /><circle cx="14.5" cy="12" r="3" /></svg>
+            <span>任务</span>
+          </button>
+          <button class="nav-item" data-page="schedule" type="button">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5v4.8l3.2 1.9" /></svg>
+            <span>计划</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <button class="nav-item" data-page="config" type="button">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M4 12h6M14 12h6" /><circle cx="16" cy="7" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="10" cy="17" r="2" /></svg>
+            <span>设置</span>
+          </button>
         </div>
       </aside>
 
-      <div class="pane-resizer pane-resizer-sidebar" data-pane-resizer="sidebar" role="separator" aria-orientation="vertical" aria-label="调整任务列表宽度" tabindex="0"></div>
-
       <div class="main-column">
-        <main class="workspace">
-
-        <section class="detail-panel panel page-panel" id="tasksSection" data-page-panel="tasks">
-          <div class="panel-header">
-            <h2 id="detailTitle"></h2>
-            <span id="detailStatus" class="status-badge" hidden></span>
+        <header class="window-chrome">
+          <div class="window-drag-space pywebview-drag-region"></div>
+          <div class="window-actions">
+            <button class="window-control" id="minimizeButton" type="button" aria-label="最小化">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12" /></svg>
+            </button>
+            <button class="window-control" id="maximizeButton" type="button" aria-label="最大化">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5" /></svg>
+            </button>
+            <button class="window-control close-control" id="closeButton" type="button" aria-label="关闭">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" /></svg>
+            </button>
           </div>
-          <div id="detailContent" class="detail-content detail-empty"></div>
-        </section>
+        </header>
 
-        <section class="detail-panel panel page-panel hidden" id="configPage" data-page-panel="config">
-          <div class="panel-header"><div><h2>运行设置</h2></div></div>
-          <div class="page-scroll">
-            <div class="settings-form">
-              <div class="detail-field"><label>日志级别</label><select id="systemLogLevel"><option>DEBUG</option><option>INFO</option><option>WARNING</option><option>ERROR</option></select></div>
-              <div class="detail-field"><label>任务执行顺序</label><select id="systemTaskExecutionMode"><option value="parallel">并行</option><option value="sequential">串行（节省内存）</option></select></div>
-              <label class="check-field"><input id="systemMuteDuringAutomation" type="checkbox"> <span>运行时静音</span></label>
-              <div class="detail-field"><label>启动前等待（秒）</label><input id="systemStartDelay" type="number" min="0" max="3600" step="1"></div>
-              <div class="detail-field"><label>超时时间（分钟）</label><input id="systemTimeout" type="number" min="1" step="1"></div>
-              <div class="detail-field"><label>完成后动作延时（秒）</label><input id="systemDelay" type="number" min="0"></div>
-              <div class="detail-field full-field"><label>Server 酱 Key</label><div class="secret-input-wrap"><input id="systemSendKey" type="password" autocomplete="new-password" placeholder="未配置"><button class="field-icon-button" id="toggleServerKey" type="button" title="显示 Server 酱 Key" aria-label="显示 Server 酱 Key"></button></div></div>
-            </div>
-          </div>
-        </section>
-
-        <section class="detail-panel panel page-panel hidden" id="schedulePage" data-page-panel="schedule">
-          <div class="panel-header"><div><h2>计划安排</h2></div></div>
-          <div class="page-scroll">
-            <label class="check-field schedule-enabled"><input id="scheduleEnabled" type="checkbox"> <span>启用计划任务</span></label>
-            <h3 class="schedule-section-title">每日触发时间</h3>
-            <div class="schedule-times-layout">
-              <div id="scheduleTimes" class="schedule-times"></div>
-              <button class="secondary-button schedule-time-add" id="addScheduleTime" type="button">添加时间</button>
-            </div>
-            <details class="schedule-wol" open>
-              <summary><span>网络唤醒（WOL）</span></summary>
-              <div class="schedule-wol-body">
-                <div class="schedule-wol-header-row">
-                  <label class="check-field"><input id="scheduleWolEnabled" type="checkbox"><span>同步到 NAS 定时唤醒</span></label>
-                  <span class="field-help" tabindex="0" title="添加或修改计划时间时，自动将提前后的唤醒时间同步到 NAS 端 WOL Docker 服务" aria-label="同步到 NAS 定时唤醒说明">?</span>
-                  <button class="secondary-button schedule-wol-sync-button" id="syncWolButton" type="button">立即同步</button>
+        <main class="stage">
+          <!-- Page 1: Overview (Global Status + Global Run + Unified Logs) -->
+          <section class="page-panel overview-page" id="overviewPage" data-page-panel="overview">
+            <div class="panel hero-card">
+              <div class="hero-top">
+                <div class="hero-summary">
+                  <h1 class="hero-title" id="overviewSummaryTitle">概览</h1>
+                  <span class="hero-meta" id="overviewSummaryMeta" hidden></span>
                 </div>
-                <div class="schedule-wol-grid">
-                  <div class="detail-field"><label for="scheduleWolUrl" class="field-label-with-help">服务地址 <span class="field-help" tabindex="0" title="NAS 端 WOL Docker 服务的 HTTP 地址，例如 http://192.168.1.10:8090" aria-label="WOL 服务地址说明">?</span></label><input id="scheduleWolUrl" type="url" placeholder="http://192.168.1.10:8090"></div>
-                  <div class="detail-field"><label for="scheduleWolLeadMinutes" class="field-label-with-help">提前时间（分钟） <span class="field-help" tabindex="0" title="在每日触发时间前提前多少分钟发送 WOL 唤醒包，默认 5 分钟" aria-label="提前时间说明">?</span></label><input id="scheduleWolLeadMinutes" type="number" min="0" max="1440" step="1" value="5"></div>
-                  <div class="detail-field"><label for="scheduleWolToken" class="field-label-with-help">访问密钥 <span class="field-help" tabindex="0" title="可选，仅在 NAS 端设置了 WOL_TOKEN 环境变量时需要填写" aria-label="访问密钥说明">?</span></label><input id="scheduleWolToken" type="password" autocomplete="new-password" placeholder="可选"></div>
+                <div class="hero-actions">
+                  <button class="subtle-action-button hero-util-btn" id="stopTargetProcessesButton" type="button" data-tooltip="取消当前任务并立刻关闭 MAA、MaaEnd、MuMu 模拟器、终末地，不发送通知或执行电源动作" aria-label="立即关闭目标进程">立即关进程</button>
+                  <button class="subtle-action-button hero-util-btn" id="cancelPowerActionButton" type="button" data-tooltip="立即取消等待中的电源倒计时或系统关机计划" aria-label="取消电源倒计时">取消倒计时</button>
+                  <button class="primary-button batch-run-button" id="topRunButton" type="button" data-tooltip="只启动次数未达标的任务" aria-label="全部运行">
+                    <svg class="ui-icon ui-icon-fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 5.5 18.5 12 7.5 18.5Z" /></svg>
+                    <span>全部运行</span>
+                  </button>
                 </div>
               </div>
-            </details>
-            <details class="schedule-config-override">
-              <summary><span>配置复写</span></summary>
-              <div class="schedule-config-override-body">
-                <div class="schedule-override-columns"><span>配置项</span><span>参数</span><span></span></div>
-                <div id="scheduleOverrideList" class="schedule-override-list"></div>
-                <button class="secondary-button schedule-override-add" id="addScheduleOverride" type="button">添加配置项</button>
-              </div>
-            </details>
-            <details class="schedule-advanced">
-              <summary><span>高级选项</span></summary>
-              <div class="schedule-advanced-body">
-                <div class="schedule-form-grid">
-                  <div class="detail-field full-field schedule-program-field"><label for="scheduleProgram">启动程序</label><input id="scheduleProgram" type="text" placeholder="启动路径"></div>
-                  <div class="detail-field full-field"><label for="scheduleArguments" class="field-label-with-help">启动参数 <span class="field-help" tabindex="0" title="-a / --automation：以无界面自动化模式运行&#10;-f / --force：尝试运行所有已启用任务，但仍遵守每日成功次数上限&#10;-s / --server-chan：发送本次 Server 酱报告（需配合 -a）" aria-label="启动参数说明">?</span></label><input id="scheduleArguments" type="text" placeholder="-a -f -s"></div>
-                  <div class="detail-field full-field"><label for="scheduleWorkingDirectory">工作目录</label><input id="scheduleWorkingDirectory" type="text" placeholder="工作目录"></div>
-                </div>
-                <div class="schedule-rules">
-                  <label class="check-field"><input id="scheduleWakeToRun" type="checkbox"><span>唤醒电脑运行</span></label>
-                  <label class="check-field"><input id="scheduleRunOnBattery" type="checkbox"><span>使用电池时仍运行</span></label>
-                  <div class="detail-field"><label for="scheduleLimitHours">最长运行时间（小时）</label><input id="scheduleLimitHours" type="number" min="1" max="168" step="1"></div>
-                  <div class="detail-field"><label for="scheduleMultipleInstances">重复触发时</label><select id="scheduleMultipleInstances"><option value="IgnoreNew">忽略新实例</option><option value="StopExisting">停止旧实例</option><option value="Queue">排队等待</option><option value="Parallel">并行运行</option></select></div>
-                </div>
-              </div>
-            </details>
-          </div>
-        </section>
 
-        <div class="pane-resizer pane-resizer-logs" data-pane-resizer="logs" role="separator" aria-orientation="vertical" aria-label="调整日志栏宽度" tabindex="0"></div>
+              <div class="task-global-config hero-post-run">
+                <span class="post-run-label">完成后</span>
 
-        <aside class="logs-panel panel" id="logsSection">
-          <div class="panel-header">
-            <div>
-              <h2>运行日志</h2>
+                <div class="post-run-steps">
+                  <div class="post-run-step">
+                    <label class="switch-field switch-compact">
+                      <input id="systemStopProcessesAfterCompletion" type="checkbox" checked />
+                      <span>停止全部进程</span>
+                    </label>
+                    <span class="field-help" tabindex="0" data-tooltip="进程包含 MAA、MaaEnd、MuMu 模拟器、终末地" aria-label="进程包含 MAA、MaaEnd、MuMu 模拟器、终末地">?</span>
+                  </div>
+
+                  <svg class="ui-icon step-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+
+                  <div class="post-run-step">
+                    <label class="switch-field switch-compact">
+                      <input id="systemServerChanEnabled" type="checkbox" />
+                      <span>发送 Server 酱</span>
+                    </label>
+                  </div>
+
+                  <svg class="ui-icon step-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+
+                  <div class="post-run-step">
+                    <label class="control-label" for="systemCompletionAction">电源</label>
+                    <select id="systemCompletionAction" class="compact-select" aria-label="电源动作">
+                      <option value="none">不执行</option>
+                      <option value="sleep">睡眠</option>
+                      <option value="hibernate">休眠</option>
+                      <option value="shutdown">关机</option>
+                    </select>
+                    <label class="modifier-chip" data-tooltip="仅本次批量运行使用该电源动作，不覆盖默认配置">
+                      <input id="completionActionOnce" type="checkbox" />
+                      <span>仅本次</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
             </div>
-            <div class="log-actions">
-              <button class="icon-button" id="clearLogsButton" title="清除显示" aria-label="清除显示"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9 7V5h6v2m-8 0 1 13h6l1-13M10 10v7m4-7v7" /></svg></button>
-              <button class="icon-button" id="openLogsFolderButton" title="打开日志文件夹" aria-label="打开日志文件夹"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l1.8 2h9.2v8.7a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8z" /><path d="M3.5 7.5V6.8A1.8 1.8 0 0 1 5.3 5h4l1.8 2.5" /></svg></button>
+
+            <div class="overview-task-grid" id="overviewTaskGrid"></div>
+
+            <section class="panel logs-panel" id="logsSection">
+              <div class="panel-header logs-panel-header">
+                <div class="logs-header-left">
+                  <div class="segmented-tabs" id="logSourceTabs" role="tablist" aria-label="日志来源"></div>
+                  <span class="field-help" id="logSourceHelp" tabindex="0" hidden>?</span>
+                </div>
+                <div class="log-actions">
+                  <select id="logLevelFilter" class="compact-select" aria-label="日志级别筛选">
+                    <option value="ALL">全部</option>
+                    <option value="INFO">INFO+</option>
+                    <option value="WARNING">WARN+</option>
+                    <option value="ERROR">ERROR</option>
+                  </select>
+                  <button class="icon-button active" id="pinLogsButton" type="button" data-tooltip="锁定底部滚动" aria-label="锁定底部滚动" aria-pressed="true">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5v11M7.5 11.5 12 16l4.5-4.5M5.5 19.5h13" /></svg>
+                  </button>
+                  <button class="icon-button" id="clearLogsButton" type="button" data-tooltip="清除显示" aria-label="清除显示">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9 7V5h6v2m-8 0 1 13h6l1-13M10 10.5v6.5m4-6.5v6.5" /></svg>
+                  </button>
+                  <button class="icon-button" id="openLogsFolderButton" type="button" data-tooltip="打开日志文件夹" aria-label="打开日志文件夹">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l1.8 2h9.2v8.2a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8Z" /><path d="M3.5 7.5V6.8A1.8 1.8 0 0 1 5.3 5h4l1.8 2.5" /></svg>
+                  </button>
+                </div>
+              </div>
+              <div id="logsContent" class="log-list"></div>
+            </section>
+          </section>
+
+          <!-- Page 2: Tasks (cc-switch Style Switch & Config Cards) -->
+          <section class="panel page-panel hidden" id="tasksPage" data-page-panel="tasks">
+            <div class="panel-header">
+              <h2>任务</h2>
             </div>
-          </div>
-          <div id="logsContent" class="log-list"></div>
-        </aside>
+            <div class="page-scroll">
+              <div class="page-container task-switch-list" id="taskSwitchList"></div>
+            </div>
+          </section>
+
+          <!-- Page 3: Schedule -->
+          <section class="panel page-panel hidden" id="schedulePage" data-page-panel="schedule">
+            <div class="panel-header schedule-panel-header">
+              <h2>计划</h2>
+              <label class="switch-field schedule-enabled-toggle">
+                <input id="scheduleEnabled" type="checkbox" />
+                <span>启用计划任务</span>
+              </label>
+            </div>
+            <div class="page-scroll">
+              <div class="page-container schedule-stack">
+                <section class="form-group-card">
+                  <div class="group-card-head">
+                    <h3 class="group-card-title">每日触发时间</h3>
+                    <button class="secondary-button compact-button" id="addScheduleTime" type="button">
+                      <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                      <span>添加时间</span>
+                    </button>
+                  </div>
+                  <div class="schedule-times-layout">
+                    <div id="scheduleTimes" class="schedule-times"></div>
+                  </div>
+                  <div id="wolWakePreview" class="wol-wake-preview" hidden></div>
+                </section>
+
+                <details class="collapsible-card schedule-wol" open>
+                  <summary>
+                    <svg class="ui-icon chevron-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+                    <span>网络唤醒（WOL）</span>
+                  </summary>
+                  <div class="collapsible-body">
+                    <div class="schedule-wol-header-row">
+                      <label class="switch-field">
+                        <input id="scheduleWolEnabled" type="checkbox" />
+                        <span>同步到 NAS 定时唤醒</span>
+                      </label>
+                      <span class="field-help" tabindex="0" data-tooltip="添加或修改计划时间时，自动将提前后的唤醒时间同步到 NAS 端 WOL 服务" aria-label="同步到 NAS 定时唤醒说明">?</span>
+                      <span class="wol-conn-badge" id="wolConnBadge" hidden><i class="status-dot" aria-hidden="true"></i><span id="wolConnText"></span></span>
+                      <div class="schedule-wol-actions">
+                        <button class="secondary-button compact-button" id="testWolButton" type="button">测试连通性</button>
+                        <button class="secondary-button compact-button" id="syncWolButton" type="button">立即同步</button>
+                      </div>
+                    </div>
+                    <div class="schedule-wol-grid">
+                      <div class="detail-field">
+                        <label for="scheduleWolUrl" class="field-label-with-help">
+                          <span>服务地址</span>
+                          <span class="field-help" tabindex="0" data-tooltip="NAS 端 WOL 服务的 HTTP 地址，例如 http://192.168.1.10:8090" aria-label="WOL 服务地址说明">?</span>
+                        </label>
+                        <input id="scheduleWolUrl" type="url" placeholder="http://192.168.1.10:8090" />
+                      </div>
+                      <div class="detail-field">
+                        <label for="scheduleWolLeadMinutes" class="field-label-with-help">
+                          <span>提前时间（分钟）</span>
+                          <span class="field-help" tabindex="0" data-tooltip="在每日触发时间前提前多少分钟发送 WOL 唤醒包，默认 5 分钟" aria-label="提前时间说明">?</span>
+                        </label>
+                        <input id="scheduleWolLeadMinutes" type="number" min="0" max="1440" step="1" value="5" />
+                      </div>
+                      <div class="detail-field">
+                        <label for="scheduleWolToken" class="field-label-with-help">
+                          <span>访问密钥</span>
+                          <span class="field-help" tabindex="0" data-tooltip="可选，仅在 NAS 端设置了 WOL_TOKEN 环境变量时需要填写" aria-label="访问密钥说明">?</span>
+                        </label>
+                        <input id="scheduleWolToken" type="password" autocomplete="new-password" placeholder="可选" />
+                      </div>
+                    </div>
+                  </div>
+                </details>
+
+                <details class="collapsible-card schedule-config-override">
+                  <summary>
+                    <svg class="ui-icon chevron-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+                    <span>配置复写</span>
+                  </summary>
+                  <div class="collapsible-body">
+                    <div class="schedule-override-columns"><span>配置项</span><span>参数</span><span></span></div>
+                    <div id="scheduleOverrideList" class="schedule-override-list"></div>
+                    <button class="secondary-button compact-button schedule-override-add" id="addScheduleOverride" type="button">
+                      <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                      <span>添加配置项</span>
+                    </button>
+                  </div>
+                </details>
+
+                <details class="collapsible-card schedule-advanced">
+                  <summary>
+                    <svg class="ui-icon chevron-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+                    <span>高级选项</span>
+                  </summary>
+                  <div class="collapsible-body">
+                    <div class="schedule-form-grid">
+                      <div class="detail-field">
+                        <label for="scheduleProgram">启动程序</label>
+                        <div class="input-action-wrap">
+                          <input id="scheduleProgram" type="text" placeholder="启动路径" />
+                          <button class="field-icon-button" type="button" data-pick-target="scheduleProgram" data-pick-mode="file" data-tooltip="选择文件" aria-label="选择启动程序">
+                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l1.8 2h9.2v8.2a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8Z" /><path d="M3.5 7.5V6.8A1.8 1.8 0 0 1 5.3 5h4l1.8 2.5" /></svg>
+                          </button>
+                        </div>
+                      </div>
+                      <div class="detail-field">
+                        <label for="scheduleArguments" class="field-label-with-help">
+                          <span>启动参数</span>
+                          <span class="field-help" tabindex="0" data-tooltip="-a / --automation：无界面自动化模式&#10;-s / --server-chan：发送本次 Server 酱报告（需配合 -a）" aria-label="启动参数说明">?</span>
+                        </label>
+                        <input id="scheduleArguments" type="text" placeholder="-a -s" />
+                      </div>
+                      <div class="detail-field">
+                        <label for="scheduleWorkingDirectory">工作目录</label>
+                        <div class="input-action-wrap">
+                          <input id="scheduleWorkingDirectory" type="text" placeholder="工作目录" />
+                          <button class="field-icon-button" type="button" data-pick-target="scheduleWorkingDirectory" data-pick-mode="folder" data-tooltip="选择目录" aria-label="选择工作目录">
+                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l1.8 2h9.2v8.2a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8Z" /><path d="M3.5 7.5V6.8A1.8 1.8 0 0 1 5.3 5h4l1.8 2.5" /></svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="schedule-rules">
+                      <label class="switch-field switch-card">
+                        <input id="scheduleWakeToRun" type="checkbox" />
+                        <span>唤醒电脑运行</span>
+                      </label>
+                      <label class="switch-field switch-card">
+                        <input id="scheduleRunOnBattery" type="checkbox" />
+                        <span>使用电池时仍运行</span>
+                      </label>
+                      <div class="detail-field">
+                        <label for="scheduleLimitHours">最长运行时间（小时）</label>
+                        <input id="scheduleLimitHours" type="number" min="1" max="168" step="1" />
+                      </div>
+                      <div class="detail-field">
+                        <label for="scheduleMultipleInstances">重复触发时</label>
+                        <select id="scheduleMultipleInstances">
+                          <option value="IgnoreNew">忽略新实例</option>
+                          <option value="StopExisting">停止旧实例</option>
+                          <option value="Queue">排队等待</option>
+                          <option value="Parallel">并行运行</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </div>
+          </section>
+
+          <!-- Page 4: System Settings -->
+          <section class="panel page-panel hidden" id="configPage" data-page-panel="config">
+            <div class="panel-header">
+              <h2>设置</h2>
+              <button class="secondary-button compact-button" id="reloadButton" type="button" data-tooltip="从磁盘重新读取 config.yaml" aria-label="重新加载配置">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8.5" /><path d="M20 4v4.5h-4.5" /></svg>
+                <span>重载配置</span>
+              </button>
+            </div>
+            <div class="page-scroll">
+              <div class="page-container settings-form">
+                <section class="form-group-card">
+                  <div class="setting-inline-row">
+                    <span class="group-card-title">外观</span>
+                    <div class="segmented-tabs" id="themeSegmented" role="radiogroup" aria-label="外观模式">
+                      <button class="segmented-tab active" type="button" role="radio" aria-checked="true" data-theme-option="system">跟随系统</button>
+                      <button class="segmented-tab" type="button" role="radio" aria-checked="false" data-theme-option="light">浅色</button>
+                      <button class="segmented-tab" type="button" role="radio" aria-checked="false" data-theme-option="dark">深色</button>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="form-group-card">
+                  <h3 class="group-card-title">执行策略</h3>
+                  <div class="form-grid-2">
+                    <div class="detail-field">
+                      <label for="systemTaskExecutionMode">任务执行顺序</label>
+                      <select id="systemTaskExecutionMode">
+                        <option value="parallel">并行</option>
+                        <option value="sequential">串行（节省内存）</option>
+                      </select>
+                    </div>
+                    <div class="detail-field">
+                      <label for="systemLogLevel">日志级别</label>
+                      <select id="systemLogLevel">
+                        <option>DEBUG</option>
+                        <option>INFO</option>
+                        <option>WARNING</option>
+                        <option>ERROR</option>
+                      </select>
+                    </div>
+                    <div class="detail-field">
+                      <label for="systemStartDelay">启动前等待（秒）</label>
+                      <input id="systemStartDelay" type="number" min="0" max="3600" step="1" />
+                    </div>
+                    <div class="detail-field">
+                      <label for="systemTimeout">超时时间（分钟）</label>
+                      <input id="systemTimeout" type="number" min="1" step="1" />
+                    </div>
+                    <div class="detail-field">
+                      <label for="systemDelay">完成后动作延时（秒）</label>
+                      <input id="systemDelay" type="number" min="0" />
+                    </div>
+                    <div class="detail-field">
+                      <label>音频控制</label>
+                      <label class="switch-field switch-card">
+                        <input id="systemMuteDuringAutomation" type="checkbox" />
+                        <span>运行时静音</span>
+                      </label>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="form-group-card">
+                  <h3 class="group-card-title">通知配置</h3>
+                  <div class="detail-field">
+                    <label for="systemSendKey">Server 酱 Key</label>
+                    <div class="input-action-wrap">
+                      <input id="systemSendKey" type="password" autocomplete="new-password" placeholder="未配置" />
+                      <button class="field-icon-button" id="toggleServerKey" type="button" data-tooltip="显示 Server 酱 Key" aria-label="显示 Server 酱 Key">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.2-5 9.5-5 9.5 5 9.5 5-3.2 5-9.5 5-9.5-5-9.5-5Z" /><circle cx="12" cy="12" r="2.2" /></svg>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </section>
         </main>
       </div>
 
@@ -160,9 +391,12 @@
         <div class="resize-handle resize-sw" data-resize-edge="sw"></div>
         <div class="resize-handle resize-nw" data-resize-edge="nw"></div>
       </div>
-
     </div>
-    <div id="toast" class="toast"></div>
+
+    <div id="floatingTooltip" class="floating-tooltip" role="tooltip" hidden></div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script src="status_utils.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

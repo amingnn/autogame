@@ -217,7 +217,6 @@ def _AES(v: bytes, k: bytes):
     iv = '0102030405060708'
     key = AES(k)
     c = Cipher(key, CBC(iv.encode('utf-8')))
-    c.encryptor()
     # 填充明文
     v += b'\x00'
     while len(v) % 16 != 0:
@@ -300,15 +299,20 @@ def get_d_id():
 
     des_result = _AES(GZIP(_DES(des_target)), priId.encode('utf-8'))
 
-    response = requests.post(devices_info_url, json={
-        'appId': 'default',
-        'compress': 2,
-        'data': des_result,
-        'encode': 5,
-        'ep': ep,
-        'organization': SM_CONFIG['organization'],
-        'os': 'web'  # 固定值
-    })
+    response = requests.post(
+        devices_info_url,
+        json={
+            'appId': 'default',
+            'compress': 2,
+            'data': des_result,
+            'encode': 5,
+            'ep': ep,
+            'organization': SM_CONFIG['organization'],
+            'os': 'web'  # 固定值
+        },
+        timeout=15,
+    )
+    response.raise_for_status()
 
     resp = response.json()
     if resp['code'] != 1100:

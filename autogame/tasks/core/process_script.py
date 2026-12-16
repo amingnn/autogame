@@ -191,7 +191,7 @@ class ProcessScriptAdapter:
                 report_lines=tuple(report_lines),
             )
 
-        if not process_is_running(handle.script_process):
+        if not await asyncio.to_thread(process_is_running, handle.script_process):
             if handle.completion_started:
                 reason = "完成依据：结束进程任务启动后脚本退出"
                 task_log.info("{}", reason)
@@ -200,6 +200,38 @@ class ProcessScriptAdapter:
                     reason,
                     report_lines=(*report_lines, reason),
                 )
+
+            # 进程已退出时尝试补读尚未换行的尾部残余日志，避免丢失最后一行完成标志。
+            trailing_records = await self._flush_trailing_logs(handle.log_reader)
+            if trailing_records:
+                trailing_obs = self.observe_logs(trailing_records)
+                handle.activity_seen |= trailing_obs.activity_seen
+                handle.completion_started |= trailing_obs.completion_started
+                handle.completion_seen |= trailing_obs.completion_seen
+                if trailing_obs.failure_message:
+                    handle.failure_message = trailing_obs.failure_message
+                for item in trailing_obs.messages:
+                    if not item.message or item.key in handle.logged_lines:
+                        continue
+                    handle.logged_lines.add(item.key)
+                    task_log.info("{}", item.message)
+                    if item.reportable:
+                        event_time = format_report_clock(item.event_at)
+                        report_lines.append(
+                            f"[{event_time}] {item.message}" if event_time else item.message
+                        )
+                if handle.failure_message:
+                    return AdapterResult(
+                        "failed",
+                        handle.failure_message,
+                        report_lines=tuple(report_lines),
+                    )
+                if handle.completion_seen:
+                    return AdapterResult(
+                        "completed",
+                        "检测到任务完成标志",
+                        report_lines=tuple(report_lines),
+                    )
 
             # MaaEnd 启动时可能先退出启动器，再由同目录的新进程接管。
             # 给进程替换和首批日志一个短暂窗口，避免把正常启动误判为失败。
@@ -244,6 +276,7 @@ class ProcessScriptAdapter:
 
         elapsed = now - handle.started_at_monotonic
         if elapsed >= self.spec.timeout_seconds:
+            await self.stop(context, handle)
             return AdapterResult(
                 "failed",
                 f"脚本运行超过 {self.spec.timeout_seconds / 60:.0f} 分钟",
@@ -255,6 +288,17 @@ class ProcessScriptAdapter:
             waiting_for_completion=True,
             report_lines=tuple(report_lines),
         )
+
+    @staticmethod
+    async def _flush_trailing_logs(
+        log_reader: IncrementalLogReader,
+    ) -> list[tuple[Path, str]]:
+        """兼容测试中的轻量 reader，仅在支持 flush_incomplete 时补读尾部未换行内容。"""
+
+        try:
+            return await asyncio.to_thread(log_reader.read_lines, flush_incomplete=True)
+        except TypeError:
+            return []
 
     def _inactivity_outcome(
         self,

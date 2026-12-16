@@ -19,23 +19,17 @@ class StateStore:
         self.path = path
         self._lock = FileLock(str(path) + ".lock")
 
-    def load(self) -> dict[str, str]:
-        """读取有效的任务最近成功时间，兼容旧版平面 JSON。"""
+    def load_snapshot(self) -> tuple[dict[str, str], dict[str, dict[str, object]]]:
+        """单次加锁读取全部任务最近成功时间与每日额度周期计数。"""
 
         with self._lock:
             records = self._read_records()
-        return {
+        last_success = {
             name: str(record["last_success_at"])
             for name, record in records.items()
             if isinstance(record.get("last_success_at"), str)
         }
-
-    def load_daily_counts(self) -> dict[str, dict[str, object]]:
-        """读取有效的额度周期计数。"""
-
-        with self._lock:
-            records = self._read_records()
-        return {
+        daily_counts = {
             name: {
                 "cycle_key": record["daily_cycle_key"],
                 "count": record["daily_success_count"],
@@ -45,6 +39,19 @@ class StateStore:
             and isinstance(record.get("daily_success_count"), int)
             and not isinstance(record.get("daily_success_count"), bool)
         }
+        return last_success, daily_counts
+
+    def load(self) -> dict[str, str]:
+        """读取有效的任务最近成功时间，兼容旧版平面 JSON。"""
+
+        last_success, _ = self.load_snapshot()
+        return last_success
+
+    def load_daily_counts(self) -> dict[str, dict[str, object]]:
+        """读取有效的额度周期计数。"""
+
+        _, daily_counts = self.load_snapshot()
+        return daily_counts
 
     def record_success(
         self,

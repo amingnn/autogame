@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -11,14 +10,22 @@ from typing import TYPE_CHECKING, Any
 
 from autogame.automation.scheduler import (
     get_schedule_config,
-    get_scheduled_times,
     set_schedule_config,
-    set_scheduled_times,
     sync_wol_schedule,
 )
+from autogame.automation.wol_sync import check_wol_server_status
 
 if TYPE_CHECKING:
     from autogame.desktop.app import DesktopBackend
+
+
+_RUN_START_PREFIXES = (
+    "任务开始，任务类型",
+    "任务开始, 任务类型",
+    "任务开始：任务类型",
+    "任务开始: 任务类型",
+)
+_RUN_END_PREFIXES = ("任务完成，耗时 ", "任务失败：", "任务失败:")
 
 
 class DesktopBridge:
@@ -29,11 +36,21 @@ class DesktopBridge:
         self._window: Any = None
         self._maximized = False
         self._log_session_started_at = datetime.now()
+        # 按文件 (mtime_ns, size) 缓存已过滤的组件日志行，避免高频轮询重复全量扫描 7 天日志。
+        self._task_log_cache: dict[Path, tuple[int, int, list[tuple[str, str, str]]]] = {}
 
     def _bind_window(self, window: Any) -> None:
         """绑定 pywebview 窗口，供自绘标题栏控制窗口状态。"""
 
         self._window = window
+
+    def _schedule_paths(self) -> tuple[Path | None, Path | None, Path | None]:
+        """当存在后端实例时从 AppPaths 读取计划任务路径，测试无后端时回退默认路径。"""
+
+        if self._backend is None:
+            return None, None, None
+        paths = self._backend.call(lambda: self._backend.manager.config.paths)
+        return paths.schedule_file, paths.schedule_override_file, paths.config_file
 
     def minimize_window(self) -> dict[str, object]:
         """最小化桌面窗口。"""
@@ -87,25 +104,41 @@ class DesktopBridge:
             data["batch_running"] = bool(
                 getattr(self._backend, "batch_running", False)
             )
+            data["power_pending"] = bool(
+                getattr(self._backend, "power_pending", False)
+            )
+            data["power_pending_action"] = getattr(
+                self._backend, "power_pending_action", None
+            )
         return result
 
-    def get_scheduled_times(self) -> dict[str, object]:
-        """读取现有 AutoGame Windows 计划任务的触发时间。"""
-
-        try:
-            return {"ok": True, "data": get_scheduled_times()}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-
     def get_schedule_config(self) -> dict[str, object]:
+        """读取计划任务完整配置与 WOL 同步状态。"""
+
         try:
-            return {"ok": True, "data": get_schedule_config()}
+            schedule_file, override_file, config_file = self._schedule_paths()
+            return {
+                "ok": True,
+                "data": get_schedule_config(
+                    schedule_file=schedule_file,
+                    override_file=override_file,
+                    config_path=config_file,
+                ),
+            }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
     def update_schedule_config(self, payload: dict[str, object]) -> dict[str, object]:
+        """保存计划任务配置并同步到可选的 NAS WOL 服务。"""
+
         try:
-            saved = set_schedule_config(dict(payload or {}))
+            schedule_file, override_file, config_file = self._schedule_paths()
+            saved = set_schedule_config(
+                dict(payload or {}),
+                schedule_file=schedule_file,
+                override_file=override_file,
+                config_path=config_file,
+            )
             wol_result = saved.get("wol_sync_result")
             message = "计划任务已保存"
             if isinstance(wol_result, dict):
@@ -121,7 +154,11 @@ class DesktopBridge:
         """立即把当前计划任务时间同步到 NAS 端 WOL 服务。"""
 
         try:
-            result = sync_wol_schedule(dict(payload or {}) if payload is not None else None)
+            schedule_file, _, _ = self._schedule_paths()
+            result = sync_wol_schedule(
+                dict(payload or {}) if payload is not None else None,
+                schedule_file=schedule_file,
+            )
             return {
                 "ok": True,
                 "data": result,
@@ -130,40 +167,20 @@ class DesktopBridge:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def launch_automation(self, completion_action_once: str = "") -> dict[str, object]:
-        """在独立进程中启动无界面自动化并推送运行报告。"""
+    def get_wol_status(self, payload: dict[str, object] | None = None) -> dict[str, object]:
+        """检测 NAS WOL 服务连通性；支持传入未保存的表单地址进行即时测试。"""
 
         try:
-            project_dir = Path(__file__).resolve().parents[2]
-            command = [sys.executable, str(project_dir / "main.py"), "-a", "-f", "-s"]
-            if completion_action_once in {"none", "sleep", "hibernate", "shutdown"}:
-                command.extend(["--completion-action-once", completion_action_once])
-            process = subprocess.Popen(
-                command,
-                cwd=project_dir,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=(
-                    getattr(subprocess, "DETACHED_PROCESS", 0)
-                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                ),
-            )
-            return {"ok": True, "pid": process.pid, "message": "后台自动化已启动"}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-
-    def update_scheduled_times(self, times: list[str]) -> dict[str, object]:
-        """把页面提交的每日时间列表交给项目 PowerShell 模板。"""
-
-        try:
-            saved = set_scheduled_times(list(times or []))
-            return {
-                "ok": True,
-                "data": saved,
-                "message": f"已写入每日定时任务：{', '.join(saved)}",
-            }
+            schedule_file, _, _ = self._schedule_paths()
+            if payload is not None:
+                data = check_wol_server_status(
+                    wol_sync=dict(payload),
+                    schedule_file=schedule_file,
+                    check_when_disabled=True,
+                )
+            else:
+                data = check_wol_server_status(schedule_file=schedule_file)
+            return {"ok": True, "data": data}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -171,22 +188,21 @@ class DesktopBridge:
         """仅在用户主动查看时返回已保存的 Server 酱 Key。"""
 
         try:
-            return {
-                "ok": True,
-                "data": {"key": self._backend.manager.config.system.server_chan_key},
-            }
+            key = self._backend.call(
+                lambda: self._backend.manager.config.system.server_chan_key_value
+            )
+            return {"ok": True, "data": {"key": key}}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def run_task(self, task_name: str, force: bool = False) -> dict[str, object]:
+    def run_task(self, task_name: str, allow_over_quota: bool = False) -> dict[str, object]:
         """从桌面手动启动指定任务。"""
 
         try:
             accepted = self._backend.start_batch(
                 "none",
                 task_names=[task_name],
-                force=bool(force),
-                allow_over_quota=bool(force),
+                allow_over_quota=bool(allow_over_quota),
             )
             return {
                 "ok": True,
@@ -203,19 +219,14 @@ class DesktopBridge:
             action = str(completion_action or "")
             if action and action not in {"none", "sleep", "hibernate", "shutdown"}:
                 raise ValueError("无效的完成后动作")
-            eligible = [
-                name
-                for name in self._backend.manager.config.ordered_task_names
-                if self._backend.manager.config.tasks[name].enabled
-                and self._backend.manager.should_run(name)
-            ]
+            eligible = self._backend.call(self._collect_eligible_tasks)
             if not eligible:
                 return {
                     "ok": True,
                     "accepted": False,
                     "message": "今日没有剩余次数可运行",
                 }
-            accepted = self._backend.start_batch(action or None, force=False)
+            accepted = self._backend.start_batch(action or None)
             return {
                 "ok": True,
                 "accepted": accepted,
@@ -223,6 +234,16 @@ class DesktopBridge:
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+    def _collect_eligible_tasks(self) -> list[str]:
+        """在后台事件循环线程内安全筛选当前仍有额度的已启用任务。"""
+
+        manager = self._backend.manager
+        return [
+            name
+            for name in manager.config.ordered_task_names
+            if manager.config.tasks[name].enabled and manager.should_run(name)
+        ]
 
     def stop_all_tasks(self) -> dict[str, object]:
         """停止桌面模式当前启动的全部任务及其进程树。"""
@@ -249,6 +270,31 @@ class DesktopBridge:
                 "ok": True,
                 "stopped": stopped,
                 "remaining": list(remaining),
+                "message": message,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def cancel_power_action(self) -> dict[str, object]:
+        """立即取消待执行的电源倒计时或系统关机计划。"""
+
+        try:
+            cancelled_batch, cancelled_os = self._backend.submit(
+                self._backend.cancel_power_action()
+            )
+            if cancelled_batch and cancelled_os:
+                message = "已取消待执行的电源动作与系统关机倒计时"
+            elif cancelled_os:
+                message = "已取消系统关机倒计时"
+            elif cancelled_batch:
+                message = "已取消待执行的电源动作"
+            else:
+                message = "当前没有待执行的电源动作"
+            return {
+                "ok": True,
+                "cancelled": bool(cancelled_batch or cancelled_os),
+                "cancelled_batch": bool(cancelled_batch),
+                "cancelled_os": bool(cancelled_os),
                 "message": message,
             }
         except Exception as exc:
@@ -304,7 +350,7 @@ class DesktopBridge:
         """读取最近主日志的末尾内容。"""
 
         try:
-            log_dir = self._backend.manager.config.log_dir
+            log_dir = self._backend.call(lambda: self._backend.manager.config.log_dir)
             return {
                 "ok": True,
                 "data": self._read_recent_logs(
@@ -317,14 +363,18 @@ class DesktopBridge:
             return {"ok": False, "error": str(exc)}
 
     def get_recent_task_logs(self) -> dict[str, object]:
-        """读取各任务最近一次运行的完整日志。"""
+        """读取各任务最近一次运行的完整日志（未变更的日志文件直接命中缓存）。"""
 
         try:
-            manager = self._backend.manager
-            log_dir = manager.config.log_dir
+            log_dir, task_names = self._backend.call(
+                lambda: (
+                    self._backend.manager.config.log_dir,
+                    set(self._backend.manager.config.tasks),
+                )
+            )
             return {
                 "ok": True,
-                "data": self._read_recent_task_logs(log_dir, set(manager.config.tasks)),
+                "data": self._read_recent_task_logs_cached(log_dir, task_names),
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -333,7 +383,7 @@ class DesktopBridge:
         """打开当前配置的日志目录。"""
 
         try:
-            log_dir = self._backend.manager.config.log_dir
+            log_dir = self._backend.call(lambda: self._backend.manager.config.log_dir)
             log_dir.mkdir(parents=True, exist_ok=True)
             if hasattr(os, "startfile"):
                 os.startfile(str(log_dir))  # type: ignore[attr-defined]
@@ -342,6 +392,62 @@ class DesktopBridge:
             else:
                 raise RuntimeError("当前系统不支持打开日志文件夹")
             return {"ok": True, "message": "日志文件夹已打开"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def pick_path(
+        self,
+        mode: str = "file",
+        initial_path: str = "",
+        file_types: list[str] | None = None,
+    ) -> dict[str, object]:
+        """调用系统原生文件或目录选择框，返回用户选中的路径。"""
+
+        if self._window is None:
+            return {"ok": False, "error": "桌面窗口尚未初始化"}
+        try:
+            import webview
+
+            normalized_mode = str(mode or "file").strip().lower()
+            if normalized_mode not in {"file", "folder"}:
+                raise ValueError("无效的路径选择模式")
+            dialog_enum = getattr(webview, "FileDialog", None)
+            if dialog_enum is not None:
+                dialog_type = (
+                    dialog_enum.FOLDER
+                    if normalized_mode == "folder"
+                    else dialog_enum.OPEN
+                )
+            else:
+                dialog_type = (
+                    webview.FOLDER_DIALOG
+                    if normalized_mode == "folder"
+                    else webview.OPEN_DIALOG
+                )
+
+            directory = ""
+            raw_initial = str(initial_path or "").strip()
+            if raw_initial:
+                candidate = Path(raw_initial)
+                if candidate.is_dir():
+                    directory = str(candidate)
+                elif candidate.parent.is_dir():
+                    directory = str(candidate.parent)
+
+            kwargs: dict[str, Any] = {
+                "directory": directory,
+                "allow_multiple": False,
+            }
+            if normalized_mode == "file" and file_types:
+                kwargs["file_types"] = tuple(str(item) for item in file_types)
+
+            selection = self._window.create_file_dialog(dialog_type, **kwargs)
+            chosen = ""
+            if isinstance(selection, str):
+                chosen = selection
+            elif selection:
+                chosen = str(selection[0])
+            return {"ok": True, "data": {"path": chosen}}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -403,6 +509,79 @@ class DesktopBridge:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    def _read_recent_task_logs_cached(
+        self,
+        log_dir: Path,
+        task_names: set[str],
+    ) -> list[str]:
+        files = sorted(
+            path
+            for path in log_dir.glob("*.log")
+            if not path.name.startswith("notify-")
+        )
+        existing_set = set(files)
+        for stale in list(self._task_log_cache):
+            if stale not in existing_set:
+                del self._task_log_cache[stale]
+
+        parsed_files: list[list[tuple[str, str, str]]] = []
+        for path in files:
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            cached = self._task_log_cache.get(path)
+            if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+                parsed_files.append(cached[2])
+                continue
+            entries: list[tuple[str, str, str]] = []
+            try:
+                raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in raw_lines:
+                parts = line.split(" | ", 3)
+                if len(parts) != 4:
+                    continue
+                component = parts[2].strip()
+                if component != "autogame":
+                    entries.append((component, parts[3], line))
+            self._task_log_cache[path] = (stat.st_mtime_ns, stat.st_size, entries)
+            parsed_files.append(entries)
+
+        return self._assemble_latest_task_runs(parsed_files, task_names)
+
+    @staticmethod
+    def _assemble_latest_task_runs(
+        parsed_files: list[list[tuple[str, str, str]]],
+        task_names: set[str],
+    ) -> list[str]:
+        latest_runs: dict[str, list[str]] = {}
+        fallback_lines: dict[str, str] = {}
+        active_runs: set[str] = set()
+
+        for entries in parsed_files:
+            for component, message, line in entries:
+                if component not in task_names:
+                    continue
+                if message.startswith(_RUN_START_PREFIXES):
+                    latest_runs[component] = [line]
+                    active_runs.add(component)
+                elif component in active_runs:
+                    latest_runs[component].append(line)
+                    if message.startswith(_RUN_END_PREFIXES):
+                        active_runs.remove(component)
+                elif component not in latest_runs:
+                    fallback_lines[component] = line
+
+        lines: list[str] = []
+        for task_name in sorted(task_names):
+            task_logs = latest_runs.get(task_name)
+            if not task_logs and task_name in fallback_lines:
+                task_logs = [fallback_lines[task_name]]
+            lines.extend(task_logs or [])
+        return lines
+
     @staticmethod
     def _read_recent_logs(
         log_dir: Path,
@@ -447,40 +626,12 @@ class DesktopBridge:
             for path in log_dir.glob("*.log")
             if not path.name.startswith("notify-")
         )
-        latest_runs: dict[str, list[str]] = {}
-        fallback_lines: dict[str, str] = {}
-        active_runs: set[str] = set()
-        run_start_prefixes = (
-            "任务开始，任务类型",
-            "任务开始, 任务类型",
-            "任务开始：任务类型",
-            "任务开始: 任务类型",
-        )
-        run_end_prefixes = ("任务完成，耗时 ", "任务失败：", "任务失败:")
-
+        parsed_files: list[list[tuple[str, str, str]]] = []
         for path in files:
+            entries: list[tuple[str, str, str]] = []
             for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
                 parts = line.split(" | ", 3)
-                if len(parts) != 4:
-                    continue
-                component = parts[2].strip()
-                if component not in task_names:
-                    continue
-                message = parts[3]
-                if message.startswith(run_start_prefixes):
-                    latest_runs[component] = [line]
-                    active_runs.add(component)
-                elif component in active_runs:
-                    latest_runs[component].append(line)
-                    if message.startswith(run_end_prefixes):
-                        active_runs.remove(component)
-                elif component not in latest_runs:
-                    fallback_lines[component] = line
-
-        lines: list[str] = []
-        for task_name in sorted(task_names):
-            task_logs = latest_runs.get(task_name)
-            if not task_logs and task_name in fallback_lines:
-                task_logs = [fallback_lines[task_name]]
-            lines.extend(task_logs or [])
-        return lines
+                if len(parts) == 4:
+                    entries.append((parts[2].strip(), parts[3], line))
+            parsed_files.append(entries)
+        return DesktopBridge._assemble_latest_task_runs(parsed_files, task_names)

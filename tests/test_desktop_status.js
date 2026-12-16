@@ -1,23 +1,13 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+const {
+  taskTimeStatusClass,
+  taskStatusPresentation,
+  computeWolWakeTime,
+  filterLogEntries,
+} = require("../autogame/desktop/ui/status_utils.js");
 
-const appPath = path.join(__dirname, "..", "autogame", "desktop", "ui", "app.js");
-const appSource = fs.readFileSync(appPath, "utf8");
-const helperEnd = appSource.indexOf("function showToast(message, error = false)");
-assert.notEqual(helperEnd, -1, "status helpers should precede DOM actions");
-
-const context = vm.createContext({});
-vm.runInContext(
-  `${appSource.slice(0, helperEnd)}\n` +
-    "globalThis.statusTestApi = { taskTimeStatusClass, taskStatusPresentation };",
-  context,
-);
-
-const { taskTimeStatusClass, taskStatusPresentation } = context.statusTestApi;
 const maa = { name: "maa", state: "completed", enabled: true, daily_success_count: 1, daily_success_limit: 2 };
 const success = "2026-11-24 05:00:00";
 const at = (value) => new Date(`${value}+08:00`);
@@ -50,5 +40,21 @@ assert.equal(taskTimeStatusClass(skyland, "2026-11-25 05:00:00", at("2026-11-25T
 assert.equal(taskTimeStatusClass(skyland, "2026-11-24 05:00:00", at("2026-11-25T17:00:00")), "status-blue");
 assert.equal(taskTimeStatusClass(skyland, "2026-11-23 05:00:00", at("2026-11-25T17:00:00")), "status-yellow");
 assert.equal(taskTimeStatusClass(skyland, "2026-11-22 05:00:00", at("2026-11-25T17:00:00")), "status-red");
+
+assert.equal(computeWolWakeTime("07:00", 5), "06:55");
+assert.equal(computeWolWakeTime("00:02", 5), "23:57");
+assert.equal(computeWolWakeTime("12:30", 0), "12:30");
+assert.equal(computeWolWakeTime("invalid", 5), "");
+
+const sampleLogs = [
+  { level: "DEBUG", message: "d" },
+  { level: "INFO", message: "i" },
+  { level: "WARNING", message: "w" },
+  { level: "ERROR", message: "e" },
+];
+assert.equal(filterLogEntries(sampleLogs, "ALL").length, 4);
+assert.equal(filterLogEntries(sampleLogs, "INFO").length, 3);
+assert.equal(filterLogEntries(sampleLogs, "WARNING").length, 2);
+assert.equal(filterLogEntries(sampleLogs, "ERROR").length, 1);
 
 process.stdout.write("desktop status boundary checks passed\n");

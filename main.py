@@ -23,12 +23,6 @@ def _parse_args() -> argparse.Namespace:
         help="以无界面自动化模式运行",
     )
     parser.add_argument(
-        "-f",
-        "--force",
-        action="store_true",
-        help="自动化模式下尝试运行所有已启用且仍有每日次数的任务",
-    )
-    parser.add_argument(
         "-s",
         "--server-chan",
         action="store_true",
@@ -51,8 +45,8 @@ def main() -> None:
     """根据启动参数进入桌面模式或自动化模式。"""
 
     arguments = _parse_args()
-    if (arguments.force or arguments.server_chan or arguments.completion_action_once is not None or arguments.config_override is not None) and not arguments.automation:
-        raise SystemExit("-f/--force、-s/--server-chan、--completion-action-once 和 --config-override 只能与 -a/--automation 一起使用")
+    if (arguments.server_chan or arguments.completion_action_once is not None or arguments.config_override is not None) and not arguments.automation:
+        raise SystemExit("-s/--server-chan、--completion-action-once 和 --config-override 只能与 -a/--automation 一起使用")
     if sys.platform == "win32" and not arguments.automation:
         # 桌面模式不应显示控制台；即使用户通过 python.exe 启动，也主动释放控制台窗口。
         ctypes.windll.kernel32.FreeConsole()
@@ -70,7 +64,6 @@ def main() -> None:
         asyncio.run(
             run_automation(
                 config,
-                force=arguments.force,
                 server_chan=arguments.server_chan,
                 completion_action_once=arguments.completion_action_once,
             )

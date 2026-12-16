@@ -1,4 +1,4 @@
-"""调用项目计划任务脚本读取或更新每日运行时间。"""
+"""调用项目计划任务脚本读取或更新每日运行时间与配置。"""
 
 from __future__ import annotations
 
@@ -12,20 +12,21 @@ import tempfile
 from io import StringIO
 from pathlib import Path
 
+from ruamel.yaml import YAML
+
 from autogame.automation.wol_sync import (
     mask_wol_sync_config,
     normalize_wol_sync_config,
     sync_schedule_to_wol,
 )
-from autogame.config import Config
+from autogame.config import AppPaths, Config
 from autogame.logger import mlog
-from ruamel.yaml import YAML
 
 
 TIME_PATTERN = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 SCHEDULE_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "register-autogame-task.ps1"
-SCHEDULE_CONFIG_FILE = Path(__file__).resolve().parents[2] / "data" / "schedule.json"
-SCHEDULE_OVERRIDE_FILE = SCHEDULE_CONFIG_FILE.with_name("schedule-override.yaml")
+SCHEDULE_CONFIG_FILE = AppPaths.default().schedule_file
+SCHEDULE_OVERRIDE_FILE = AppPaths.default().schedule_override_file
 SENSITIVE_CONFIG_KEYS = {"server_chan_key", "password", "phone"}
 CONFIG_FIELD_LABELS = {
     "log_level": "日志级别",
@@ -45,76 +46,89 @@ CONFIG_FIELD_LABELS = {
 }
 
 
-def get_scheduled_times() -> list[str]:
-    """读取 AutoGame 计划任务中的每日触发时间。"""
+def _atomic_write_text(path: Path, content: str) -> None:
+    """把文本写入同目录临时文件后原子替换目标文件。"""
 
-    result = _run_script("-List")
-    parsed = json.loads(result)
-    if not isinstance(parsed, list) or any(not isinstance(item, str) for item in parsed):
-        raise RuntimeError("计划任务脚本返回了无效时间列表")
-    return sorted(set(parsed))
-
-
-def set_scheduled_times(times: list[str]) -> list[str]:
-    """把多个每日触发时间交给现有 PowerShell 模板注册，并按配置同步到 NAS WOL 服务。"""
-
-    normalized = sorted(set(value.strip() for value in times if value.strip()))
-    if not normalized:
-        raise ValueError("至少添加一个每日运行时间")
-    invalid = [value for value in normalized if not TIME_PATTERN.fullmatch(value)]
-    if invalid:
-        raise ValueError(f"无效的运行时间：{', '.join(invalid)}")
-    _run_script("-TimesCsv", ",".join(normalized))
-    saved = get_scheduled_times()
-    saved_config = _read_saved_schedule_config()
-    wol_sync = saved_config.get("wol_sync")
-    if isinstance(wol_sync, dict) and wol_sync.get("enabled"):
-        try:
-            sync_schedule_to_wol(
-                wol_sync,
-                schedule_enabled=bool(saved_config.get("enabled", True)),
-                schedule_times=saved,
-            )
-        except Exception as exc:
-            mlog.warning(f"计划时间同步到 NAS WOL 服务失败：{exc}")
-    return saved
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f"{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            temp_name = stream.name
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, path)
+    finally:
+        if temp_name:
+            temp_path = Path(temp_name)
+            if temp_path.exists():
+                temp_path.unlink(missing_ok=True)
 
 
-def _read_saved_schedule_config() -> dict[str, object]:
+def _read_saved_schedule_config(schedule_file: Path | None = None) -> dict[str, object]:
     """读取本地保存的计划任务 JSON 原始配置。"""
 
-    if not SCHEDULE_CONFIG_FILE.is_file():
+    target = schedule_file or SCHEDULE_CONFIG_FILE
+    if not target.is_file():
         return {}
     try:
-        loaded = json.loads(SCHEDULE_CONFIG_FILE.read_text(encoding="utf-8"))
+        loaded = json.loads(target.read_text(encoding="utf-8"))
         return loaded if isinstance(loaded, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def get_schedule_config() -> dict[str, object]:
+def get_schedule_config(
+    *,
+    schedule_file: Path | None = None,
+    override_file: Path | None = None,
+    config_path: Path | None = None,
+) -> dict[str, object]:
     """读取 GUI 计划任务完整配置。"""
 
-    if SCHEDULE_CONFIG_FILE.is_file():
-        result = json.loads(SCHEDULE_CONFIG_FILE.read_text(encoding="utf-8"))
+    target_schedule = schedule_file or SCHEDULE_CONFIG_FILE
+    target_override = override_file or SCHEDULE_OVERRIDE_FILE
+    if target_schedule.is_file():
+        result = json.loads(target_schedule.read_text(encoding="utf-8"))
         if isinstance(result, dict):
-            return _with_config_override(_with_detected_default_program(result))
+            return _with_config_override(
+                _with_detected_default_program(result),
+                override_file=target_override,
+                config_path=config_path,
+            )
     result = json.loads(_run_script("-ListConfig"))
     if not isinstance(result, dict):
         raise RuntimeError("计划任务脚本返回了无效配置")
-    return _with_config_override(_with_detected_default_program(result))
+    return _with_config_override(
+        _with_detected_default_program(result),
+        override_file=target_override,
+        config_path=config_path,
+    )
 
 
-def _with_config_override(config: dict[str, object]) -> dict[str, object]:
+def _with_config_override(
+    config: dict[str, object],
+    *,
+    override_file: Path | None = None,
+    config_path: Path | None = None,
+) -> dict[str, object]:
     """附加计划任务的配置项复写列表与掩码后的 WOL 同步配置。"""
 
+    target_override = override_file or SCHEDULE_OVERRIDE_FILE
     normalized = dict(config)
     overrides = normalized.get("config_overrides")
     if not isinstance(overrides, list):
         overrides = []
-        if normalized.get("config_override_enabled") and SCHEDULE_OVERRIDE_FILE.is_file():
+        if normalized.get("config_override_enabled") and target_override.is_file():
             loader = YAML(typ="safe")
-            with SCHEDULE_OVERRIDE_FILE.open("r", encoding="utf-8") as stream:
+            with target_override.open("r", encoding="utf-8") as stream:
                 legacy = loader.load(stream) or {}
             if isinstance(legacy, dict):
                 def flatten(value: object, prefix: str = "") -> None:
@@ -123,6 +137,7 @@ def _with_config_override(config: dict[str, object]) -> dict[str, object]:
                             flatten(child, f"{prefix}.{key}" if prefix else str(key))
                     else:
                         overrides.append({"path": prefix, "value": value})
+
                 flatten(legacy)
     global_overrides = [
         item for item in overrides
@@ -131,13 +146,13 @@ def _with_config_override(config: dict[str, object]) -> dict[str, object]:
     normalized["config_overrides"] = _mask_override_values(global_overrides)
     normalized.pop("config_override_enabled", None)
     normalized.pop("config_override_yaml", None)
-    normalized["current_config_options"] = _current_config_options()
+    normalized["current_config_options"] = _current_config_options(config_path)
     raw_wol = normalized.get("wol_sync")
     normalized["wol_sync"] = mask_wol_sync_config(raw_wol if isinstance(raw_wol, dict) else None)
     return normalized
 
 
-def _current_config_options() -> list[dict[str, object]]:
+def _current_config_options(config_path: Path | None = None) -> list[dict[str, object]]:
     """返回可选配置项及其当前值，敏感值只返回已配置标记。"""
 
     options: list[dict[str, object]] = []
@@ -160,7 +175,7 @@ def _current_config_options() -> list[dict[str, object]]:
         label = CONFIG_FIELD_LABELS.get(key, key)
         options.append({"path": prefix, "label": label, "value": value, "type": value_type, "sensitive": sensitive})
 
-    flatten(Config.load().system.model_dump(mode="python"), "system")
+    flatten(Config.load(config_path).system.model_dump(mode="python"), "system")
     return options
 
 
@@ -180,10 +195,20 @@ def _mask_override_values(overrides: list[object]) -> list[dict[str, object]]:
     return safe
 
 
+def _strip_removed_force_flag(arguments: str) -> str:
+    """清理旧计划任务中已移除的 -f/--force 参数，保留其余参数不变。"""
+
+    cleaned = re.sub(r"(?:(?<=^)|(?<=\s))(?:-f|--force)(?=$|\s)", "", arguments)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
 def _with_detected_default_program(config: dict[str, object]) -> dict[str, object]:
-    """未设置计划程序时，默认安排当前游伴以自动化模式启动。"""
+    """未设置计划程序时，默认安排当前程序以自动化模式启动。"""
 
     normalized = dict(config)
+    raw_arguments = str(normalized.get("arguments", "")).strip()
+    if raw_arguments:
+        normalized["arguments"] = _strip_removed_force_flag(raw_arguments)
     if str(normalized.get("program", "")).strip():
         if not str(normalized.get("working_directory", "")).strip():
             normalized["working_directory"] = str(
@@ -199,12 +224,21 @@ def _with_detected_default_program(config: dict[str, object]) -> dict[str, objec
     normalized["program"] = program
     normalized["working_directory"] = str(Path(program).resolve().parent)
     if not str(normalized.get("arguments", "")).strip():
-        normalized["arguments"] = "-a -f -s"
+        normalized["arguments"] = "-a -s"
     return normalized
 
 
-def set_schedule_config(config: dict[str, object]) -> dict[str, object]:
+def set_schedule_config(
+    config: dict[str, object],
+    *,
+    schedule_file: Path | None = None,
+    override_file: Path | None = None,
+    config_path: Path | None = None,
+) -> dict[str, object]:
     """验证并更新计划任务的触发器、程序动作及运行规则。"""
+
+    target_schedule = schedule_file or SCHEDULE_CONFIG_FILE
+    target_override = override_file or SCHEDULE_OVERRIDE_FILE
 
     path = str(config.get("program", "")).strip()
     source_path = path
@@ -214,7 +248,11 @@ def set_schedule_config(config: dict[str, object]) -> dict[str, object]:
     config_overrides = config.get("config_overrides", [])
     if not isinstance(config_overrides, list):
         raise ValueError("配置复写项无效")
-    config_override_yaml = _build_config_override_yaml(config_overrides)
+    config_override_yaml = _build_config_override_yaml(
+        config_overrides,
+        override_file=target_override,
+        config_path=config_path,
+    )
     times = sorted(set(str(value).strip() for value in config.get("times", []) if str(value).strip()))
     enabled = bool(config.get("enabled", True))
     if enabled and (not times or any(not TIME_PATTERN.fullmatch(value) for value in times)):
@@ -235,8 +273,12 @@ def set_schedule_config(config: dict[str, object]) -> dict[str, object]:
         raise ValueError("起始目录不存在，请检查路径后重试")
     if config_overrides:
         if not _is_autogame_program(source_path, arguments, working_directory):
-            raise ValueError("配置复写仅支持当前游伴程序")
-        _validate_config_override(config_override_yaml)
+            raise ValueError("配置复写仅支持当前 AutoGame 程序")
+        _validate_config_override(
+            config_override_yaml,
+            work_dir=target_schedule.parent,
+            config_path=config_path,
+        )
     try:
         limit_hours = int(config.get("execution_limit_hours", 2))
     except (TypeError, ValueError) as exc:
@@ -246,24 +288,25 @@ def set_schedule_config(config: dict[str, object]) -> dict[str, object]:
     multiple = str(config.get("multiple_instances", "IgnoreNew"))
     if multiple not in {"IgnoreNew", "StopExisting", "Queue", "Parallel"}:
         raise ValueError("重复触发规则无效")
-    existing_saved = _read_saved_schedule_config()
+
+    existing_saved = _read_saved_schedule_config(target_schedule)
     existing_wol = existing_saved.get("wol_sync")
     wol_sync = normalize_wol_sync_config(
         config.get("wol_sync"),
         existing_wol if isinstance(existing_wol, dict) else None,
     )
-    SCHEDULE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    target_schedule.parent.mkdir(parents=True, exist_ok=True)
     previous_override = (
-        SCHEDULE_OVERRIDE_FILE.read_text(encoding="utf-8")
-        if SCHEDULE_OVERRIDE_FILE.is_file()
+        target_override.read_text(encoding="utf-8")
+        if target_override.is_file()
         else None
     )
     if config_override_yaml.strip():
-        SCHEDULE_OVERRIDE_FILE.write_text(config_override_yaml, encoding="utf-8")
+        _atomic_write_text(target_override, config_override_yaml)
     else:
-        SCHEDULE_OVERRIDE_FILE.unlink(missing_ok=True)
+        target_override.unlink(missing_ok=True)
     if enabled and config_overrides:
-        arguments = f'{arguments} --config-override "{SCHEDULE_OVERRIDE_FILE}"'.strip()
+        arguments = f'{arguments} --config-override "{target_override}"'.strip()
     normalized = {
         "enabled": enabled, "times": times,
         "program": source_path, "arguments": source_arguments,
@@ -280,21 +323,24 @@ def set_schedule_config(config: dict[str, object]) -> dict[str, object]:
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as stream:
                 task_config = {**normalized, "program": path, "arguments": arguments}
                 json.dump(task_config, stream, ensure_ascii=False)
-                config_path = Path(stream.name)
+                temp_config_path = Path(stream.name)
             try:
-                _run_script("-ConfigPath", str(config_path))
+                _run_script("-ConfigPath", str(temp_config_path))
             finally:
-                config_path.unlink(missing_ok=True)
+                temp_config_path.unlink(missing_ok=True)
         else:
             _run_script("-Remove")
     except Exception:
         if previous_override is None:
-            SCHEDULE_OVERRIDE_FILE.unlink(missing_ok=True)
+            target_override.unlink(missing_ok=True)
         else:
-            SCHEDULE_OVERRIDE_FILE.write_text(previous_override, encoding="utf-8")
+            _atomic_write_text(target_override, previous_override)
         raise
-    SCHEDULE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    SCHEDULE_CONFIG_FILE.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    _atomic_write_text(
+        target_schedule,
+        json.dumps(normalized, ensure_ascii=False, indent=2) + "\n",
+    )
     wol_sync_result: dict[str, object]
     try:
         wol_sync_result = sync_schedule_to_wol(
@@ -305,15 +351,23 @@ def set_schedule_config(config: dict[str, object]) -> dict[str, object]:
     except Exception as exc:
         mlog.warning(f"计划时间同步到 NAS WOL 服务失败：{exc}")
         wol_sync_result = {"synced": False, "skipped": False, "error": str(exc)}
-    response = _with_config_override(normalized)
+    response = _with_config_override(
+        normalized,
+        override_file=target_override,
+        config_path=config_path,
+    )
     response["wol_sync_result"] = wol_sync_result
     return response
 
 
-def sync_wol_schedule(config: dict[str, object] | None = None) -> dict[str, object]:
+def sync_wol_schedule(
+    config: dict[str, object] | None = None,
+    *,
+    schedule_file: Path | None = None,
+) -> dict[str, object]:
     """手动立即同步当前计划任务时间到 NAS WOL 服务。"""
 
-    saved = _read_saved_schedule_config()
+    saved = _read_saved_schedule_config(schedule_file)
     existing_wol = saved.get("wol_sync")
     source = dict(config or {})
     wol_raw = source.get("wol_sync") if "wol_sync" in source else existing_wol
@@ -337,16 +391,22 @@ def sync_wol_schedule(config: dict[str, object] | None = None) -> dict[str, obje
     )
 
 
-def _build_config_override_yaml(items: list[object]) -> str:
+def _build_config_override_yaml(
+    items: list[object],
+    *,
+    override_file: Path | None = None,
+    config_path: Path | None = None,
+) -> str:
     """把列表形式的配置项转换成可校验的嵌套 YAML 复写。"""
 
     if not items:
         return ""
-    options = {str(option["path"]): option for option in _current_config_options()}
+    target_override = override_file or SCHEDULE_OVERRIDE_FILE
+    options = {str(option["path"]): option for option in _current_config_options(config_path)}
     previous: dict[str, object] = {}
-    if SCHEDULE_OVERRIDE_FILE.is_file():
+    if target_override.is_file():
         loader = YAML(typ="safe")
-        with SCHEDULE_OVERRIDE_FILE.open("r", encoding="utf-8") as stream:
+        with target_override.open("r", encoding="utf-8") as stream:
             value = loader.load(stream) or {}
         if isinstance(value, dict):
             previous = value
@@ -405,18 +465,24 @@ def _is_autogame_program(path: str, arguments: str, working_directory: str) -> b
     return "main.py" in arguments.lower() and Path(working_directory or project_root).resolve() == project_root
 
 
-def _validate_config_override(value: str) -> None:
+def _validate_config_override(
+    value: str,
+    *,
+    work_dir: Path | None = None,
+    config_path: Path | None = None,
+) -> None:
     """用真实配置模型验证复写 YAML，并在数据目录建立安全的临时文件。"""
 
-    SCHEDULE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    target_dir = work_dir or SCHEDULE_CONFIG_FILE.parent
+    target_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", suffix=".yaml", delete=False,
-        dir=SCHEDULE_CONFIG_FILE.parent,
+        dir=target_dir,
     ) as stream:
         stream.write(value)
         override_path = Path(stream.name)
     try:
-        Config.load_with_override(override_path)
+        Config.load_with_override(override_path, path=config_path)
     finally:
         override_path.unlink(missing_ok=True)
 
@@ -436,8 +502,7 @@ def _run_script(*arguments: str) -> str:
         str(SCHEDULE_SCRIPT),
         *arguments,
     ]
-    if "-TimesCsv" in arguments:
-        command.extend(["-UvPath", str(_find_uv_executable())])
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     result = subprocess.run(
         command,
         cwd=SCHEDULE_SCRIPT.parent.parent,
@@ -445,30 +510,10 @@ def _run_script(*arguments: str) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
+        creationflags=creationflags,
         check=False,
     )
     if result.returncode:
         detail = result.stderr.strip() or result.stdout.strip()
         raise RuntimeError(detail or f"计划任务脚本退出码：{result.returncode}")
     return result.stdout.strip()
-
-
-def _find_uv_executable() -> Path:
-    """从 MY_ENV 或 PATH 定位定时任务需要的 uv。"""
-
-    root = os.environ.get("MY_ENV", "")
-    if not root and sys.platform == "win32":
-        import winreg
-
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
-                root, _ = winreg.QueryValueEx(key, "MY_ENV")
-        except FileNotFoundError:
-            root = ""
-    candidate = Path(root) / "uv" / "uv.exe" if root else None
-    if candidate is not None and candidate.is_file():
-        return candidate
-    located = shutil.which("uv")
-    if located:
-        return Path(located)
-    raise RuntimeError("找不到 uv.exe，请检查 MY_ENV 或 PATH")

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
-from autogame.task_policy import BEIJING_TIME
+
+BEIJING_TIME = timezone(timedelta(hours=8), name="Beijing")
 
 
 def to_beijing_time(value: datetime) -> datetime:

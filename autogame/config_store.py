@@ -13,7 +13,8 @@ from typing import Any
 from filelock import FileLock
 from ruamel.yaml import YAML
 
-from autogame.config import Config, SystemConfig, TaskConfig
+from autogame.config import Config, SystemConfig, TaskConfig, drop_legacy_interval_hours
+from autogame.registry import get_task_definition
 
 
 class ConfigConflictError(RuntimeError):
@@ -71,10 +72,11 @@ class ConfigStore:
         unknown = set(patch) - allowed
         if unknown:
             raise ValueError(f"不允许修改的配置字段：{sorted(unknown)}")
-        if "failure_timeout_minutes" in patch and task_name != "maaend":
-            raise ValueError("失败判定时长仅适用于 MaaEnd")
-        if "daily_success_limit" in patch and task_name not in {"maa", "maaend"}:
-            raise ValueError("每日成功次数仅适用于 MAA 和 MaaEnd")
+        definition = get_task_definition(task_name)
+        if "failure_timeout_minutes" in patch and (definition is None or not definition.allow_failure_timeout):
+            raise ValueError(f"任务 {task_name} 不支持失败判定时长配置")
+        if "daily_success_limit" in patch and (definition is None or not definition.allow_custom_daily_limit):
+            raise ValueError(f"任务 {task_name} 不支持自定义每日成功次数")
         if not patch:
             raise ValueError("至少需要一个配置字段")
 
@@ -82,7 +84,7 @@ class ConfigStore:
         with self._lock:
             self._validate_revision(expected_revision)
             data = self._read_data()
-            _drop_legacy_interval_hours(data)
+            drop_legacy_interval_hours(data, in_place=True)
             tasks = data.setdefault("tasks", {})
             if not isinstance(tasks, Mapping):
                 raise ValueError("配置文件中的 tasks 必须是对象")
@@ -101,7 +103,7 @@ class ConfigStore:
             TaskConfig.model_validate(merged)
             for key, value in patch.items():
                 current[key] = value
-            Config.model_validate(_drop_legacy_interval_hours(_to_plain(data)))
+            Config.model_validate(drop_legacy_interval_hours(_to_plain(data)))
             self._backup_and_write(data)
         return self.load()
 
@@ -119,14 +121,14 @@ class ConfigStore:
         with self._lock:
             self._validate_revision(expected_revision)
             data = self._read_data()
-            _drop_legacy_interval_hours(data)
+            drop_legacy_interval_hours(data, in_place=True)
             tasks = data.get("tasks", {})
             if not isinstance(tasks, Mapping):
                 raise ValueError("配置文件中的 tasks 必须是对象")
             if set(normalized) != {str(name) for name in tasks}:
                 raise ValueError("任务顺序必须包含全部已配置任务")
             data["task_order"] = normalized
-            Config.model_validate(_drop_legacy_interval_hours(_to_plain(data)))
+            Config.model_validate(drop_legacy_interval_hours(_to_plain(data)))
             self._backup_and_write(data)
         return self.load()
 
@@ -159,7 +161,7 @@ class ConfigStore:
         with self._lock:
             self._validate_revision(expected_revision)
             data = self._read_data()
-            _drop_legacy_interval_hours(data)
+            drop_legacy_interval_hours(data, in_place=True)
             system = data.setdefault("system", {})
             if not isinstance(system, Mapping):
                 raise ValueError("配置文件中的 system 必须是对象")
@@ -168,7 +170,7 @@ class ConfigStore:
             SystemConfig.model_validate(merged)
             for key, value in patch.items():
                 system[key] = value
-            Config.model_validate(_drop_legacy_interval_hours(_to_plain(data)))
+            Config.model_validate(drop_legacy_interval_hours(_to_plain(data)))
             self._backup_and_write(data)
         return self.load()
 
@@ -204,17 +206,3 @@ class ConfigStore:
         temporary = self.path.with_name(self.path.name + ".tmp")
         temporary.write_text(buffer.getvalue(), encoding="utf-8")
         os.replace(temporary, self.path)
-
-
-def _drop_legacy_interval_hours(data: Any) -> Any:
-    """从旧 YAML 任务配置中移除已废弃的 interval_hours。"""
-
-    if not isinstance(data, Mapping):
-        return data
-    tasks = data.get("tasks")
-    if not isinstance(tasks, Mapping):
-        return data
-    for task in tasks.values():
-        if isinstance(task, Mapping):
-            task.pop("interval_hours", None)
-    return data

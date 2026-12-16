@@ -104,7 +104,7 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
                 "autogame.task_manager.get_task_definition",
                 return_value=definition,
             ):
-                self.assertTrue(await manager.run_task("demo", force=True))
+                self.assertTrue(await manager.run_task("demo"))
             self.assertEqual(manager.get_task_state("demo"), "completed")
             self.assertTrue(config.db_path.exists())
 
@@ -121,7 +121,7 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
                 "autogame.task_manager.get_task_definition",
                 return_value=definition,
             ):
-                self.assertTrue(await manager.run_task("demo", force=True))
+                self.assertTrue(await manager.run_task("demo"))
                 self.assertEqual(manager.get_task_state("demo"), "running")
                 await manager.poll_active_tasks()
             self.assertEqual(manager.get_task_state("demo"), "completed")
@@ -218,10 +218,10 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await runner.run())
             self.assertEqual(started, {"first", "second"})
 
-    async def test_forced_automation_still_skips_full_quota_tasks(self) -> None:
+    async def test_automation_skips_full_quota_tasks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config = self.make_config(Path(directory))
-            runner = AutomationRunner(config, force=True)
+            runner = AutomationRunner(config)
             definition = TaskDefinition(
                 "demo",
                 lambda _config: ImmediateTask(),
@@ -239,7 +239,7 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await runner.run())
             get_definition.assert_not_called()
             self.assertEqual(runner.manager.get_task_state("demo"), "pending")
-            print("全部运行：即使指定 force，次数已满的任务仍跳过")
+            print("全部运行：次数已满的任务仍跳过")
 
     async def test_failed_task_still_executes_completion_action(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
