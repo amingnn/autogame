@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
@@ -13,6 +14,73 @@ from autogame.tasks.core.process_script import (
     ProcessScriptSpec,
     TaskLogLine,
 )
+
+
+_CLIENT_UPDATE_KEYWORDS: tuple[str, ...] = (
+    "客户端版本过低",
+    "客户端过旧",
+    "游戏版本过旧",
+    "请更新客户端",
+    "请前往商店更新",
+    "请前往应用商店",
+    "前往下载更新",
+    "需要更新客户端",
+    "有新版本客户端",
+    "客户端需要更新",
+    "版本过旧",
+    "检测到游戏大版本更新",
+    "client outdated",
+    "client version too old",
+    "update client",
+)
+
+_STUCK_MAIN_SCREEN_KEYWORDS: tuple[str, ...] = (
+    "长时间未进入主界面",
+    "未能进入主界面",
+    "未能进入游戏主界面",
+    "启动游戏超时",
+    "启动客户端超时",
+    "等待进入主界面超时",
+)
+
+_RESOURCE_MISMATCH_KEYWORDS: tuple[str, ...] = (
+    "资源版本不匹配",
+    "资源文件过旧",
+    "资源文件版本过低",
+    "未能识别关卡",
+    "未找到关卡",
+)
+
+_IGNORE_UPDATE_PHRASES: tuple[str, ...] = (
+    "更新数据: 更新数据 任务跳过",
+    "完成任务: 更新数据",
+    "开始任务: 更新数据",
+)
+
+
+def detect_maa_log_update_clues(lines: Iterable[str]) -> list[str]:
+    """从 MAA 日志或报告行中提取客户端更新、卡住未进主界面或资源滞后特征。"""
+
+    clues: list[str] = []
+
+    def add_clue(text: str) -> None:
+        if text not in clues:
+            clues.append(text)
+
+    for raw_line in lines:
+        line = str(raw_line or "").strip()
+        if not line or any(ignored in line for ignored in _IGNORE_UPDATE_PHRASES):
+            continue
+        lowered = line.lower()
+        if any(keyword in lowered for keyword in _CLIENT_UPDATE_KEYWORDS):
+            add_clue("日志出现客户端版本过旧或强制更新弹窗提示")
+        if any(keyword in lowered for keyword in _STUCK_MAIN_SCREEN_KEYWORDS):
+            add_clue("日志显示启动游戏后长时间未进入主界面")
+        if any(keyword in lowered for keyword in _RESOURCE_MISMATCH_KEYWORDS):
+            add_clue("日志出现 MAA 资源版本不匹配或关卡无法识别提示")
+        if "任务出错" in line and ("开始唤醒" in line or "startup" in lowered):
+            add_clue("开始唤醒阶段报错，游戏可能停留在更新弹窗或未进主界面")
+    return clues
 
 
 class MaaAdapter(ProcessScriptAdapter):
@@ -49,12 +117,15 @@ class MaaAdapter(ProcessScriptAdapter):
         self._task_started_at: dict[str, datetime] = {}
         self._inventory_details: dict[str, str] = {}
         self._activity_stage: str | None = None
+        self._startup_failed = False
+        self._update_clues: list[str] = []
 
     def observe_logs(self, records: list[tuple[Path, str]]) -> LogObservation:
-        """清洗并筛选任务结果和专精等级信息。"""
+        """清洗并筛选任务结果、专精等级与游戏更新异常特征。"""
 
         messages: list[TaskLogLine] = []
         completed = False
+        client_update_failure: str | None = None
         for path, line in records:
             message = self._clean_message(line)
             key = f"{path.name}:{line}"
@@ -92,6 +163,25 @@ class MaaAdapter(ProcessScriptAdapter):
                 if current_task.startswith("活动关"):
                     self._activity_stage = stage.group("stage")
 
+            line_clues = detect_maa_log_update_clues((message,))
+            for clue in line_clues:
+                if clue not in self._update_clues:
+                    self._update_clues.append(clue)
+
+            lowered = message.lower()
+            is_ignored_update = any(phrase in message for phrase in _IGNORE_UPDATE_PHRASES)
+            is_client_update = (
+                not is_ignored_update
+                and any(keyword in lowered for keyword in _CLIENT_UPDATE_KEYWORDS)
+            )
+            is_stuck_or_resource = (
+                not is_ignored_update
+                and (
+                    any(keyword in lowered for keyword in _STUCK_MAIN_SCREEN_KEYWORDS)
+                    or any(keyword in lowered for keyword in _RESOURCE_MISMATCH_KEYWORDS)
+                )
+            )
+
             if "任务已全部完成" in message or "All tasks completed" in message:
                 completed = True
                 messages.append(
@@ -100,6 +190,8 @@ class MaaAdapter(ProcessScriptAdapter):
             elif "任务出错" in message:
                 self._failed_task_count += 1
                 detail = self._extract_detail(message, "任务出错")
+                if "开始唤醒" in detail or "startup" in detail.lower():
+                    self._startup_failed = True
                 messages.append(
                     TaskLogLine(
                         key,
@@ -136,16 +228,43 @@ class MaaAdapter(ProcessScriptAdapter):
                 if self._previous_message and "专精等级" not in self._previous_message:
                     mastery = f"{self._previous_message}，{message}"
                 messages.append(TaskLogLine(key, mastery, event_at=timestamp))
+            elif is_client_update:
+                messages.append(
+                    TaskLogLine(
+                        f"client-update:{key}",
+                        f"[WARN] 检测到客户端更新提示: {message}",
+                        event_at=timestamp,
+                    )
+                )
+                if not self._successful_task_count:
+                    client_update_failure = f"MAA 检测到游戏客户端更新提示：{message}"
+            elif is_stuck_or_resource:
+                messages.append(
+                    TaskLogLine(
+                        f"update-hint:{key}",
+                        f"[WARN] {message}",
+                        event_at=timestamp,
+                    )
+                )
             self._previous_message = message
 
         failure_message = None
-        if completed and self._failed_task_count and not self._successful_task_count:
+        stop_process = False
+        if client_update_failure and not self._successful_task_count:
+            failure_message = client_update_failure
+            stop_process = True
+        elif completed and self._failed_task_count and not self._successful_task_count:
             failure_message = "整轮任务失败：所有实际执行任务均报错"
+            if self._update_clues:
+                failure_message += f"（{self._update_clues[0]}）"
+            elif self._startup_failed:
+                failure_message += "（开始唤醒阶段报错，请检查游戏是否需要更新）"
 
         return LogObservation(
             activity_seen=bool(messages),
             completion_seen=completed,
             failure_message=failure_message,
+            stop_process=stop_process,
             messages=tuple(messages),
         )
 

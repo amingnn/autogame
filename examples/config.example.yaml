@@ -10,6 +10,16 @@ system:
   server_chan_enabled: false
   server_chan_key: "your_key_here"
 
+hub:
+  enabled: false
+  url: ""                         # 如 http://192.168.1.10:28864
+  token: ""                       # 可选访问密钥（与 NAS 端 WOL_TOKEN 对应）
+  lead_minutes: 5                 # 提前唤醒分钟数
+  schedule_mode: "nas"            # nas（中枢调度，默认） / local（无中枢本机计划任务兜底）
+  scheduled_times: []             # 如 ["08:00", "20:00"]
+  scheduled_completion_action: "sleep"  # sleep / shutdown / hibernate / none
+  skip_on_major_game_update: false      # 游戏大版本强更时跳过对应任务
+
 task_order:
   - skyland_sign
   - maa

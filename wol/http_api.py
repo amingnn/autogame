@@ -1,4 +1,4 @@
-"""WOL 服务的多线程 HTTP JSON API 与静态网页托管。"""
+"""AutoGame NAS 中枢的多线程 HTTP JSON API 与静态网页托管（纯标准库）。"""
 
 from __future__ import annotations
 
@@ -9,26 +9,35 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from wol.service import WolService
+from wol.shadow_store import RevisionConflictError
+from wol.store import DEFAULT_LISTEN_PORT
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-MAX_REQUEST_BODY_BYTES = 64 * 1024
+MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB，兼容单张压缩截图上传
 
 logger = logging.getLogger("autogame.wol")
+
+
+def _first_query(query_map: dict[str, list[str]], key: str, default: str = "") -> str:
+    values = query_map.get(key)
+    if not values:
+        return default
+    return str(values[0] or "").strip() or default
 
 
 def create_http_server(
     service: WolService,
     host: str = "0.0.0.0",
-    port: int = 8090,
+    port: int = DEFAULT_LISTEN_PORT,
 ) -> ThreadingHTTPServer:
-    """构建带网页前端和 JSON API 的多线程 HTTP 服务。"""
+    """构建带网页前端和完整中枢 JSON API 的多线程 HTTP 服务。"""
 
     class WolRequestHandler(BaseHTTPRequestHandler):
-        server_version = "AutoGameWOL/1.0"
+        server_version = "AutoGameHub/2.0"
 
         def log_message(self, format: str, *args: object) -> None:
             logger.info("%s - %s", self.address_string(), format % args)
@@ -39,40 +48,128 @@ def create_http_server(
             self.end_headers()
 
         def do_GET(self) -> None:
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
+            query = parse_qs(parsed.query)
+
             if path == "/api/health":
+                bound_port = int(self.server.server_address[1])
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
-                        "service": "autogame-wol",
+                        "service": "autogame-hub",
+                        "port": bound_port,
                         "auth_required": bool(service.token),
                         "now": service.now().isoformat(timespec="seconds"),
                     },
                 )
                 return
-            if path == "/api/config":
+
+            if path.startswith("/api/"):
                 if not self._require_auth():
                     return
-                self._send_json(HTTPStatus.OK, {"ok": True, "data": service.get_snapshot()})
+                try:
+                    if path == "/api/config":
+                        self._send_json(HTTPStatus.OK, {"ok": True, "data": service.get_snapshot()})
+                    elif path == "/api/dashboard":
+                        self._send_json(HTTPStatus.OK, {"ok": True, "data": service.get_dashboard()})
+                    elif path == "/api/logs":
+                        task = _first_query(query, "task", "all")
+                        level = _first_query(query, "level", "ALL")
+                        raw_limit = _first_query(query, "limit", "200")
+                        try:
+                            limit = int(raw_limit)
+                        except ValueError as exc:
+                            raise ValueError("limit 必须是整数") from exc
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {"ok": True, "data": service.get_logs(task=task, level=level, limit=limit)},
+                        )
+                    elif path == "/api/screenshot":
+                        self._send_json(HTTPStatus.OK, {"ok": True, "data": service.get_screenshot()})
+                    elif path == "/api/shadow":
+                        self._send_json(HTTPStatus.OK, {"ok": True, "data": service.get_shadow()})
+                    elif path == "/api/updates":
+                        raw_tail = _first_query(query, "tail", "100")
+                        try:
+                            tail = int(raw_tail)
+                        except ValueError as exc:
+                            raise ValueError("tail 必须是整数") from exc
+                        self._send_json(HTTPStatus.OK, {"ok": True, "data": service.get_updates(tail=tail)})
+                    else:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
                 return
+
             self._serve_static(path)
 
         def do_POST(self) -> None:
-            self._handle_write_request()
+            self._handle_write_request("POST")
 
         def do_PUT(self) -> None:
-            self._handle_write_request()
+            self._handle_write_request("PUT")
 
-        def _handle_write_request(self) -> None:
-            path = urlparse(self.path).path
-            if path not in {"/api/config", "/api/schedule", "/api/wake", "/api/event", "/api/probe"}:
+        def do_DELETE(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            query = parse_qs(parsed.query)
+            if path != "/api/shadow/pending":
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
                 return
             if not self._require_auth():
                 return
             try:
-                payload = self._read_json_body(allow_empty=(path in {"/api/wake", "/api/probe"}))
+                scope = _first_query(query, "scope", "all")
+                data = service.clear_shadow_pending(scope)
+                self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "已清除待同步配置"})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+        def _handle_write_request(self, method: str) -> None:
+            path = urlparse(self.path).path
+            post_routes = {
+                "/api/config",
+                "/api/schedule",
+                "/api/wake",
+                "/api/event",
+                "/api/probe",
+                "/api/wake-and-run",
+                "/api/control",
+                "/api/updates/check",
+                "/api/updates/ack",
+                "/api/agent/heartbeat",
+                "/api/agent/poll",
+                "/api/agent/ack",
+                "/api/agent/screenshot",
+            }
+            put_routes = {
+                "/api/config",
+                "/api/schedule",
+                "/api/shadow/autogame",
+                "/api/shadow/script",
+            }
+            allowed = post_routes if method == "POST" else put_routes
+            if path not in allowed:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
+                return
+            if not self._require_auth():
+                return
+
+            allow_empty_paths = {
+                "/api/wake",
+                "/api/probe",
+                "/api/wake-and-run",
+                "/api/updates/check",
+                "/api/agent/poll",
+            }
+            try:
+                payload = self._read_json_body(allow_empty=(path in allow_empty_paths))
                 if path == "/api/config":
                     data = service.update_config(payload)
                     self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "配置已保存"})
@@ -85,9 +182,54 @@ def create_http_server(
                 elif path == "/api/probe":
                     data = service.probe_now()
                     self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "状态探测完成"})
-                else:
+                elif path == "/api/wake":
                     data = service.trigger_wake(payload, trigger="manual")
                     self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "WOL 魔术包已发送"})
+                elif path == "/api/wake-and-run":
+                    data = service.wake_and_run(payload)
+                    msg = "已派发执行指令" if not data.get("woke") else "已发送唤醒包并挂入待执行指令"
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": msg})
+                elif path == "/api/control":
+                    data = service.enqueue_control(payload)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "控制指令已入队"})
+                elif path == "/api/shadow/autogame":
+                    data = service.update_shadow_autogame(payload)
+                    msg = "游伴配置已下发至 PC" if data.get("dispatched_immediately") else "游伴配置已暂存，待 PC 上线自动同步"
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": msg})
+                elif path == "/api/shadow/script":
+                    data = service.update_shadow_script(payload)
+                    msg = "脚本配置已下发至 PC" if data.get("dispatched_immediately") else "脚本配置已暂存，待 PC 上线自动同步"
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": msg})
+                elif path == "/api/updates/check":
+                    data = service.check_updates_now()
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "更新雷达巡检完成"})
+                elif path == "/api/updates/ack":
+                    data = service.ack_update(payload)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "已确认更新提醒"})
+                elif path == "/api/agent/heartbeat":
+                    data = service.handle_agent_heartbeat(payload)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "心跳已接收"})
+                elif path == "/api/agent/poll":
+                    data = service.poll_agent(payload)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "轮询完成"})
+                elif path == "/api/agent/ack":
+                    data = service.handle_agent_ack(payload)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "回执已处理"})
+                elif path == "/api/agent/screenshot":
+                    data = service.handle_agent_screenshot(payload)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "截图已更新"})
+                else:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
+            except RevisionConflictError as exc:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {
+                        "ok": False,
+                        "error": str(exc),
+                        "scope": exc.scope,
+                        "current_revision": exc.current_revision,
+                    },
+                )
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             except Exception as exc:
@@ -141,27 +283,33 @@ def create_http_server(
             if content_type.startswith("text/") or content_type in {"application/javascript", "application/json"}:
                 content_type = f"{content_type}; charset=utf-8"
             data = candidate.read_bytes()
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def _send_cors_headers(self) -> None:
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-WOL-Token, Authorization")
 
         def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
             encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self._send_cors_headers()
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(encoded)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(encoded)
+            try:
+                self.send_response(status)
+                self._send_cors_headers()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(encoded)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         allow_reuse_address = True

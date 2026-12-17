@@ -19,7 +19,10 @@ const ICONS = {
 let currentState = null;
 let scheduledTimesCache = null;
 let scheduledTimesPromise = null;
-let wolTestInFlight = false;
+let hubTestInFlight = false;
+let latestHubConnInfo = null;
+let latestAgentStatus = null;
+let currentScheduleMode = "nas";
 let themePreference = "system";
 const systemDarkQuery = window.matchMedia?.("(prefers-color-scheme: dark)") || null;
 let refreshTimer = null;
@@ -42,12 +45,14 @@ let renderedLogTabsKey = "";
 let renderedBatchButtonKey = null;
 
 let settingsDirty = false;
+let hubDirty = false;
 let scheduleDirty = false;
 const dirtyTasks = new Set();
 const expandedTaskNames = new Set();
 const autosaveTimers = new Map();
 const autosaveInFlight = new Map();
 let systemEditVersion = 0;
+let hubEditVersion = 0;
 let scheduleEditVersion = 0;
 const taskEditVersions = new Map();
 let completionActionBeforeOnce = null;
@@ -70,69 +75,118 @@ function hasDesktopApi() {
   return Boolean(window.pywebview?.api);
 }
 
-function renderWolConnectivity(info) {
-  const badge = document.getElementById("wolConnBadge");
-  const text = document.getElementById("wolConnText");
+function applyConnBadge(badgeId, textId, info, showWhenUnconfigured = false) {
+  const badge = document.getElementById(badgeId);
+  const text = document.getElementById(textId);
   if (!badge || !text) return;
-  const status = info?.status || "unconfigured";
+  const view = formatHubConnectivity(info);
   badge.classList.remove("is-online", "is-offline", "is-testing");
-  if (status === "testing") {
-    badge.hidden = false;
-    badge.classList.add("is-testing");
-    text.textContent = "测试中…";
+  if (!view.visible && !showWhenUnconfigured) {
+    badge.hidden = true;
+    text.textContent = "";
     badge.dataset.tooltip = "";
     return;
   }
-  if (status === "online") {
-    badge.hidden = false;
-    badge.classList.add("is-online");
-    const latency = Number.isFinite(info?.latency_ms) ? ` · ${info.latency_ms}ms` : "";
-    text.textContent = `可达${latency}`;
-    badge.dataset.tooltip = info?.url ? `NAS WOL 服务正常（${info.url}）` : "NAS WOL 服务可达";
-    return;
-  }
-  if (status === "offline") {
-    badge.hidden = false;
-    badge.classList.add("is-offline");
-    text.textContent = "不可达";
-    badge.dataset.tooltip = info?.error || "无法连接 NAS WOL 服务";
-    return;
-  }
-  badge.hidden = true;
-  text.textContent = "";
-  badge.dataset.tooltip = "";
+  badge.hidden = false;
+  if (view.className) badge.classList.add(view.className);
+  text.textContent = view.text;
+  badge.dataset.tooltip = view.tooltip || "";
 }
 
-async function testWolConnectivity(silent = false) {
-  if (!hasDesktopApi() || wolTestInFlight) return;
-  const url = document.getElementById("scheduleWolUrl")?.value.trim() || "";
+function renderHubConnectivity(info) {
+  latestHubConnInfo = info || { status: "unconfigured" };
+  applyConnBadge("hubConnBadge", "hubConnText", latestHubConnInfo, false);
+  applyConnBadge("scheduleHubBadge", "scheduleHubStatusText", latestHubConnInfo, true);
+}
+
+async function testHubConnectivity(silent = false) {
+  if (!hasDesktopApi() || hubTestInFlight) return;
+  const urlInput = document.getElementById("hubUrl");
+  const url = (
+    urlInput?.value.trim()
+    || currentState?.hub?.url
+    || scheduledTimesCache?.hub?.url
+    || ""
+  ).trim();
   if (!url) {
-    renderWolConnectivity({ status: "unconfigured" });
-    if (!silent) showToast("请先填写 NAS WOL 服务地址", true);
+    renderHubConnectivity({ status: "unconfigured" });
+    if (!silent) showToast("请先填写中枢服务地址", true);
     return;
   }
-  const button = document.getElementById("testWolButton");
-  wolTestInFlight = true;
+  const button = document.getElementById("testHubButton");
+  hubTestInFlight = true;
   if (button && !silent) button.disabled = true;
-  if (!silent) renderWolConnectivity({ status: "testing" });
+  if (!silent) renderHubConnectivity({ status: "testing" });
   try {
     const result = await callDesktop("get_wol_status", { url, enabled: true });
     const info = result.data || {};
-    renderWolConnectivity(info);
+    renderHubConnectivity(info);
     if (!silent) {
       if (info.online) {
         const latency = Number.isFinite(info.latency_ms) ? `（${info.latency_ms}ms）` : "";
-        showToast(`NAS WOL 服务可达${latency}`);
+        showToast(`NAS 中枢在线${latency}`);
       } else {
-        showToast(`无法连接 NAS WOL 服务${info.error ? `：${info.error}` : ""}`, true);
+        showToast(`无法连接 NAS 中枢${info.error ? `：${info.error}` : ""}`, true);
       }
     }
   } catch (error) {
-    renderWolConnectivity({ status: "offline", error: error.message });
+    renderHubConnectivity({ status: "offline", url, error: error.message });
     if (!silent) showToast(error.message, true);
   } finally {
-    wolTestInFlight = false;
+    hubTestInFlight = false;
     if (button) button.disabled = false;
+  }
+}
+
+function renderAgentStatus(info) {
+  const badge = document.getElementById("agentStatusBadge");
+  const text = document.getElementById("agentStatusText");
+  const startupInput = document.getElementById("agentStartupEnabled");
+  const merged = info || latestAgentStatus || currentState?.agent || { running: false };
+  const view = formatAgentStatus(merged);
+  if (badge && text) {
+    badge.classList.remove("is-online", "is-offline", "is-testing");
+    if (view.className) badge.classList.add(view.className);
+    text.textContent = view.text;
+    badge.dataset.tooltip = view.tooltip;
+  }
+  if (startupInput && typeof merged.startup_enabled === "boolean") {
+    startupInput.checked = merged.startup_enabled;
+  }
+}
+
+async function loadAgentStatus() {
+  if (!hasDesktopApi()) return;
+  try {
+    const result = await callDesktop("get_agent_status");
+    latestAgentStatus = result.data || null;
+    renderAgentStatus(latestAgentStatus);
+  } catch {
+    renderAgentStatus(currentState?.agent || { running: false });
+  }
+}
+
+async function toggleAgentStartup(enabled) {
+  const input = document.getElementById("agentStartupEnabled");
+  if (!hasDesktopApi() || !input) return;
+  input.disabled = true;
+  try {
+    const result = await callDesktop("set_agent_startup", Boolean(enabled));
+    const data = result.data || {};
+    latestAgentStatus = {
+      ...(latestAgentStatus || currentState?.agent || {}),
+      startup_supported: data.supported ?? true,
+      startup_installed: Boolean(data.installed),
+      startup_enabled: Boolean(data.enabled),
+      startup_message: data.message || "",
+    };
+    renderAgentStatus(latestAgentStatus);
+    showToast(result.message || (enabled ? "已开启后台 Agent 开机静默自启" : "已关闭后台 Agent 开机静默自启"));
+  } catch (error) {
+    input.checked = !enabled;
+    showToast(error.message, true);
+  } finally {
+    input.disabled = false;
   }
 }
 
@@ -804,6 +858,99 @@ async function saveSystemConfig() {
   } catch (error) { showToast(error.message, true); }
 }
 
+function resetHubTokenField(configured = Boolean(currentState?.hub?.token_configured)) {
+  const input = document.getElementById("hubToken");
+  const button = document.getElementById("toggleHubToken");
+  if (!input || !button) return;
+  input.type = "password";
+  input.value = configured ? "••••••••••••" : "";
+  input.dataset.masked = String(configured);
+  input.dataset.edited = "false";
+  input.dataset.tokenLoaded = "false";
+  input.placeholder = configured ? "已配置，留空保持原值" : "可选";
+  button.dataset.tooltip = "显示访问密钥";
+  button.setAttribute("aria-label", "显示访问密钥");
+  button.innerHTML = ICONS.eye;
+}
+
+function renderHubConfig() {
+  const hub = currentState?.hub;
+  if (!hub || hubDirty) return;
+  const enabledEl = document.getElementById("hubEnabled");
+  const urlEl = document.getElementById("hubUrl");
+  const skipEl = document.getElementById("hubSkipOnMajorGameUpdate");
+  if (enabledEl) enabledEl.checked = Boolean(hub.enabled);
+  if (urlEl) urlEl.value = hub.url || "";
+  if (skipEl) skipEl.checked = Boolean(hub.skip_on_major_game_update);
+  resetHubTokenField(Boolean(hub.token_configured));
+  if (!hub.url) {
+    renderHubConnectivity({ status: "unconfigured" });
+  } else if (!latestHubConnInfo || latestHubConnInfo.url !== hub.url) {
+    void testHubConnectivity(true);
+  }
+}
+
+async function saveHubConfig() {
+  const editVersion = hubEditVersion;
+  if (!hasDesktopApi()) return;
+  const enabled = Boolean(document.getElementById("hubEnabled")?.checked);
+  const url = document.getElementById("hubUrl")?.value.trim() || "";
+  const skipOnMajor = Boolean(document.getElementById("hubSkipOnMajorGameUpdate")?.checked);
+  const tokenInput = document.getElementById("hubToken");
+  const patch = {
+    enabled,
+    url,
+    skip_on_major_game_update: skipOnMajor,
+    config_revision: currentState?.config_revision,
+  };
+  if (tokenInput && tokenInput.dataset.edited === "true" && tokenInput.dataset.masked !== "true") {
+    const rawToken = tokenInput.value.trim();
+    if (rawToken) patch.token = rawToken;
+    else if (currentState?.hub?.token_configured) patch.clear_token = true;
+  }
+  try {
+    await callDesktop("update_hub_config", patch);
+    showToast("中枢设置已保存");
+    if (editVersion === hubEditVersion) hubDirty = false;
+    scheduledTimesCache = null;
+    scheduledTimesPromise = null;
+    await refreshStatus();
+    if (url) void testHubConnectivity(true);
+    else renderHubConnectivity({ status: "unconfigured" });
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function toggleHubTokenVisibility() {
+  const input = document.getElementById("hubToken");
+  const button = document.getElementById("toggleHubToken");
+  if (!input || !button) return;
+  hubDirty = true;
+  if (input.type === "password") {
+    if (input.dataset.masked === "true" || !input.value) {
+      try {
+        const token = (await callDesktop("get_hub_token")).data?.token || "";
+        input.value = token;
+        input.dataset.masked = "false";
+        input.dataset.tokenLoaded = "true";
+      } catch (error) {
+        showToast(error.message, true);
+        return;
+      }
+    }
+    input.type = "text";
+    button.dataset.tooltip = "隐藏访问密钥";
+    button.setAttribute("aria-label", "隐藏访问密钥");
+    button.innerHTML = ICONS.eyeOff;
+    return;
+  }
+  input.type = "password";
+  button.dataset.tooltip = "显示访问密钥";
+  button.setAttribute("aria-label", "显示访问密钥");
+  button.innerHTML = ICONS.eye;
+}
+
 /* ===== Global Render & Navigation ===== */
 
 function renderAll() {
@@ -813,6 +960,11 @@ function renderAll() {
   renderActiveLogView();
   renderTaskSwitchList();
   renderSystemConfig();
+  renderHubConfig();
+  if (currentState?.agent) {
+    latestAgentStatus = { ...(latestAgentStatus || {}), ...currentState.agent };
+    renderAgentStatus(latestAgentStatus);
+  }
 }
 
 function setActivePage(page) {
@@ -825,7 +977,11 @@ function setActivePage(page) {
     button.classList.toggle("active", button.dataset.page === page);
   });
   if (page === "schedule") void loadScheduleTimes();
-  if (page === "config") renderSystemConfig();
+  if (page === "config") {
+    renderSystemConfig();
+    renderHubConfig();
+    void loadAgentStatus();
+  }
   if (page === "tasks") renderTaskSwitchList();
   if (page === "overview") {
     renderOverviewSummary();
@@ -1072,19 +1228,38 @@ async function toggleServerKeyVisibility() {
   button.innerHTML = ICONS.eye;
 }
 
-/* ===== Schedule & WOL ===== */
+/* ===== Schedule & Dual Mode ===== */
+
+function applyScheduleModeUI(mode) {
+  const normalized = mode === "local" ? "local" : "nas";
+  currentScheduleMode = normalized;
+  document.querySelectorAll("#scheduleModeSegmented [data-schedule-mode]").forEach((button) => {
+    const active = button.dataset.scheduleMode === normalized;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-checked", String(active));
+  });
+  const nasCard = document.getElementById("scheduleNasCard");
+  const localSection = document.getElementById("scheduleLocalSection");
+  if (nasCard) nasCard.classList.toggle("hidden", normalized !== "nas");
+  if (localSection) localSection.classList.toggle("hidden", normalized !== "local");
+  renderWolWakePreview();
+}
 
 function renderWolWakePreview() {
   const preview = document.getElementById("wolWakePreview");
   if (!preview) return;
-  const wolEnabled = document.getElementById("scheduleWolEnabled")?.checked;
-  if (!wolEnabled) {
+  const hubEnabled = Boolean(
+    currentState?.hub?.enabled
+    || scheduledTimesCache?.hub?.enabled
+    || scheduledTimesCache?.wol_sync?.enabled,
+  );
+  if (currentScheduleMode !== "nas" && !hubEnabled) {
     preview.hidden = true;
     preview.replaceChildren();
     return;
   }
-  const rawLead = document.getElementById("scheduleWolLeadMinutes")?.value;
-  const lead = rawLead === "" ? 5 : Number(rawLead);
+  const rawLead = document.getElementById("scheduleLeadMinutes")?.value;
+  const lead = rawLead === "" || rawLead === undefined ? 5 : Number(rawLead);
   const times = [...document.querySelectorAll("#scheduleTimes input[type='time']")]
     .map((input) => input.value)
     .filter(Boolean);
@@ -1235,23 +1410,13 @@ async function loadScheduleTimes() {
   }
 }
 
-function readScheduleWolConfig() {
-  const tokenInput = document.getElementById("scheduleWolToken");
-  const rawLead = document.getElementById("scheduleWolLeadMinutes").value;
-  const leadMinutes = rawLead === "" ? 5 : Number(rawLead);
-  return {
-    enabled: document.getElementById("scheduleWolEnabled").checked,
-    url: document.getElementById("scheduleWolUrl").value.trim(),
-    lead_minutes: leadMinutes,
-    token: tokenInput.dataset.secretMasked === "true" ? "********" : tokenInput.value.trim(),
-  };
-}
-
 function renderScheduleConfig(config) {
   const container = document.getElementById("scheduleTimes");
   container.replaceChildren();
   (config.times?.length ? config.times : ["08:00"]).forEach(addScheduleTimeRow);
   document.getElementById("scheduleEnabled").checked = Boolean(config.enabled);
+  document.getElementById("scheduleLeadMinutes").value = config.lead_minutes ?? config.hub?.lead_minutes ?? config.wol_sync?.lead_minutes ?? 5;
+  document.getElementById("scheduleCompletionAction").value = config.scheduled_completion_action || config.hub?.scheduled_completion_action || "sleep";
   document.getElementById("scheduleProgram").value = config.program || "";
   document.getElementById("scheduleArguments").value = config.arguments || "";
   document.getElementById("scheduleWorkingDirectory").value = config.working_directory || "";
@@ -1259,31 +1424,31 @@ function renderScheduleConfig(config) {
   document.getElementById("scheduleRunOnBattery").checked = Boolean(config.run_on_battery);
   document.getElementById("scheduleLimitHours").value = config.execution_limit_hours || 2;
   document.getElementById("scheduleMultipleInstances").value = config.multiple_instances || "IgnoreNew";
-  const wol = config.wol_sync || {};
-  document.getElementById("scheduleWolEnabled").checked = Boolean(wol.enabled);
-  document.getElementById("scheduleWolUrl").value = wol.url || "";
-  document.getElementById("scheduleWolLeadMinutes").value = wol.lead_minutes ?? 5;
-  const wolToken = document.getElementById("scheduleWolToken");
-  const hasToken = Boolean(wol.token_configured || wol.token === "********");
-  wolToken.value = hasToken ? "********" : (wol.token || "");
-  wolToken.dataset.secretMasked = String(hasToken);
-  wolToken.placeholder = hasToken ? "已配置" : "可选";
   currentConfigOptions = config.current_config_options || [];
   document.getElementById("scheduleOverrideList").replaceChildren();
   (config.config_overrides || []).forEach(addScheduleOverrideRow);
   refreshOverrideOptionAvailability();
-  renderWolWakePreview();
-  if (wol.url) {
-    void testWolConnectivity(true);
+  applyScheduleModeUI(resolveScheduleMode(config));
+  const hubUrl = config.hub?.url || config.wol_sync?.url || "";
+  const hubEnabled = Boolean(config.hub?.enabled ?? config.wol_sync?.enabled);
+  if (!hubUrl) {
+    renderHubConnectivity({ status: "unconfigured" });
+  } else if (!hubEnabled) {
+    renderHubConnectivity({ status: "disabled", url: hubUrl });
   } else {
-    renderWolConnectivity({ status: "unconfigured" });
+    void testHubConnectivity(true);
   }
 }
 
 function collectSchedulePayload() {
+  const rawLead = document.getElementById("scheduleLeadMinutes").value;
+  const leadMinutes = rawLead === "" ? 5 : Number(rawLead);
   return {
+    schedule_mode: currentScheduleMode,
     times: [...document.querySelectorAll("#scheduleTimes input[type='time']")].map((input) => input.value),
     enabled: document.getElementById("scheduleEnabled").checked,
+    lead_minutes: leadMinutes,
+    scheduled_completion_action: document.getElementById("scheduleCompletionAction").value,
     program: document.getElementById("scheduleProgram").value.trim(),
     arguments: document.getElementById("scheduleArguments").value,
     working_directory: document.getElementById("scheduleWorkingDirectory").value.trim(),
@@ -1292,7 +1457,6 @@ function collectSchedulePayload() {
     execution_limit_hours: Number(document.getElementById("scheduleLimitHours").value),
     multiple_instances: document.getElementById("scheduleMultipleInstances").value,
     config_overrides: readScheduleOverrides(),
-    wol_sync: readScheduleWolConfig(),
   };
 }
 
@@ -1306,18 +1470,23 @@ async function saveScheduleTimes() {
     scheduledTimesPromise = Promise.resolve(scheduledTimesCache);
     if (editVersion === scheduleEditVersion) scheduleDirty = false;
     renderOverviewSummary();
-    if (document.getElementById("scheduleWolUrl")?.value.trim()) {
-      void testWolConnectivity(true);
+    await refreshStatus();
+    const hubUrl = scheduledTimesCache?.hub?.url || currentState?.hub?.url || "";
+    const hubEnabled = Boolean(scheduledTimesCache?.hub?.enabled ?? currentState?.hub?.enabled);
+    if (!hubUrl) {
+      renderHubConnectivity({ status: "unconfigured" });
+    } else if (!hubEnabled) {
+      renderHubConnectivity({ status: "disabled", url: hubUrl });
     } else {
-      renderWolConnectivity({ status: "unconfigured" });
+      void testHubConnectivity(true);
     }
     const wolResult = result.data?.wol_sync_result;
     if (wolResult?.error) {
-      showToast(result.message || `计划安排已更新，但 WOL 同步失败：${wolResult.error}`, true);
+      showToast(result.message || `计划已保存，但同步至 NAS 失败：${wolResult.error}`, true);
     } else if (wolResult?.synced) {
-      showToast(result.message || "计划安排已更新并同步至 NAS WOL");
+      showToast(result.message || "计划已保存并同步至 NAS 中枢");
     } else {
-      showToast("计划安排已保存");
+      showToast(result.message || "计划安排已保存");
     }
   } catch (error) { showToast(error.message, true); }
 }
@@ -1329,8 +1498,8 @@ async function syncWolNow() {
   try {
     const payload = collectSchedulePayload();
     const result = await callDesktop("sync_wol_schedule", payload);
-    showToast(result.message || "已同步到 NAS WOL 服务");
-    void testWolConnectivity(true);
+    showToast(result.message || "已同步到 NAS 中枢服务");
+    void testHubConnectivity(true);
   } catch (error) {
     showToast(error.message, true);
   } finally {
@@ -1629,17 +1798,73 @@ document.getElementById("systemSendKey").addEventListener("focus", (event) => {
     input.dataset.masked = "false";
   }
 });
+document.getElementById("toggleHubToken").onclick = toggleHubTokenVisibility;
+document.getElementById("testHubButton").onclick = () => void testHubConnectivity(false);
+document.getElementById("hubToken").addEventListener("focus", (event) => {
+  const input = event.currentTarget;
+  if (input.dataset.masked === "true") {
+    input.value = "";
+    input.dataset.masked = "false";
+  }
+});
+document.getElementById("hubToken").addEventListener("blur", (event) => {
+  const input = event.currentTarget;
+  if (input.dataset.edited !== "true" && currentState?.hub?.token_configured && !input.value) {
+    resetHubTokenField(true);
+  }
+});
+document.getElementById("agentStartupEnabled").addEventListener("change", (event) => {
+  void toggleAgentStartup(event.currentTarget.checked);
+});
 document.getElementById("configPage").addEventListener("input", (event) => {
+  if (!event.target.matches("input, select")) return;
+  if (event.target.closest('[data-settings-scope="agent"]')) return;
+  if (event.target.closest('[data-settings-scope="hub"]')) {
+    if (event.target.id === "hubToken") event.target.dataset.edited = "true";
+    if (event.target.id === "hubUrl" && !event.target.value.trim()) {
+      renderHubConnectivity({ status: "unconfigured" });
+    }
+    hubEditVersion += 1;
+    hubDirty = true;
+    queueAutosave("hub", saveHubConfig);
+    return;
+  }
   systemEditVersion += 1;
   settingsDirty = true;
-  if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig);
+  queueAutosave("system", saveSystemConfig);
 });
 document.getElementById("configPage").addEventListener("change", (event) => {
+  if (!event.target.matches("input, select")) return;
+  if (event.target.closest('[data-settings-scope="agent"]')) return;
+  if (event.target.closest('[data-settings-scope="hub"]')) {
+    if (event.target.id === "hubToken") event.target.dataset.edited = "true";
+    if (event.target.id === "hubUrl" && !event.target.value.trim()) {
+      renderHubConnectivity({ status: "unconfigured" });
+    }
+    hubEditVersion += 1;
+    hubDirty = true;
+    queueAutosave("hub", saveHubConfig, 0);
+    return;
+  }
   systemEditVersion += 1;
   settingsDirty = true;
-  if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig, 0);
+  queueAutosave("system", saveSystemConfig, 0);
 });
 
+document.querySelectorAll("#scheduleModeSegmented [data-schedule-mode]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const nextMode = button.dataset.scheduleMode;
+    if (nextMode === currentScheduleMode) return;
+    applyScheduleModeUI(nextMode);
+    scheduleEditVersion += 1;
+    scheduleDirty = true;
+    queueAutosave("schedule", saveScheduleTimes, 0);
+  });
+});
+document.getElementById("openHubSettingsButton").onclick = () => {
+  setActivePage("config");
+  document.getElementById("hubUrl")?.focus();
+};
 document.getElementById("addScheduleTime").onclick = () => {
   addScheduleTimeRow();
   renderWolWakePreview();
@@ -1653,24 +1878,11 @@ document.getElementById("addScheduleOverride").onclick = () => {
   scheduleEditVersion += 1;
   queueAutosave("schedule", saveScheduleTimes, 0);
 };
-document.getElementById("testWolButton").onclick = () => void testWolConnectivity(false);
 document.getElementById("syncWolButton").onclick = syncWolNow;
-document.getElementById("scheduleWolToken").addEventListener("focus", (event) => {
-  if (event.currentTarget.dataset.secretMasked === "true") event.currentTarget.value = "";
-});
-document.getElementById("scheduleWolToken").addEventListener("blur", (event) => {
-  if (event.currentTarget.dataset.secretMasked === "true" && !event.currentTarget.value) {
-    event.currentTarget.value = "********";
-  }
-});
 document.getElementById("schedulePage").addEventListener("input", (event) => {
   const overrideRow = event.target.closest(".schedule-override-row");
   if (overrideRow && event.target.type === "password") overrideRow.dataset.secretMasked = "false";
-  if (event.target.id === "scheduleWolToken") event.target.dataset.secretMasked = "false";
-  if (event.target.id === "scheduleWolUrl" && !event.target.value.trim()) {
-    renderWolConnectivity({ status: "unconfigured" });
-  }
-  if (event.target.matches("#scheduleTimes input, #scheduleWolLeadMinutes, #scheduleWolEnabled")) {
+  if (event.target.matches("#scheduleTimes input, #scheduleLeadMinutes")) {
     renderWolWakePreview();
   }
   if (event.target.matches("input, select, textarea")) {
@@ -1680,10 +1892,7 @@ document.getElementById("schedulePage").addEventListener("input", (event) => {
   }
 });
 document.getElementById("schedulePage").addEventListener("change", (event) => {
-  if (event.target.id === "scheduleWolUrl" && !event.target.value.trim()) {
-    renderWolConnectivity({ status: "unconfigured" });
-  }
-  if (event.target.matches("#scheduleTimes input, #scheduleWolLeadMinutes, #scheduleWolEnabled")) {
+  if (event.target.matches("#scheduleTimes input, #scheduleLeadMinutes")) {
     renderWolWakePreview();
   }
   if (event.target.matches("input, select, textarea")) {

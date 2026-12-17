@@ -13,8 +13,16 @@ from typing import Any
 from filelock import FileLock
 from ruamel.yaml import YAML
 
-from autogame.config import Config, SystemConfig, TaskConfig, drop_legacy_interval_hours
+from autogame.config import (
+    Config,
+    HubConfig,
+    SystemConfig,
+    TaskConfig,
+    drop_legacy_interval_hours,
+)
 from autogame.registry import get_task_definition
+
+MASKED_SECRET = "********"
 
 
 class ConfigConflictError(RuntimeError):
@@ -166,10 +174,89 @@ class ConfigStore:
             if not isinstance(system, Mapping):
                 raise ValueError("配置文件中的 system 必须是对象")
             merged = _to_plain(copy.deepcopy(system))
-            merged.update(patch)
+            effective_patch = dict(patch)
+            if effective_patch.get("server_chan_key") == MASKED_SECRET:
+                effective_patch.pop("server_chan_key", None)
+            merged.update(effective_patch)
             SystemConfig.model_validate(merged)
-            for key, value in patch.items():
+            for key, value in effective_patch.items():
                 system[key] = value
+            Config.model_validate(drop_legacy_interval_hours(_to_plain(data)))
+            self._backup_and_write(data)
+        return self.load()
+
+    def update_hub(
+        self,
+        patch: dict[str, Any],
+        expected_revision: str | None = None,
+    ) -> Config:
+        """校验并原子更新 NAS 中枢配置，保留掩码密钥不覆盖真实值。"""
+
+        allowed = {
+            "enabled",
+            "url",
+            "token",
+            "lead_minutes",
+            "schedule_mode",
+            "scheduled_times",
+            "scheduled_completion_action",
+            "skip_on_major_game_update",
+        }
+        unknown = set(patch) - allowed
+        if unknown:
+            raise ValueError(f"不允许修改的中枢配置字段：{sorted(unknown)}")
+        if not patch:
+            raise ValueError("至少需要一个中枢配置字段")
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            self._validate_revision(expected_revision)
+            data = self._read_data()
+            drop_legacy_interval_hours(data, in_place=True)
+            hub = data.setdefault("hub", {})
+            if not isinstance(hub, Mapping):
+                raise ValueError("配置文件中的 hub 必须是对象")
+            merged = _to_plain(copy.deepcopy(hub))
+            effective_patch = dict(patch)
+
+            # 若 config.yaml 原先无 hub.url，但旧 data/schedule.json 存在可迁移中枢配置，
+            # 先将迁移字段补入待落盘数据，防止仅更新部分字段写入 hub.url 后静默丢失原 token/lead_minutes/scheduled_times。
+            if not str(merged.get("url") or "").strip():
+                migrated_hub = Config.load(self.path).hub
+                if migrated_hub.url:
+                    migrated_defaults: dict[str, Any] = {
+                        "enabled": migrated_hub.enabled,
+                        "url": migrated_hub.url,
+                        "lead_minutes": migrated_hub.lead_minutes,
+                    }
+                    if migrated_hub.token_value:
+                        migrated_defaults["token"] = migrated_hub.token_value
+                    if migrated_hub.scheduled_times:
+                        migrated_defaults["scheduled_times"] = list(migrated_hub.scheduled_times)
+                    for key, value in migrated_defaults.items():
+                        missing = (
+                            key not in merged
+                            or (key in {"url", "token"} and not str(merged.get(key) or "").strip())
+                            or (key == "scheduled_times" and not merged.get(key))
+                        )
+                        if missing:
+                            merged[key] = value
+                            hub[key] = value
+
+            # 若提交的密钥为脱敏掩码，保留已有（含刚迁移的）真实密钥，绝不写入星号
+            if effective_patch.get("token") == MASKED_SECRET:
+                effective_patch.pop("token", None)
+            elif "token" in effective_patch:
+                effective_patch["token"] = str(effective_patch["token"] or "").strip()
+
+            merged.update(effective_patch)
+            validated = HubConfig.model_validate(merged)
+            if "url" in effective_patch:
+                effective_patch["url"] = validated.url
+            if "scheduled_times" in effective_patch:
+                effective_patch["scheduled_times"] = list(validated.scheduled_times)
+            for key, value in effective_patch.items():
+                hub[key] = value
             Config.model_validate(drop_legacy_interval_hours(_to_plain(data)))
             self._backup_and_write(data)
         return self.load()

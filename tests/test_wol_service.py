@@ -21,7 +21,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from autogame.automation import scheduler
 from autogame.automation.wol_sync import compute_wol_times, select_wol_adapter, shift_time
 from autogame.desktop.bridge import DesktopBridge
-from wol.server import WolService, WolStateStore, create_http_server
+from wol.server import DEFAULT_LISTEN_PORT, WolService, WolStateStore, create_http_server
 from wol.wake import build_magic_packet, normalize_mac, parse_broadcast_targets, send_magic_packet
 
 try:
@@ -220,8 +220,7 @@ class WolEndToEndTests(unittest.TestCase):
     def test_web_frontend_static_and_auth_guard(self) -> None:
         with urlopen(f"{self.base_url}/", timeout=5) as resp:
             html = resp.read().decode("utf-8")
-        self.assertIn("AutoGame WOL", html)
-        self.assertIn("立即发送唤醒包", html)
+        self.assertIn("AutoGame 游伴中枢", html)
         self.assertIn("favicon.ico", html)
         self.assertIn('src="icon.png"', html)
 
@@ -245,7 +244,10 @@ class WolEndToEndTests(unittest.TestCase):
 
         health = self._http_json("/api/health", token=None)
         self.assertTrue(health["ok"])
+        self.assertEqual(health["service"], "autogame-hub")
+        self.assertEqual(health["port"], self.port)
         self.assertTrue(health["auth_required"])
+        self.assertEqual(DEFAULT_LISTEN_PORT, 28864)
 
         with self.assertRaises(HTTPError) as ctx:
             self._http_json("/api/config", token="wrong-token")
@@ -528,6 +530,74 @@ class WolEndToEndTests(unittest.TestCase):
         canceled = svc.handle_event({"event": "power_canceled", "action": "shutdown"})
         self.assertEqual(canceled["device_state"], "online")
         self.assertFalse(canceled["wake_warning"])
+
+    def test_nas_schedule_mode_enqueues_run_all_with_completion_action(self) -> None:
+        sent_count = {"n": 0}
+
+        def fake_sender(mac: str, broadcast: str = "255.255.255.255", port: int = 9) -> dict[str, object]:
+            sent_count["n"] += 1
+            return {
+                "mac": normalize_mac(mac),
+                "port": port,
+                "targets": parse_broadcast_targets(broadcast),
+                "failed": {},
+                "packet_bytes": 102,
+                "repeat": 1,
+            }
+
+        now_box = [datetime(2026, 12, 15, 7, 55, 10, tzinfo=BEIJING_TZ)]
+        store = WolStateStore(
+            self.root / "nas-schedule.json",
+            defaults={
+                "mac": "AA:BB:CC:DD:EE:FF",
+                "lead_minutes": 5,
+                "schedule_mode": "nas",
+                "scheduled_completion_action": "hibernate",
+                "server_chan_enabled": False,
+            },
+        )
+        svc = WolService(store, token="", sender=fake_sender, now_fn=lambda: now_box[0], tz_name="Asia/Shanghai")
+        svc.sync_schedule({
+            "enabled": True,
+            "schedule_times": ["08:00"],
+            "lead_minutes": 5,
+            "schedule_mode": "nas",
+            "scheduled_completion_action": "hibernate",
+        })
+
+        # 1. PC 离线时到达 07:55：发送 WOL 且自动挂入带 hibernate 的 run_all 指令
+        fired = svc.tick(now_box[0])
+        self.assertEqual(len(fired), 1)
+        self.assertEqual(sent_count["n"], 1)
+        self.assertEqual(fired[0]["scheduled_command"]["action"], "run_all")
+        self.assertEqual(fired[0]["scheduled_command"]["completion_action"], "hibernate")
+
+        # PC 上线拉取长轮询立刻领取该定时指令
+        poll_res = svc.poll_agent({"agent_id": "pc-1", "timeout_seconds": 1})
+        self.assertEqual(len(poll_res["commands"]), 1)
+        self.assertEqual(poll_res["commands"][0]["action"], "run_all")
+        self.assertEqual(poll_res["commands"][0]["completion_action"], "hibernate")
+
+        # 2. PC Agent 已在线时到达次日 07:55：直接派发 run_all，不再重复发送 WOL
+        now_box[0] = datetime(2026, 12, 16, 7, 55, 5, tzinfo=BEIJING_TZ)
+        svc.handle_agent_heartbeat({"agent_id": "pc-1", "hostname": "WIN-PC"})
+        fired_online = svc.tick(now_box[0])
+        self.assertEqual(len(fired_online), 1)
+        self.assertFalse(fired_online[0]["woke"])
+        self.assertEqual(sent_count["n"], 1)
+
+        # 3. 切为 local 模式后到达次日 07:55：仅发送 WOL，不挂入 run_all 指令
+        svc.update_config({"schedule_mode": "local"})
+        svc.handle_event({"event": "agent_offline"})
+        # 清理前一条待执行指令
+        for cmd in svc.shadow_store.list_pending_commands(now_box[0]):
+            svc.handle_agent_ack({"request_id": cmd["request_id"], "status": "completed"})
+        now_box[0] = datetime(2026, 12, 17, 7, 55, 5, tzinfo=BEIJING_TZ)
+        fired_local = svc.tick(now_box[0])
+        self.assertEqual(len(fired_local), 1)
+        self.assertEqual(sent_count["n"], 2)
+        self.assertNotIn("scheduled_command", fired_local[0])
+        self.assertEqual(svc.shadow_store.list_pending_commands(now_box[0]), [])
 
 
 if __name__ == "__main__":

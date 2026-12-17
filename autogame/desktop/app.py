@@ -17,7 +17,7 @@ from ctypes import wintypes
 from autogame.automation.wol_sync import notify_wol_event_safely
 from autogame.batch_executor import execute_task_batch
 from autogame.config import Config
-from autogame.desktop.bridge import DesktopBridge
+from autogame.desktop.bridge import DesktopBridge, LocalAgentClient
 from autogame.logger import mlog
 from autogame.notify import clear_report, push_wechat, report_sections
 from autogame.report_builder import build_session_report_sections
@@ -122,6 +122,26 @@ class DesktopBackend:
         self._batch_lease: ExecutionLease | None = None
         self._stop_lock = asyncio.Lock()
         self._power = PowerController()
+        self._ipc_client = LocalAgentClient(config.paths.agent_ipc_file)
+        self._agent_attached = False
+
+    @property
+    def agent_attached(self) -> bool:
+        """当前桌面端是否正通过本机 IPC 协同后台 Agent。"""
+
+        return self._agent_attached
+
+    def set_agent_attached(self, attached: bool) -> None:
+        """更新桌面端与后台 Agent 的协同状态标记。"""
+
+        self._agent_attached = bool(attached)
+
+    def is_agent_alive(self) -> bool:
+        """探测本机后台 Agent 当前是否存活。"""
+
+        alive = self._ipc_client.is_alive()
+        self._agent_attached = alive
+        return alive
 
     @property
     def batch_running(self) -> bool:
@@ -150,8 +170,16 @@ class DesktopBackend:
         return None
 
     def start(self) -> None:
-        """启动后台事件循环并等待初始化完成。"""
+        """启动后台事件循环并等待初始化完成；若本机后台 Agent 存活则进入协同模式。"""
 
+        if self._ipc_client.ipc_file.is_file():
+            agent_info = self._ipc_client.probe()
+            if agent_info is not None:
+                self._agent_attached = True
+                mlog.info(
+                    "检测到后台常驻 Agent（PID {}），桌面端将通过本机 IPC 共享状态与操作",
+                    agent_info.get("pid"),
+                )
         self._thread = threading.Thread(
             target=self._thread_main,
             name="autogame-desktop",
@@ -265,6 +293,7 @@ class DesktopBackend:
                 action=pending_action,
                 detail="用户已立即取消电源动作，保持在线",
                 schedule_file=self.manager.config.paths.schedule_file,
+                config_path=self.manager.config.cfg_path,
             )
         return had_pending, cancelled_os
 
@@ -347,6 +376,7 @@ class DesktopBackend:
                 "session_started",
                 detail=f"桌面批量运行已启动（{len(targets)} 项）",
                 schedule_file=schedule_file,
+                config_path=config.cfg_path,
             )
         try:
             if config.system.mute_during_automation:
@@ -376,6 +406,7 @@ class DesktopBackend:
                     action=action if action != "none" else "shutdown",
                     detail="桌面批量运行已手动停止，保持在线",
                     schedule_file=schedule_file,
+                    config_path=config.cfg_path,
                 )
             return
 
@@ -391,6 +422,7 @@ class DesktopBackend:
                 action=action if action != "none" else "shutdown",
                 detail="桌面批量运行已手动停止，保持在线",
                 schedule_file=schedule_file,
+                config_path=config.cfg_path,
             )
             return
 
@@ -425,6 +457,7 @@ class DesktopBackend:
                 action=action if action != "none" else "shutdown",
                 detail="电源动作已手动取消，保持在线",
                 schedule_file=schedule_file,
+                config_path=config.cfg_path,
             )
             return
         if action == "none":
@@ -435,6 +468,7 @@ class DesktopBackend:
                 action="none",
                 detail="桌面批量任务已完成，保持在线",
                 schedule_file=schedule_file,
+                config_path=config.cfg_path,
             )
             return
         delay_seconds = config.system.completion_action_delay_seconds
@@ -444,6 +478,7 @@ class DesktopBackend:
             action=action,
             delay_seconds=delay_seconds,
             schedule_file=schedule_file,
+            config_path=config.cfg_path,
         )
         self._power_pending = True
         self._power_pending_action = action
@@ -463,6 +498,7 @@ class DesktopBackend:
                 action=action,
                 detail="已取消电源倒计时，保持在线",
                 schedule_file=schedule_file,
+                config_path=config.cfg_path,
             )
 
     def _batch_task_finished(self, task: asyncio.Task[None]) -> None:
@@ -511,10 +547,12 @@ class DesktopBackend:
             if self._batch_task is not None and not self._batch_task.done():
                 self._batch_task.cancel()
                 await asyncio.gather(self._batch_task, return_exceptions=True)
-            await self.manager.shutdown()
+            # 协同模式下后台 Agent 独立托管任务，关闭桌面窗口时不中断其运行。
+            if not self._agent_attached or self.manager.active_task_names:
+                await self.manager.shutdown()
 
 def run_desktop_app(config: Config) -> None:
-    """启动桌面窗口；关闭窗口后停止后台任务管理器。"""
+    """启动桌面窗口；独立模式下关闭窗口后停止任务管理器，协同模式下保持后台 Agent 运行。"""
 
     try:
         import webview
@@ -547,5 +585,8 @@ def run_desktop_app(config: Config) -> None:
         window.events.shown += lambda: _apply_windows_window_icon("游伴", icon_path)
         webview.start(debug=False)
     finally:
-        mlog.info("桌面窗口已关闭，正在停止任务管理器")
+        if backend.agent_attached or backend.is_agent_alive():
+            mlog.info("桌面窗口已关闭，后台 Agent 与运行中任务保持运行")
+        else:
+            mlog.info("桌面窗口已关闭，正在停止任务管理器")
         backend.stop()

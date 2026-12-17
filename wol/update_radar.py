@@ -1,0 +1,1058 @@
+"""NAS 端四方更新雷达：明日方舟/PRTS、终末地、MAA 资源、MaaEnd Releases 定时巡检（纯标准库）。"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import os
+import re
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from datetime import datetime, tzinfo
+from pathlib import Path
+from typing import Any
+
+from wol.hub_notify import HubNotifier, build_urllib_opener
+
+
+logger = logging.getLogger("autogame.wol")
+
+DEFAULT_FETCH_TIMEOUT_SECONDS = 12.0
+MAX_NOTIFIED_KEYS = 200
+MAX_ACTIVITY_CANDIDATES = 16
+
+ARKNIGHTS_VERSION_URL_TEMPLATE = "https://ak-conf.hypergryph.com/config/prod/{channel}/Android/version"
+PRTS_CURRENT_ACTIVITY_URL = (
+    "https://prts.wiki/api.php?action=parse&page=%E6%A8%A1%E6%9D%BF:%E5%BD%93%E5%89%8D%E6%B4%BB%E5%8A%A8"
+    "&prop=wikitext&format=json"
+)
+ENDFIELD_LATEST_URL_TEMPLATE = (
+    "https://launcher.hypergryph.com/api/game/get_latest"
+    "?appcode=6LL0KJuqHBVz33WK&channel={channel}&sub_channel={sub_channel}"
+)
+MAA_OTA_STABLE_URL = "https://ota.maa.plus/MaaAssistantArknights/api/version/stable.json"
+MAA_RESOURCE_VERSION_URL = "https://raw.githubusercontent.com/MaaAssistantArknights/MaaResource/main/version.json"
+MAA_GITHUB_RELEASE_URL = "https://api.github.com/repos/MaaAssistantArknights/MaaAssistantArknights/releases/latest"
+MAAEND_GITHUB_RELEASE_URL = "https://api.github.com/repos/MaaXYZ/MaaEnd/releases/latest"
+
+VALID_ACK_TARGETS = ("arknights", "endfield", "maa_resource", "maaend")
+TASK_TO_RADAR_TARGETS = {
+    "maa": ("arknights", "maa_resource"),
+    "maaend": ("endfield",),
+}
+
+_STAGE_CODE_PATTERN = re.compile(r"\b([A-Z]{2,4}-\d{1,2})\b")
+_IGNORED_STAGE_PREFIXES = {
+    "UTF",
+    "HTTP",
+    "HTTPS",
+    "ISO",
+    "PRTS",
+    "HTML",
+    "JSON",
+    "YAML",
+    "PNG",
+    "JPG",
+    "WEBP",
+    "RGB",
+    "RGBA",
+    "CSS",
+    "API",
+    "URL",
+    "URI",
+    "GMT",
+    "UTC",
+    "CST",
+    "MD5",
+    "SHA",
+    "CPU",
+    "GPU",
+    "RAM",
+    "ROM",
+    "FPS",
+    "JDK",
+    "SDK",
+}
+
+
+def apply_github_proxy(url: str, github_proxy_prefix: str = "") -> str:
+    """为 GitHub 相关地址可选拼接镜像代理前缀。"""
+
+    prefix = str(github_proxy_prefix or "").strip()
+    if not prefix:
+        return url
+    parsed = urllib.parse.urlparse(url)
+    if parsed.hostname in {"github.com", "raw.githubusercontent.com", "api.github.com"}:
+        return prefix.rstrip("/") + "/" + url
+    return url
+
+
+def _parse_comparable_datetime(raw: str, default_tz: tzinfo | None = None) -> datetime | None:
+    """将 ISO 格式或空格分隔的时间字符串解析为时区对齐的 datetime。"""
+
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    parsed: datetime | None = None
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+            try:
+                parsed = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+    if parsed is None:
+        return None
+    if default_tz is not None:
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=default_tz)
+        return parsed.astimezone(default_tz)
+    return parsed
+
+
+def _normalize_ver(version: str) -> str:
+    return str(version or "").strip().lstrip("vV")
+
+
+def _versions_differ(local_ver: str, latest_ver: str) -> bool:
+    a = _normalize_ver(local_ver)
+    b = _normalize_ver(latest_ver)
+    if not a or not b:
+        return False
+    return a != b
+
+
+def _truncate_summary(text: str, limit: int = 240) -> str:
+    cleaned = re.sub(r"\r\n?", "\n", str(text or "")).strip()
+    lines = [re.sub(r"^#+\s*", "", line).strip() for line in cleaned.splitlines() if line.strip()]
+    joined = " | ".join(lines[:4])
+    if len(joined) > limit:
+        return joined[: limit - 1].rstrip() + "…"
+    return joined
+
+
+def parse_prts_activity_candidates(raw_data: Any) -> tuple[str, list[dict[str, str]]]:
+    """从 PRTS Wiki API 响应或 wikitext 解析当前活动名称与关卡候选列表。"""
+
+    wikitext = ""
+    explicit_activity = ""
+    explicit_stages: list[str] = []
+
+    if isinstance(raw_data, dict):
+        if isinstance(raw_data.get("stages"), list):
+            explicit_activity = str(raw_data.get("activity") or raw_data.get("activity_name") or "").strip()
+            for item in raw_data["stages"]:
+                code = str(item or "").strip().upper()
+                if _STAGE_CODE_PATTERN.fullmatch(code) and code not in explicit_stages:
+                    explicit_stages.append(code)
+        parse_obj = raw_data.get("parse")
+        if isinstance(parse_obj, dict):
+            wt = parse_obj.get("wikitext")
+            if isinstance(wt, dict):
+                wikitext = str(wt.get("*") or wt.get("text") or "")
+            elif isinstance(wt, str):
+                wikitext = wt
+            if not explicit_activity:
+                title = str(parse_obj.get("title") or "").strip()
+                if title and not title.startswith("模板:"):
+                    explicit_activity = title
+        elif isinstance(raw_data.get("query"), dict):
+            pages = raw_data["query"].get("pages")
+            if isinstance(pages, dict):
+                for page in pages.values():
+                    if not isinstance(page, dict):
+                        continue
+                    revs = page.get("revisions")
+                    if isinstance(revs, list) and revs and isinstance(revs[0], dict):
+                        wikitext = str(revs[0].get("*") or revs[0].get("slots", {}).get("main", {}).get("*") or "")
+                        break
+    elif isinstance(raw_data, str):
+        wikitext = raw_data
+
+    activity_name = explicit_activity
+    if not activity_name and wikitext:
+        for pattern in (
+            r"(?:活动名称|活动名|name|title)\s*=\s*([^\n|{}<>]+)",
+            r"==+\s*([^=\n]+?)\s*==+",
+            r"\[\[([^|\]:#]+?)(?:\|([^\]]+?))?\]\]",
+        ):
+            for match in re.finditer(pattern, wikitext):
+                candidate = (match.group(2) if match.lastindex and match.lastindex >= 2 and match.group(2) else match.group(1)).strip()
+                if not candidate:
+                    continue
+                if any(candidate.startswith(bad) for bad in ("File:", "文件:", "Category:", "分类:", "模板:", "Template:")):
+                    continue
+                if _STAGE_CODE_PATTERN.fullmatch(candidate.upper()):
+                    continue
+                if len(candidate) >= 2:
+                    activity_name = candidate
+                    break
+            if activity_name:
+                break
+
+    stages = list(explicit_stages)
+    if wikitext:
+        for match in _STAGE_CODE_PATTERN.finditer(wikitext):
+            code = match.group(1).upper()
+            prefix = code.split("-", 1)[0]
+            if prefix in _IGNORED_STAGE_PREFIXES:
+                continue
+            if code not in stages:
+                stages.append(code)
+            if len(stages) >= MAX_ACTIVITY_CANDIDATES:
+                break
+
+    items = [
+        {
+            "stage": code,
+            "activity": activity_name,
+            "label": f"{code} · {activity_name}" if activity_name else code,
+        }
+        for code in stages[:MAX_ACTIVITY_CANDIDATES]
+    ]
+    return activity_name, items
+
+
+def _default_radar_state() -> dict[str, Any]:
+    return {
+        "last_checked_at": None,
+        "targets": {
+            "arknights": {
+                "target": "arknights",
+                "name": "明日方舟",
+                "channel": "official",
+                "latest_version": "",
+                "client_version": "",
+                "res_version": "",
+                "local_version": "",
+                "has_update": False,
+                "major_pending": False,
+                "status": "unknown",
+                "checked_at": None,
+                "summary": "尚未检查",
+                "url": "",
+                "error": "",
+            },
+            "endfield": {
+                "target": "endfield",
+                "name": "明日方舟：终末地",
+                "channel": "1/1",
+                "latest_version": "",
+                "pre_download_version": "",
+                "local_version": "",
+                "has_update": False,
+                "major_pending": False,
+                "status": "unknown",
+                "checked_at": None,
+                "summary": "尚未检查",
+                "url": "",
+                "error": "",
+            },
+            "maa_resource": {
+                "target": "maa_resource",
+                "name": "MAA 资源",
+                "latest_version": "",
+                "local_version": "",
+                "has_update": False,
+                "major_pending": False,
+                "status": "unknown",
+                "checked_at": None,
+                "summary": "尚未检查",
+                "url": "",
+                "error": "",
+            },
+            "maaend": {
+                "target": "maaend",
+                "name": "MaaEnd",
+                "latest_version": "",
+                "local_version": "",
+                "has_update": False,
+                "major_pending": False,
+                "status": "unknown",
+                "checked_at": None,
+                "summary": "尚未检查",
+                "url": "",
+                "error": "",
+            },
+        },
+        "pending_major_updates": {},
+        "activity_candidates": [],
+        "activity_name": "",
+        "activity_updated_at": None,
+        "activity_error": "",
+        "notified_keys": [],
+    }
+
+
+class UpdateRadar:
+    """定时巡检四方版本更新，维护未处理大版本标记并触发中文日志/Server 酱提醒。"""
+
+    def __init__(
+        self,
+        state_path: Path,
+        *,
+        notifier: HubNotifier,
+        settings_provider: Callable[[], dict[str, Any]],
+        now_fn: Callable[[], datetime],
+        task_counts_provider: Callable[[], dict[str, int]] | None = None,
+        http_getter: Callable[[str, str, float], tuple[int, str]] | None = None,
+        timeout: float = DEFAULT_FETCH_TIMEOUT_SECONDS,
+    ) -> None:
+        self.state_path = Path(state_path)
+        self.notifier = notifier
+        self._settings_provider = settings_provider
+        self._now_fn = now_fn
+        self._has_custom_task_counts_provider = task_counts_provider is not None
+        self._task_counts_provider = task_counts_provider or (lambda: {})
+        self._http_getter = http_getter or self._default_http_get
+        self._timeout = max(1.0, float(timeout))
+        self._lock = threading.RLock()
+        self._check_lock = threading.Lock()
+        self._checking = False
+        self._state = self._load_or_init()
+        self._prev_task_states: dict[str, str] = {}
+
+    def set_task_counts_provider(self, provider: Callable[[], dict[str, int]]) -> None:
+        """绑定任务成功次数查询回调，供大版本提醒基线对比使用。"""
+
+        self._task_counts_provider = provider
+        self._has_custom_task_counts_provider = True
+
+    @staticmethod
+    def _default_http_get(url: str, http_proxy: str, timeout: float) -> tuple[int, str]:
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "AutoGameHub/1.0",
+                "Accept": "application/json, text/plain, */*",
+            },
+            method="GET",
+        )
+        opener = build_urllib_opener(http_proxy)
+        with opener.open(request, timeout=timeout) as response:
+            status = int(getattr(response, "status", 200))
+            body = response.read().decode("utf-8", errors="replace")
+            return status, body
+
+    def _fetch_json(self, url: str, *, http_proxy: str) -> dict[str, Any]:
+        status, body = self._http_getter(url, http_proxy, self._timeout)
+        if not 200 <= status < 300:
+            raise RuntimeError(f"HTTP {status}")
+        parsed = json.loads(body)
+        if not isinstance(parsed, dict):
+            raise ValueError("响应不是 JSON 对象")
+        return parsed
+
+    def _fetch_github_json(self, url: str, *, http_proxy: str, github_proxy_prefix: str) -> dict[str, Any]:
+        proxied = apply_github_proxy(url, github_proxy_prefix)
+        if proxied != url:
+            try:
+                return self._fetch_json(proxied, http_proxy=http_proxy)
+            except Exception as exc:
+                logger.debug("GitHub 代理地址请求失败（%s），回退直连：%s", proxied, exc)
+        return self._fetch_json(url, http_proxy=http_proxy)
+
+    def _load_or_init(self) -> dict[str, Any]:
+        with self._lock:
+            base = _default_radar_state()
+            if not self.state_path.is_file():
+                self._write_locked(base)
+                return base
+            try:
+                raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                self._write_locked(base)
+                return base
+            if not isinstance(raw, dict):
+                self._write_locked(base)
+                return base
+            base["last_checked_at"] = raw.get("last_checked_at")
+            raw_targets = raw.get("targets") if isinstance(raw.get("targets"), dict) else {}
+            for key, default_card in base["targets"].items():
+                if isinstance(raw_targets.get(key), dict):
+                    merged = {**default_card, **raw_targets[key]}
+                    merged["target"] = key
+                    base["targets"][key] = merged
+            pending = raw.get("pending_major_updates")
+            if isinstance(pending, dict):
+                base["pending_major_updates"] = copy.deepcopy(pending)
+            candidates = raw.get("activity_candidates")
+            if isinstance(candidates, list):
+                base["activity_candidates"] = copy.deepcopy(candidates)[:MAX_ACTIVITY_CANDIDATES]
+            base["activity_name"] = str(raw.get("activity_name") or "")
+            base["activity_updated_at"] = raw.get("activity_updated_at")
+            base["activity_error"] = str(raw.get("activity_error") or "")
+            notified = raw.get("notified_keys")
+            if isinstance(notified, list):
+                base["notified_keys"] = [str(item) for item in notified][-MAX_NOTIFIED_KEYS:]
+            return base
+
+    def _write_locked(self, data: dict[str, Any]) -> None:
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = self.state_path.with_name(self.state_path.name + ".tmp")
+        temp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(temp_path, self.state_path)
+
+    def _record_notified_key_locked(self, key: str) -> bool:
+        """若 key 未推送过则记录并返回 True，否则返回 False（去重）。"""
+
+        keys = self._state.setdefault("notified_keys", [])
+        if key in keys:
+            return False
+        keys.append(key)
+        if len(keys) > MAX_NOTIFIED_KEYS:
+            self._state["notified_keys"] = keys[-MAX_NOTIFIED_KEYS:]
+        return True
+
+    def sync_local_tool_versions(self, tool_versions: dict[str, Any]) -> None:
+        """同步 PC 上报的本地 MAA / MaaEnd 版本并刷新 has_update 状态。"""
+
+        if not isinstance(tool_versions, dict):
+            return
+        with self._lock:
+            changed = False
+            mapping = (("maa", "maa_resource"), ("maaend", "maaend"))
+            for src_key, target_key in mapping:
+                ver = str(tool_versions.get(src_key) or "").strip()
+                if not ver:
+                    continue
+                card = self._state["targets"][target_key]
+                if card.get("local_version") != ver:
+                    card["local_version"] = ver
+                    changed = True
+                new_has = _versions_differ(ver, str(card.get("latest_version") or ""))
+                if card.get("has_update") != new_has:
+                    card["has_update"] = new_has
+                    if new_has and card.get("status") == "ok":
+                        card["status"] = "update_available"
+                    elif not new_has and card.get("status") == "update_available":
+                        card["status"] = "ok"
+                    changed = True
+            if changed:
+                self._write_locked(self._state)
+
+    def clear_major_update_on_task_success(
+        self,
+        tasks: list[dict[str, Any]],
+        *,
+        now: datetime | None = None,
+    ) -> list[str]:
+        """当对应任务在检测到大版本更新后有新的成功记录时，自动清除未处理标记。"""
+
+        if not isinstance(tasks, list):
+            return []
+        current = now or self._now_fn()
+        today_str = current.strftime("%Y-%m-%d")
+        cleared_targets: list[str] = []
+
+        with self._lock:
+            pending = self._state.get("pending_major_updates") or {}
+            if not pending:
+                # 仍记录任务状态，便于下次识别 running -> succeeded 跳变
+                for item in tasks:
+                    if isinstance(item, dict) and item.get("name"):
+                        self._prev_task_states[str(item["name"])] = str(item.get("state") or "").lower()
+                return []
+
+            for item in tasks:
+                if not isinstance(item, dict):
+                    continue
+                task_name = str(item.get("name") or "").strip().lower()
+                if not task_name:
+                    continue
+                cur_state = str(item.get("state") or "").strip().lower()
+                prev_state = self._prev_task_states.get(task_name, "")
+                self._prev_task_states[task_name] = cur_state
+
+                related = TASK_TO_RADAR_TARGETS.get(task_name, ())
+                if not related:
+                    continue
+
+                try:
+                    cur_count = int(item.get("today_success_count") or 0)
+                except (TypeError, ValueError):
+                    cur_count = 0
+                last_success_at = str(item.get("last_success_at") or "").strip()
+
+                for target in related:
+                    info = pending.get(target)
+                    if not isinstance(info, dict):
+                        continue
+                    detected_at = str(info.get("detected_at") or "")
+                    baseline_count = int(info.get("baseline_success_count") or 0)
+                    baseline_date = str(info.get("baseline_date") or "")
+
+                    is_new_success = False
+                    last_success_dt = _parse_comparable_datetime(last_success_at, current.tzinfo)
+                    detected_dt = _parse_comparable_datetime(detected_at, current.tzinfo)
+                    if last_success_dt is not None and detected_dt is not None and last_success_dt > detected_dt:
+                        is_new_success = True
+                    elif baseline_date and today_str != baseline_date and cur_count > 0:
+                        is_new_success = True
+                    elif cur_count > baseline_count:
+                        is_new_success = True
+                    elif prev_state == "running" and cur_state in {"succeeded", "completed"}:
+                        is_new_success = True
+
+                    if is_new_success:
+                        cleared_targets.append(target)
+
+            if cleared_targets:
+                for target in cleared_targets:
+                    info = self._state["pending_major_updates"].pop(target, None)
+                    card = self._state["targets"].get(target)
+                    if isinstance(card, dict):
+                        card["major_pending"] = False
+                        if target in {"arknights", "endfield"}:
+                            card["has_update"] = False
+                        if card.get("status") == "major_update":
+                            card["status"] = "update_available" if card.get("has_update") else "ok"
+                    if isinstance(info, dict):
+                        display = str(info.get("display_name") or target)
+                        self.notifier.notify(
+                            category="大版本提醒清除",
+                            title=f"{display} 对应任务已成功执行，自动清除大版本更新提醒",
+                            lines=[
+                                f"目标：{display}（{target}）",
+                                f"版本：{info.get('new_version') or '-'}",
+                                "触发原因：收到 PC 端任务新成功上报",
+                            ],
+                            send_server_chan=False,
+                        )
+                self._write_locked(self._state)
+
+        return cleared_targets
+
+    def ack_major_update(self, target: str) -> dict[str, Any]:
+        """手动确认已处理某个大版本更新提醒。"""
+
+        clean_target = str(target or "").strip().lower()
+        if clean_target not in VALID_ACK_TARGETS:
+            raise ValueError(f"不支持的确认目标：{target!r}（仅支持 {' / '.join(VALID_ACK_TARGETS)}）")
+
+        with self._lock:
+            removed = self._state["pending_major_updates"].pop(clean_target, None)
+            card = self._state["targets"].get(clean_target)
+            if isinstance(card, dict):
+                card["major_pending"] = False
+                if clean_target in {"arknights", "endfield"}:
+                    card["has_update"] = False
+                if card.get("status") == "major_update":
+                    card["status"] = "update_available" if card.get("has_update") else "ok"
+            self._write_locked(self._state)
+
+        if isinstance(removed, dict):
+            display = str(removed.get("display_name") or clean_target)
+            self.notifier.notify(
+                category="大版本提醒确认",
+                title=f"{display} 大版本更新已标记为已处理",
+                lines=[
+                    f"目标：{display}（{clean_target}）",
+                    f"版本：{removed.get('new_version') or '-'}",
+                ],
+                send_server_chan=False,
+            )
+        return self.get_full_snapshot()
+
+    def check_now(self) -> dict[str, Any]:
+        """立即执行一轮四方更新巡检并持久化结果。"""
+
+        with self._check_lock:
+            with self._lock:
+                self._checking = True
+            try:
+                settings = self._settings_provider() or {}
+                now = self._now_fn()
+                now_iso = now.isoformat(timespec="seconds")
+                today_str = now.strftime("%Y-%m-%d")
+                http_proxy = str(settings.get("http_proxy") or "").strip()
+                github_proxy_prefix = str(settings.get("github_proxy_prefix") or "").strip()
+                arknights_channel = str(settings.get("arknights_channel") or "official").strip().lower()
+                endfield_channel = str(settings.get("endfield_channel") or "1").strip() or "1"
+                endfield_sub_channel = str(settings.get("endfield_sub_channel") or "1").strip() or "1"
+                task_counts = self._task_counts_provider() or {}
+
+                events: list[dict[str, Any]] = []
+
+                events.extend(
+                    self._check_arknights_and_prts(
+                        channel=arknights_channel,
+                        http_proxy=http_proxy,
+                        now_iso=now_iso,
+                        today_str=today_str,
+                        baseline_maa_count=int(task_counts.get("maa", 0)),
+                    )
+                )
+                events.extend(
+                    self._check_endfield(
+                        channel=endfield_channel,
+                        sub_channel=endfield_sub_channel,
+                        http_proxy=http_proxy,
+                        now_iso=now_iso,
+                        today_str=today_str,
+                        baseline_maaend_count=int(task_counts.get("maaend", 0)),
+                    )
+                )
+                events.extend(
+                    self._check_maa_resource(
+                        http_proxy=http_proxy,
+                        github_proxy_prefix=github_proxy_prefix,
+                        now_iso=now_iso,
+                    )
+                )
+                events.extend(
+                    self._check_maaend_release(
+                        http_proxy=http_proxy,
+                        github_proxy_prefix=github_proxy_prefix,
+                        now_iso=now_iso,
+                    )
+                )
+
+                with self._lock:
+                    self._state["last_checked_at"] = now_iso
+                    self._write_locked(self._state)
+
+                snapshot = self.get_full_snapshot()
+                snapshot["new_events"] = events
+                return snapshot
+            finally:
+                with self._lock:
+                    self._checking = False
+
+    def _check_arknights_and_prts(
+        self,
+        *,
+        channel: str,
+        http_proxy: str,
+        now_iso: str,
+        today_str: str,
+        baseline_maa_count: int,
+    ) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        version_url = ARKNIGHTS_VERSION_URL_TEMPLATE.format(channel=urllib.parse.quote(channel))
+        try:
+            data = self._fetch_json(version_url, http_proxy=http_proxy)
+            client_ver = str(data.get("clientVersion") or "").strip()
+            res_ver = str(data.get("resVersion") or "").strip()
+            if not client_ver and not res_ver:
+                raise ValueError("版本接口未返回 clientVersion 或 resVersion")
+
+            notify_args: dict[str, Any] | None = None
+            with self._lock:
+                card = self._state["targets"]["arknights"]
+                prev_channel = str(card.get("channel") or "")
+                prev_client = str(card.get("client_version") or "")
+                prev_res = str(card.get("res_version") or "")
+                same_channel = (not prev_channel) or (prev_channel == channel)
+
+                card["channel"] = channel
+                card["checked_at"] = now_iso
+                card["error"] = ""
+                if client_ver:
+                    card["client_version"] = client_ver
+                    card["latest_version"] = client_ver
+                if res_ver:
+                    card["res_version"] = res_ver
+
+                if same_channel and prev_client and client_ver and client_ver != prev_client:
+                    summary = f"客户端大版本更新：{prev_client} → {client_ver}"
+                    card["has_update"] = True
+                    card["major_pending"] = True
+                    card["status"] = "major_update"
+                    card["summary"] = summary
+                    self._state["pending_major_updates"]["arknights"] = {
+                        "target": "arknights",
+                        "task_name": "maa",
+                        "display_name": "明日方舟",
+                        "channel": channel,
+                        "old_version": prev_client,
+                        "new_version": client_ver,
+                        "res_version": res_ver,
+                        "detected_at": now_iso,
+                        "summary": summary,
+                        "baseline_success_count": baseline_maa_count,
+                        "baseline_date": today_str,
+                    }
+                    dedup_key = f"arknights:client:{channel}:{client_ver}"
+                    if self._record_notified_key_locked(dedup_key):
+                        notify_args = {
+                            "category": "大版本更新",
+                            "title": f"明日方舟 客户端大版本更新（{prev_client} → {client_ver}）",
+                            "lines": [
+                                f"渠道：{channel}",
+                                f"客户端版本：{prev_client} → {client_ver}",
+                                f"资源版本：{res_ver or '-'}",
+                                "提醒：检测到客户端强更，可能需要手动更新安装包/模拟器；已置位大版本提醒标记。",
+                            ],
+                        }
+                        events.append({"target": "arknights", "kind": "major_update", "version": client_ver})
+                elif same_channel and prev_res and res_ver and res_ver != prev_res:
+                    summary = f"资源热更：{res_ver}"
+                    card["summary"] = summary
+                    if not card.get("major_pending"):
+                        card["status"] = "hot_update"
+                    dedup_key = f"arknights:res:{channel}:{res_ver}"
+                    if self._record_notified_key_locked(dedup_key):
+                        notify_args = {
+                            "category": "热更新",
+                            "title": f"明日方舟 资源热更新（{res_ver}）",
+                            "lines": [
+                                f"渠道：{channel}",
+                                f"客户端版本：{client_ver or prev_client or '-'}",
+                                f"资源版本：{prev_res} → {res_ver}",
+                                "说明：常规热更新，通常无需手动更新客户端。",
+                            ],
+                        }
+                        events.append({"target": "arknights", "kind": "hot_update", "version": res_ver})
+                else:
+                    if not card.get("major_pending"):
+                        card["status"] = "ok"
+                        card["has_update"] = False
+                        card["summary"] = f"客户端 {client_ver or '-'} · 资源 {res_ver or '-'}"
+                self._write_locked(self._state)
+
+            if notify_args:
+                self.notifier.notify(**notify_args)
+        except Exception as exc:
+            logger.warning("明日方舟版本检查失败：%s", exc)
+            with self._lock:
+                card = self._state["targets"]["arknights"]
+                card["checked_at"] = now_iso
+                card["error"] = str(exc)
+                if not card.get("latest_version"):
+                    card["status"] = "error"
+                    card["summary"] = f"检测失败：{exc}"
+                self._write_locked(self._state)
+
+        # PRTS Wiki 活动关解析（单源失败静默降级，绝不影响主版本检查）
+        try:
+            prts_data = self._fetch_json(PRTS_CURRENT_ACTIVITY_URL, http_proxy=http_proxy)
+            activity_name, candidates = parse_prts_activity_candidates(prts_data)
+            with self._lock:
+                if candidates:
+                    self._state["activity_candidates"] = candidates
+                    self._state["activity_name"] = activity_name
+                    self._state["activity_updated_at"] = now_iso
+                self._state["activity_error"] = ""
+                self._write_locked(self._state)
+        except Exception as exc:
+            logger.debug("PRTS Wiki 活动关解析降级忽略：%s", exc)
+            with self._lock:
+                self._state["activity_error"] = str(exc)
+                self._write_locked(self._state)
+
+        return events
+
+    def _check_endfield(
+        self,
+        *,
+        channel: str,
+        sub_channel: str,
+        http_proxy: str,
+        now_iso: str,
+        today_str: str,
+        baseline_maaend_count: int,
+    ) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        url = ENDFIELD_LATEST_URL_TEMPLATE.format(
+            channel=urllib.parse.quote(channel),
+            sub_channel=urllib.parse.quote(sub_channel),
+        )
+        channel_tag = f"{channel}/{sub_channel}"
+        try:
+            raw = self._fetch_json(url, http_proxy=http_proxy)
+            body = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+            pkg = body.get("pkg") if isinstance(body.get("pkg"), dict) else {}
+            pre = body.get("pre_download") if isinstance(body.get("pre_download"), dict) else {}
+            version = str(body.get("version") or pkg.get("version") or "").strip()
+            pre_ver = str(pre.get("version") or body.get("pre_download_version") or "").strip()
+            if not version and not pre_ver:
+                raise ValueError("终末地接口未返回 version")
+
+            pending_notifies: list[dict[str, Any]] = []
+            with self._lock:
+                card = self._state["targets"]["endfield"]
+                prev_channel = str(card.get("channel") or "")
+                prev_ver = str(card.get("latest_version") or "")
+                prev_pre = str(card.get("pre_download_version") or "")
+                same_channel = (not prev_channel) or (prev_channel == channel_tag)
+
+                card["channel"] = channel_tag
+                card["checked_at"] = now_iso
+                card["error"] = ""
+                if version:
+                    card["latest_version"] = version
+                card["pre_download_version"] = pre_ver
+
+                if same_channel and prev_ver and version and version != prev_ver:
+                    summary = f"游戏版本更新：{prev_ver} → {version}"
+                    card["has_update"] = True
+                    card["major_pending"] = True
+                    card["status"] = "major_update"
+                    card["summary"] = summary
+                    self._state["pending_major_updates"]["endfield"] = {
+                        "target": "endfield",
+                        "task_name": "maaend",
+                        "display_name": "明日方舟：终末地",
+                        "channel": channel_tag,
+                        "old_version": prev_ver,
+                        "new_version": version,
+                        "detected_at": now_iso,
+                        "summary": summary,
+                        "baseline_success_count": baseline_maaend_count,
+                        "baseline_date": today_str,
+                    }
+                    dedup_key = f"endfield:version:{channel_tag}:{version}"
+                    if self._record_notified_key_locked(dedup_key):
+                        pending_notifies.append(
+                            {
+                                "category": "大版本更新",
+                                "title": f"明日方舟：终末地 版本更新（{prev_ver} → {version}）",
+                                "lines": [
+                                    f"渠道：{channel_tag}",
+                                    f"游戏版本：{prev_ver} → {version}",
+                                    "提醒：检测到终末地版本更新，可能需要启动器更新客户端；已置位大版本提醒标记。",
+                                ],
+                            }
+                        )
+                        events.append({"target": "endfield", "kind": "major_update", "version": version})
+                elif not card.get("major_pending"):
+                    card["status"] = "ok"
+                    card["has_update"] = False
+                    if pre_ver:
+                        card["summary"] = f"当前 {version or '-'} · 预下载 {pre_ver}"
+                    else:
+                        card["summary"] = f"当前版本 {version or '-'}"
+
+                if pre_ver and pre_ver != prev_pre:
+                    dedup_pre = f"endfield:predownload:{channel_tag}:{pre_ver}"
+                    if self._record_notified_key_locked(dedup_pre):
+                        pending_notifies.append(
+                            {
+                                "category": "预下载提醒",
+                                "title": f"明日方舟：终末地 开放预下载（{pre_ver}）",
+                                "lines": [
+                                    f"渠道：{channel_tag}",
+                                    f"当前正式版本：{version or prev_ver or '-'}",
+                                    f"预下载版本：{pre_ver}",
+                                ],
+                            }
+                        )
+                        events.append({"target": "endfield", "kind": "pre_download", "version": pre_ver})
+
+                self._write_locked(self._state)
+
+            for args in pending_notifies:
+                self.notifier.notify(**args)
+        except Exception as exc:
+            logger.warning("终末地版本检查失败：%s", exc)
+            with self._lock:
+                card = self._state["targets"]["endfield"]
+                card["checked_at"] = now_iso
+                card["error"] = str(exc)
+                if not card.get("latest_version"):
+                    card["status"] = "error"
+                    card["summary"] = f"检测失败：{exc}"
+                self._write_locked(self._state)
+        return events
+
+    def _check_maa_resource(
+        self,
+        *,
+        http_proxy: str,
+        github_proxy_prefix: str,
+        now_iso: str,
+    ) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        last_error: Exception | None = None
+        parsed_version = ""
+        parsed_summary = ""
+        parsed_url = ""
+        source_label = ""
+
+        # 依次尝试 ota.maa.plus -> MaaResource version.json -> GitHub Releases 备用
+        sources = (
+            ("ota.maa.plus", MAA_OTA_STABLE_URL, False),
+            ("MaaResource", MAA_RESOURCE_VERSION_URL, True),
+            ("GitHub Releases", MAA_GITHUB_RELEASE_URL, True),
+        )
+        for label, url, use_gh_proxy in sources:
+            try:
+                data = (
+                    self._fetch_github_json(url, http_proxy=http_proxy, github_proxy_prefix=github_proxy_prefix)
+                    if use_gh_proxy
+                    else self._fetch_json(url, http_proxy=http_proxy)
+                )
+                ver = str(
+                    data.get("version")
+                    or data.get("tag_name")
+                    or data.get("resource_version")
+                    or data.get("last_updated")
+                    or data.get("date")
+                    or ""
+                ).strip()
+                if not ver and isinstance(data.get("stable"), dict):
+                    ver = str(data["stable"].get("version") or "").strip()
+                if not ver:
+                    raise ValueError("未找到版本号字段")
+                parsed_version = ver
+                parsed_url = str(data.get("html_url") or data.get("url") or "").strip()
+                raw_desc = str(data.get("details") or data.get("body") or data.get("name") or "").strip()
+                parsed_summary = _truncate_summary(raw_desc) if raw_desc else f"来源 {label} · {ver}"
+                source_label = label
+                break
+            except Exception as exc:
+                last_error = exc
+                logger.debug("MAA 更新源 %s 检测失败：%s", label, exc)
+
+        if not parsed_version:
+            err_msg = str(last_error or "未知错误")
+            logger.warning("MAA 资源更新检查全部源失败：%s", err_msg)
+            with self._lock:
+                card = self._state["targets"]["maa_resource"]
+                card["checked_at"] = now_iso
+                card["error"] = err_msg
+                if not card.get("latest_version"):
+                    card["status"] = "error"
+                    card["summary"] = f"检测失败：{err_msg}"
+                self._write_locked(self._state)
+            return events
+
+        notify_args: dict[str, Any] | None = None
+        with self._lock:
+            card = self._state["targets"]["maa_resource"]
+            prev_ver = str(card.get("latest_version") or "")
+            local_ver = str(card.get("local_version") or "")
+            card["latest_version"] = parsed_version
+            card["checked_at"] = now_iso
+            card["summary"] = parsed_summary
+            card["url"] = parsed_url
+            card["error"] = ""
+            has_update = _versions_differ(local_ver, parsed_version)
+            card["has_update"] = has_update
+            if not card.get("major_pending"):
+                card["status"] = "update_available" if has_update else "ok"
+
+            if prev_ver and parsed_version != prev_ver:
+                dedup_key = f"maa_resource:version:{parsed_version}"
+                if self._record_notified_key_locked(dedup_key):
+                    notify_args = {
+                        "category": "工具/资源更新",
+                        "title": f"MAA 资源/版本更新（{prev_ver} → {parsed_version}）",
+                        "lines": [
+                            f"来源：{source_label}",
+                            f"最新版本：{parsed_version}（本地：{local_ver or '未上报'}）",
+                            f"摘要：{parsed_summary}",
+                        ],
+                    }
+                    events.append({"target": "maa_resource", "kind": "resource_update", "version": parsed_version})
+            self._write_locked(self._state)
+
+        if notify_args:
+            self.notifier.notify(**notify_args)
+        return events
+
+    def _check_maaend_release(
+        self,
+        *,
+        http_proxy: str,
+        github_proxy_prefix: str,
+        now_iso: str,
+    ) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        try:
+            data = self._fetch_github_json(
+                MAAEND_GITHUB_RELEASE_URL,
+                http_proxy=http_proxy,
+                github_proxy_prefix=github_proxy_prefix,
+            )
+            tag = str(data.get("tag_name") or data.get("version") or "").strip()
+            if not tag:
+                raise ValueError("MaaEnd Releases 未返回 tag_name")
+            name = str(data.get("name") or tag).strip()
+            html_url = str(data.get("html_url") or "").strip()
+            body = str(data.get("body") or "").strip()
+            summary = _truncate_summary(body) if body else name
+
+            notify_args: dict[str, Any] | None = None
+            with self._lock:
+                card = self._state["targets"]["maaend"]
+                prev_ver = str(card.get("latest_version") or "")
+                local_ver = str(card.get("local_version") or "")
+                card["latest_version"] = tag
+                card["checked_at"] = now_iso
+                card["summary"] = summary
+                card["url"] = html_url
+                card["error"] = ""
+                has_update = _versions_differ(local_ver, tag)
+                card["has_update"] = has_update
+                if not card.get("major_pending"):
+                    card["status"] = "update_available" if has_update else "ok"
+
+                if prev_ver and tag != prev_ver:
+                    dedup_key = f"maaend:release:{tag}"
+                    if self._record_notified_key_locked(dedup_key):
+                        notify_args = {
+                            "category": "工具/资源更新",
+                            "title": f"MaaEnd 发布新版本（{prev_ver} → {tag}）",
+                            "lines": [
+                                f"最新版本：{tag}（本地：{local_ver or '未上报'}）",
+                                f"摘要：{summary}",
+                                *( [f"链接：{html_url}"] if html_url else [] ),
+                            ],
+                        }
+                        events.append({"target": "maaend", "kind": "release_update", "version": tag})
+                self._write_locked(self._state)
+
+            if notify_args:
+                self.notifier.notify(**notify_args)
+        except Exception as exc:
+            logger.warning("MaaEnd Releases 检查失败：%s", exc)
+            with self._lock:
+                card = self._state["targets"]["maaend"]
+                card["checked_at"] = now_iso
+                card["error"] = str(exc)
+                if not card.get("latest_version"):
+                    card["status"] = "error"
+                    card["summary"] = f"检测失败：{exc}"
+                self._write_locked(self._state)
+        return events
+
+    def get_summary(self) -> dict[str, Any]:
+        """返回仪表盘与 Agent 长轮询共用的更新雷达摘要。"""
+
+        with self._lock:
+            pending_clean: dict[str, Any] = {}
+            for key, info in (self._state.get("pending_major_updates") or {}).items():
+                if not isinstance(info, dict):
+                    continue
+                pending_clean[key] = {
+                    k: v
+                    for k, v in info.items()
+                    if k not in {"baseline_success_count", "baseline_date"}
+                }
+            return {
+                "last_checked_at": self._state.get("last_checked_at"),
+                "checking": self._checking,
+                "targets": copy.deepcopy(self._state.get("targets") or {}),
+                "pending_major_updates": pending_clean,
+                "activity_name": str(self._state.get("activity_name") or ""),
+                "activity_candidates": copy.deepcopy(self._state.get("activity_candidates") or []),
+            }
+
+    def get_full_snapshot(self, *, log_tail_lines: int = 100) -> dict[str, Any]:
+        """返回 `/api/updates` 完整快照，包含 notify_log_tail。"""
+
+        summary = self.get_summary()
+        with self._lock:
+            summary["activity_updated_at"] = self._state.get("activity_updated_at")
+            summary["activity_error"] = str(self._state.get("activity_error") or "")
+        summary["notify_log_tail"] = self.notifier.read_tail(log_tail_lines)
+        return summary

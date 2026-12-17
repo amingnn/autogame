@@ -18,12 +18,15 @@ from urllib.parse import urlparse
 import requests
 
 
-from autogame.config import AppPaths
+from autogame.config import AppPaths, Config, HubConfig
 
 TIME_PATTERN = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 MAC_HEX_PATTERN = re.compile(r"^[0-9A-Fa-f]{12}$")
+DEFAULT_HUB_PORT = 28864
 DEFAULT_WOL_LEAD_MINUTES = 5
 MASKED_SECRET = "********"
+VALID_SCHEDULE_MODES = {"nas", "local"}
+VALID_COMPLETION_ACTIONS = {"none", "sleep", "hibernate", "shutdown"}
 DEFAULT_SYNC_TIMEOUT_SECONDS = 5.0
 DEFAULT_EVENT_TIMEOUT_SECONDS = 3.0
 ADAPTER_DETECT_TIMEOUT_SECONDS = 3.0
@@ -72,13 +75,39 @@ _WIRELESS_ADAPTER_KEYWORDS = (
 
 
 def default_wol_sync_config() -> dict[str, Any]:
-    """返回默认的 WOL 同步配置。"""
+    """返回默认的 WOL / 中枢同步配置。"""
 
     return {
         "enabled": False,
         "url": "",
         "lead_minutes": DEFAULT_WOL_LEAD_MINUTES,
         "token": "",
+        "schedule_mode": "nas",
+        "scheduled_completion_action": "sleep",
+    }
+
+
+def hub_to_wol_sync_config(hub: HubConfig | Mapping[str, Any]) -> dict[str, Any]:
+    """将 HubConfig 对象或字典转换为 WOL 同步配置字典。"""
+
+    if isinstance(hub, HubConfig):
+        return {
+            "enabled": bool(hub.enabled),
+            "url": str(hub.url or "").strip().rstrip("/"),
+            "lead_minutes": int(hub.lead_minutes),
+            "token": hub.token_value.strip(),
+            "schedule_mode": hub.schedule_mode,
+            "scheduled_completion_action": hub.scheduled_completion_action,
+        }
+    return {
+        "enabled": bool(hub.get("enabled", False)),
+        "url": str(hub.get("url", "") or "").strip().rstrip("/"),
+        "lead_minutes": _parse_lead_minutes(hub.get("lead_minutes", DEFAULT_WOL_LEAD_MINUTES)),
+        "token": str(hub.get("token", "") or "").strip(),
+        "schedule_mode": str(hub.get("schedule_mode", "nas") or "nas").strip().lower(),
+        "scheduled_completion_action": str(
+            hub.get("scheduled_completion_action", "sleep") or "sleep"
+        ).strip().lower(),
     }
 
 
@@ -470,19 +499,33 @@ def detect_local_wol_network(target_url: str = "") -> dict[str, str]:
 
 
 def sync_schedule_to_wol(
-    wol_sync: Mapping[str, Any],
+    wol_sync: HubConfig | Mapping[str, Any],
     *,
     schedule_enabled: bool,
     schedule_times: Iterable[object],
+    schedule_mode: str | None = None,
+    scheduled_completion_action: str | None = None,
+    server_chan_key: str | None = None,
+    server_chan_enabled: bool | None = None,
     timeout: float = DEFAULT_SYNC_TIMEOUT_SECONDS,
     auto_detect_network: bool = True,
 ) -> dict[str, Any]:
-    """把计划任务触发时间及本机物理网卡 MAC 按提前分钟数同步到 NAS 端 WOL 服务。"""
+    """把计划任务触发时间、调度模式及本机物理网卡 MAC 同步到 NAS 中枢服务。"""
 
-    enabled = bool(wol_sync.get("enabled", False))
-    url = str(wol_sync.get("url", "") or "").strip().rstrip("/")
-    lead_minutes = _parse_lead_minutes(wol_sync.get("lead_minutes", DEFAULT_WOL_LEAD_MINUTES))
-    token = str(wol_sync.get("token", "") or "").strip()
+    cfg = hub_to_wol_sync_config(wol_sync) if isinstance(wol_sync, HubConfig) else dict(wol_sync)
+    enabled = bool(cfg.get("enabled", False))
+    url = str(cfg.get("url", "") or "").strip().rstrip("/")
+    lead_minutes = _parse_lead_minutes(cfg.get("lead_minutes", DEFAULT_WOL_LEAD_MINUTES))
+    token = str(cfg.get("token", "") or "").strip()
+
+    resolved_mode = str(schedule_mode or cfg.get("schedule_mode") or "").strip().lower()
+    if resolved_mode not in VALID_SCHEDULE_MODES:
+        resolved_mode = ""
+    resolved_action = str(
+        scheduled_completion_action or cfg.get("scheduled_completion_action") or ""
+    ).strip().lower()
+    if resolved_action not in VALID_COMPLETION_ACTIONS:
+        resolved_action = ""
 
     normalized_times = sorted({str(item).strip() for item in schedule_times if str(item).strip()})
     wol_times = compute_wol_times(normalized_times, lead_minutes) if normalized_times else []
@@ -495,6 +538,8 @@ def sync_schedule_to_wol(
             "lead_minutes": lead_minutes,
             "schedule_times": normalized_times,
             "wol_times": wol_times,
+            "schedule_mode": resolved_mode or "nas",
+            "scheduled_completion_action": resolved_action or "sleep",
             "message": "",
         }
 
@@ -510,6 +555,15 @@ def sync_schedule_to_wol(
         "wol_times": wol_times,
         "source": "autogame-desktop",
     }
+    if resolved_mode:
+        payload["schedule_mode"] = resolved_mode
+    if resolved_action:
+        payload["scheduled_completion_action"] = resolved_action
+    cleaned_sc_key = str(server_chan_key or "").strip()
+    if cleaned_sc_key and cleaned_sc_key != MASKED_SECRET:
+        payload["server_chan_key"] = cleaned_sc_key
+    if server_chan_enabled is not None:
+        payload["server_chan_enabled"] = bool(server_chan_enabled)
     if auto_detect_network:
         detected = detect_local_wol_network(url)
         if detected.get("mac"):
@@ -522,7 +576,7 @@ def sync_schedule_to_wol(
     try:
         response = requests.post(endpoint, json=payload, headers=headers, timeout=timeout)
     except requests.RequestException as exc:
-        raise RuntimeError(f"无法连接 NAS WOL 服务（{url}）：{exc}") from exc
+        raise RuntimeError(f"无法连接 NAS 中枢服务（{url}）：{exc}") from exc
 
     body: dict[str, Any] = {}
     try:
@@ -534,16 +588,16 @@ def sync_schedule_to_wol(
 
     if response.status_code >= 400 or not body.get("ok", False):
         detail = str(body.get("error") or response.text.strip() or f"HTTP {response.status_code}")
-        raise RuntimeError(f"NAS WOL 服务返回错误：{detail}")
+        raise RuntimeError(f"NAS 中枢服务返回错误：{detail}")
 
     data = body.get("data") if isinstance(body.get("data"), dict) else {}
     synced_wol_times = list(data.get("wol_times") or wol_times)
     if schedule_enabled and synced_wol_times:
-        message = f"已同步 WOL 唤醒时间（{'、'.join(synced_wol_times)}）"
+        message = f"已同步唤醒时间（{'、'.join(synced_wol_times)}）"
     elif not schedule_enabled:
-        message = "已同步至 NAS：定时唤醒已停用"
+        message = "已同步至 NAS：定时调度已停用"
     else:
-        message = "已同步至 NAS WOL 服务"
+        message = "已同步至 NAS 中枢服务"
 
     return {
         "synced": True,
@@ -552,6 +606,10 @@ def sync_schedule_to_wol(
         "lead_minutes": lead_minutes,
         "schedule_times": normalized_times,
         "wol_times": synced_wol_times,
+        "schedule_mode": str(data.get("schedule_mode") or resolved_mode or "nas"),
+        "scheduled_completion_action": str(
+            data.get("scheduled_completion_action") or resolved_action or "sleep"
+        ),
         "mac": str(data.get("mac") or ""),
         "ip": str(data.get("ip") or ""),
         "broadcast": str(data.get("broadcast") or ""),
@@ -559,8 +617,41 @@ def sync_schedule_to_wol(
     }
 
 
-def load_saved_wol_sync_config(schedule_file: Path | None = None) -> dict[str, Any]:
-    """从计划任务配置文件读取已保存的 WOL 服务端配置；未配置时返回禁用默认值。"""
+def _infer_config_path_for_schedule(
+    schedule_file: Path | None,
+    config_path: Path | None,
+) -> Path | None:
+    """根据显式 config_path 或 schedule_file 推导对应 config.yaml，避免串读仓库默认配置。"""
+
+    if config_path is not None:
+        return Path(config_path)
+    if schedule_file is None:
+        return AppPaths.default().config_file
+    schedule_path = Path(schedule_file)
+    if schedule_path.parent.name.lower() == "data":
+        return schedule_path.parent.parent / "config.yaml"
+    return schedule_path.parent / "config.yaml"
+
+
+def load_saved_wol_sync_config(
+    schedule_file: Path | None = None,
+    *,
+    config_path: Path | None = None,
+    config: Config | None = None,
+) -> dict[str, Any]:
+    """优先从 config.hub 读取中枢地址与密钥；为空时自动回退旧 data/schedule.json。"""
+
+    if config is not None and config.hub.url:
+        return hub_to_wol_sync_config(config.hub)
+
+    inferred_config = _infer_config_path_for_schedule(schedule_file, config_path)
+    if inferred_config is not None and inferred_config.is_file():
+        try:
+            loaded_cfg = Config.load(inferred_config)
+            if loaded_cfg.hub.url:
+                return hub_to_wol_sync_config(loaded_cfg.hub)
+        except Exception:
+            pass
 
     path = schedule_file or DEFAULT_SCHEDULE_CONFIG_FILE
     if not path.is_file():
@@ -579,6 +670,10 @@ def load_saved_wol_sync_config(schedule_file: Path | None = None) -> dict[str, A
         "url": str(wol_raw.get("url", "") or "").strip().rstrip("/"),
         "lead_minutes": _parse_lead_minutes(wol_raw.get("lead_minutes", DEFAULT_WOL_LEAD_MINUTES)),
         "token": str(wol_raw.get("token", "") or "").strip(),
+        "schedule_mode": str(raw.get("schedule_mode", "nas") or "nas").strip().lower(),
+        "scheduled_completion_action": str(
+            raw.get("scheduled_completion_action", "sleep") or "sleep"
+        ).strip().lower(),
     }
 
 
@@ -588,14 +683,25 @@ def report_wol_event(
     action: str = "",
     delay_seconds: int = 0,
     detail: str = "",
-    wol_sync: Mapping[str, Any] | None = None,
+    wol_sync: HubConfig | Mapping[str, Any] | None = None,
     schedule_file: Path | None = None,
+    config_path: Path | None = None,
+    config: Config | None = None,
     timeout: float = DEFAULT_EVENT_TIMEOUT_SECONDS,
     auto_detect_network: bool = True,
 ) -> dict[str, Any]:
-    """向可选的 NAS WOL 服务端上报 PC 端启动、关机倒计时或取消关机事件。"""
+    """向可选的 NAS 中枢服务端上报 PC 端启动、关机倒计时或取消关机事件。"""
 
-    cfg = dict(wol_sync) if isinstance(wol_sync, Mapping) else load_saved_wol_sync_config(schedule_file)
+    if isinstance(wol_sync, HubConfig):
+        cfg = hub_to_wol_sync_config(wol_sync)
+    elif isinstance(wol_sync, Mapping):
+        cfg = dict(wol_sync)
+    else:
+        cfg = load_saved_wol_sync_config(
+            schedule_file,
+            config_path=config_path,
+            config=config,
+        )
     enabled = bool(cfg.get("enabled", False))
     url = str(cfg.get("url", "") or "").strip().rstrip("/")
     token = str(cfg.get("token", "") or "").strip()
@@ -625,7 +731,7 @@ def report_wol_event(
     try:
         response = requests.post(endpoint, json=payload, headers=headers, timeout=timeout)
     except requests.RequestException as exc:
-        raise RuntimeError(f"无法连接 NAS WOL 服务（{url}）：{exc}") from exc
+        raise RuntimeError(f"无法连接 NAS 中枢服务（{url}）：{exc}") from exc
 
     body: dict[str, Any] = {}
     try:
@@ -636,7 +742,7 @@ def report_wol_event(
         body = {}
     if response.status_code >= 400 or not body.get("ok", False):
         detail_msg = str(body.get("error") or response.text.strip() or f"HTTP {response.status_code}")
-        raise RuntimeError(f"NAS WOL 事件上报失败：{detail_msg}")
+        raise RuntimeError(f"NAS 中枢事件上报失败：{detail_msg}")
     return {"reported": True, "skipped": False, "event": payload["event"], "data": body.get("data")}
 
 
@@ -646,10 +752,12 @@ def notify_wol_event_safely(
     action: str = "",
     delay_seconds: int = 0,
     detail: str = "",
-    wol_sync: Mapping[str, Any] | None = None,
+    wol_sync: HubConfig | Mapping[str, Any] | None = None,
     schedule_file: Path | None = None,
+    config_path: Path | None = None,
+    config: Config | None = None,
 ) -> bool:
-    """安全上报事件给可选的 NAS WOL 服务端；失败仅打日志，绝不阻塞 PC 端主流程。"""
+    """安全上报事件给可选的 NAS 中枢服务端；失败仅打日志，绝不阻塞 PC 端主流程。"""
 
     try:
         result = report_wol_event(
@@ -659,13 +767,15 @@ def notify_wol_event_safely(
             detail=detail,
             wol_sync=wol_sync,
             schedule_file=schedule_file,
+            config_path=config_path,
+            config=config,
         )
         return bool(result.get("reported", False))
     except Exception as exc:
         try:
             from autogame.logger import mlog
 
-            mlog.warning("向 NAS WOL 服务端上报事件（{}）失败：{}", event, exc)
+            mlog.warning("向 NAS 中枢服务端上报事件（{}）失败：{}", event, exc)
         except Exception:
             pass
         return False
@@ -673,14 +783,25 @@ def notify_wol_event_safely(
 
 def check_wol_server_status(
     *,
-    wol_sync: Mapping[str, Any] | None = None,
+    wol_sync: HubConfig | Mapping[str, Any] | None = None,
     schedule_file: Path | None = None,
+    config_path: Path | None = None,
+    config: Config | None = None,
     timeout: float = 2.5,
     check_when_disabled: bool = False,
 ) -> dict[str, Any]:
-    """检测 NAS WOL 服务连通性与响应耗时，供计划页实时展示状态。"""
+    """检测 NAS 中枢服务连通性与响应耗时，供设置与计划页实时展示状态。"""
 
-    cfg = dict(wol_sync) if isinstance(wol_sync, Mapping) else load_saved_wol_sync_config(schedule_file)
+    if isinstance(wol_sync, HubConfig):
+        cfg = hub_to_wol_sync_config(wol_sync)
+    elif isinstance(wol_sync, Mapping):
+        cfg = dict(wol_sync)
+    else:
+        cfg = load_saved_wol_sync_config(
+            schedule_file,
+            config_path=config_path,
+            config=config,
+        )
     enabled = bool(cfg.get("enabled", False))
     url = str(cfg.get("url", "") or "").strip().rstrip("/")
     if not url:
@@ -730,6 +851,8 @@ def check_wol_server_status(
             "online": True,
             "url": url,
             "latency_ms": latency_ms,
+            "service": str(body.get("service") or ""),
+            "auth_required": bool(body.get("auth_required", False)),
         }
     return {
         "status": "offline",

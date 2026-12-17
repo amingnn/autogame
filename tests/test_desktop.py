@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import re
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -16,6 +19,21 @@ from autogame.config import AppPaths, Config, SystemConfig, TaskConfig
 from autogame.desktop.app import DesktopBackend
 from autogame.desktop.bridge import DesktopBridge
 from autogame.task_manager import TaskManager
+
+try:
+    from rich.console import Console
+    from rich.panel import Panel
+except ImportError:  # pragma: no cover
+    Console = None  # type: ignore[assignment]
+    Panel = None  # type: ignore[assignment]
+
+
+def _print_preview(title: str, lines: list[str]) -> None:
+    content = "\n".join(lines)
+    if Console is not None and Panel is not None:
+        Console(force_terminal=False, width=100).print(Panel(content, title=title, expand=False))
+    else:
+        print(f"=== {title} ===\n{content}\n")
 
 
 class DirectBackend:
@@ -124,6 +142,8 @@ class DesktopTests(unittest.TestCase):
                 "_parse_args",
                 return_value=argparse.Namespace(
                     automation=True,
+                    agent=False,
+                    no_tray=False,
                     server_chan=False,
                     completion_action_once=None,
                     config_override=None,
@@ -314,3 +334,273 @@ class DesktopTests(unittest.TestCase):
                 offline = bridge.get_wol_status()
             self.assertTrue(offline["ok"])
             self.assertEqual(offline["data"]["status"], "offline")  # type: ignore[index]
+
+    def test_bridge_hub_config_mask_reveal_and_clear_token(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manager = TaskManager(self.make_config_file(root))
+            bridge = DesktopBridge(DirectBackend(manager))  # type: ignore[arg-type]
+
+            initial = bridge.get_status()
+            self.assertTrue(initial["ok"])
+            revision = initial["data"]["config_revision"]  # type: ignore[index]
+
+            saved = bridge.update_hub_config(
+                {
+                    "enabled": True,
+                    "url": "http://192.168.1.10:28864/",
+                    "token": "super-secret-hub-token",
+                    "skip_on_major_game_update": True,
+                    "config_revision": revision,
+                }
+            )
+            self.assertTrue(saved["ok"], saved)
+            self.assertNotIn("super-secret-hub-token", str(saved))
+            self.assertTrue(saved["data"]["token_configured"])  # type: ignore[index]
+
+            status = bridge.get_status()
+            self.assertTrue(status["ok"])
+            self.assertNotIn("super-secret-hub-token", str(status))
+            self.assertEqual(status["data"]["hub"]["url"], "http://192.168.1.10:28864")  # type: ignore[index]
+            self.assertTrue(status["data"]["hub"]["skip_on_major_game_update"])  # type: ignore[index]
+
+            revealed = bridge.get_hub_token()
+            self.assertTrue(revealed["ok"])
+            self.assertEqual(revealed["data"]["token"], "super-secret-hub-token")  # type: ignore[index]
+
+            # 保存掩码不覆盖真实密钥
+            keep = bridge.update_hub_config(
+                {"enabled": False, "token": "********"}
+            )
+            self.assertTrue(keep["ok"])
+            self.assertEqual(bridge.get_hub_token()["data"]["token"], "super-secret-hub-token")  # type: ignore[index]
+
+            # 显式清空密钥
+            cleared = bridge.update_hub_config({"clear_token": True})
+            self.assertTrue(cleared["ok"])
+            self.assertEqual(bridge.get_hub_token()["data"]["token"], "")  # type: ignore[index]
+
+    def test_bridge_agent_startup_graceful_and_mocked(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = TaskManager(self.make_config_file(Path(directory)))
+            bridge = DesktopBridge(DirectBackend(manager))  # type: ignore[arg-type]
+
+            # 非 Windows 或脚本未就绪时优雅返回不崩溃
+            with patch(
+                "autogame.desktop.bridge._run_agent_startup_script",
+                side_effect=RuntimeError("开机静默自启仅支持 Windows"),
+            ):
+                status = bridge.get_agent_status()
+                self.assertTrue(status["ok"])
+                self.assertFalse(status["data"]["running"])  # type: ignore[index]
+                self.assertFalse(status["data"]["startup_supported"])  # type: ignore[index]
+                toggle = bridge.set_agent_startup(True)
+                self.assertFalse(toggle["ok"])
+                self.assertIn("Windows", str(toggle["error"]))
+
+            # 脚本可用时正确透传状态与开关
+            with patch(
+                "autogame.desktop.bridge._run_agent_startup_script",
+                side_effect=[
+                    {"installed": True, "enabled": True, "task_name": "AutoGameAgent", "message": "已启用"},
+                    {"installed": True, "enabled": True, "task_name": "AutoGameAgent", "message": "已安装自启"},
+                    {"installed": False, "enabled": False, "task_name": "AutoGameAgent", "message": "已移除自启"},
+                ],
+            ) as run_ps:
+                st = bridge.get_agent_status()
+                self.assertTrue(st["ok"])
+                self.assertTrue(st["data"]["startup_supported"])  # type: ignore[index]
+                self.assertTrue(st["data"]["startup_enabled"])  # type: ignore[index]
+
+                en = bridge.set_agent_startup(True)
+                self.assertTrue(en["ok"])
+                self.assertTrue(en["data"]["enabled"])  # type: ignore[index]
+
+                dis = bridge.set_agent_startup(False)
+                self.assertTrue(dis["ok"])
+                self.assertFalse(dis["data"]["enabled"])  # type: ignore[index]
+            self.assertEqual([c.args for c in run_ps.call_args_list], [("-Status",), ("-Install",), ("-Remove",)])
+
+    def test_desktop_local_ipc_delegation_and_window_close_preserves_agent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = self.make_config_file(root)
+            ipc_token = "local-ipc-test-token"
+            recorded: list[tuple[str, str, dict[str, object]]] = []
+
+            class FakeAgentHandler(BaseHTTPRequestHandler):
+                def log_message(self, format: str, *args: object) -> None:
+                    return None
+
+                def _send_json(self, code: int, body: dict[str, object]) -> None:
+                    encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(encoded)))
+                    self.end_headers()
+                    self.wfile.write(encoded)
+
+                def _authorized(self) -> bool:
+                    if self.headers.get("X-Agent-Token") != ipc_token:
+                        self._send_json(401, {"ok": False, "error": "unauthorized"})
+                        return False
+                    return True
+
+                def do_GET(self) -> None:  # noqa: N802
+                    if not self._authorized():
+                        return
+                    recorded.append(("GET", self.path, {}))
+                    if self.path == "/ipc/health":
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "data": {
+                                    "pid": 43210,
+                                    "started_at": "2026-12-18T00:00:00Z",
+                                    "hub_connected": True,
+                                    "batch_running": True,
+                                },
+                            },
+                        )
+                        return
+                    if self.path == "/ipc/status":
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "data": {
+                                    "status": "running",
+                                    "batch_running": True,
+                                    "power_pending": True,
+                                    "power_pending_action": "sleep",
+                                    "agent_pid": 43210,
+                                    "hub_connected": True,
+                                    "config_revision": "rev-from-agent",
+                                    "system": {"log_level": "INFO", "completion_action": "sleep"},
+                                    "tasks": [{"name": "skyland_sign", "enabled": True, "state": "running"}],
+                                },
+                            },
+                        )
+                        return
+                    self._send_json(404, {"ok": False, "error": "not found"})
+
+                def do_POST(self) -> None:  # noqa: N802
+                    if not self._authorized():
+                        return
+                    length = int(self.headers.get("Content-Length") or "0")
+                    body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                    recorded.append(("POST", self.path, body))
+                    responses: dict[str, dict[str, object]] = {
+                        "/ipc/run-all": {"ok": True, "accepted": True, "message": "Agent 已启动全部任务"},
+                        "/ipc/run-task": {"ok": True, "accepted": True, "message": "Agent 已启动单任务"},
+                        "/ipc/stop-task": {"ok": True, "stopped": True, "message": "Agent 已暂停单任务"},
+                        "/ipc/stop-all": {"ok": True, "stopped": 1, "message": "Agent 已停止全部任务"},
+                        "/ipc/kill-processes": {"ok": True, "stopped": 2, "remaining": [], "message": "Agent 已关闭目标进程"},
+                        "/ipc/cancel-power": {"ok": True, "cancelled": True, "cancelled_batch": True, "cancelled_os": False, "message": "Agent 已取消电源倒计时"},
+                        "/ipc/reload-config": {"ok": True, "message": "Agent 已重载配置"},
+                    }
+                    self._send_json(200, responses.get(self.path, {"ok": False, "error": "unknown"}))
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), FakeAgentHandler)
+            port = int(server.server_address[1])
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                ipc_file = config.paths.agent_ipc_file
+                ipc_file.parent.mkdir(parents=True, exist_ok=True)
+                ipc_file.write_text(
+                    json.dumps(
+                        {
+                            "pid": 43210,
+                            "port": port,
+                            "token": ipc_token,
+                            "started_at": "2026-12-18T00:00:00Z",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+                backend = DesktopBackend(config)
+                bridge = DesktopBridge(backend)
+                with (
+                    patch.object(backend, "start_batch") as standalone_start,
+                    patch.object(backend.manager, "shutdown") as standalone_shutdown,
+                ):
+                    backend.start()
+                    try:
+                        self.assertTrue(backend.agent_attached)
+
+                        status = bridge.get_status()
+                        self.assertTrue(status["ok"])
+                        self.assertTrue(status["data"]["batch_running"])  # type: ignore[index]
+                        self.assertTrue(status["data"]["agent"]["running"])  # type: ignore[index]
+                        self.assertEqual(status["data"]["agent"]["pid"], 43210)  # type: ignore[index]
+                        self.assertTrue(status["data"]["agent"]["hub_connected"])  # type: ignore[index]
+
+                        self.assertTrue(bridge.run_all_tasks("sleep")["accepted"])
+                        self.assertTrue(bridge.run_task("skyland_sign", True)["accepted"])
+                        self.assertTrue(bridge.stop_task("skyland_sign")["stopped"])
+                        self.assertEqual(bridge.stop_all_tasks()["stopped"], 1)
+                        self.assertEqual(bridge.stop_target_processes()["stopped"], 2)
+                        self.assertTrue(bridge.cancel_power_action()["cancelled"])
+                        self.assertTrue(bridge.update_system_config({"log_level": "DEBUG"})["ok"])
+                        standalone_start.assert_not_called()
+                    finally:
+                        # 关闭桌面窗口时不得调用 standalone shutdown，也不得通知 Agent 退出
+                        backend.stop()
+                    standalone_shutdown.assert_not_called()
+
+                forwarded_paths = [path for _, path, _ in recorded]
+                for expected in (
+                    "/ipc/health",
+                    "/ipc/status",
+                    "/ipc/run-all",
+                    "/ipc/run-task",
+                    "/ipc/stop-task",
+                    "/ipc/stop-all",
+                    "/ipc/kill-processes",
+                    "/ipc/cancel-power",
+                    "/ipc/reload-config",
+                ):
+                    self.assertIn(expected, forwarded_paths)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=3.0)
+
+            # Agent 停止后，桌面端自动无痛回退独立模式
+            fallback_backend = DesktopBackend(config)
+            fallback_bridge = DesktopBridge(fallback_backend)
+            fallback_backend.start()
+            try:
+                fallback_status = fallback_bridge.get_status()
+                self.assertTrue(fallback_status["ok"])
+                self.assertFalse(fallback_status["data"]["agent"]["running"])  # type: ignore[index]
+                self.assertEqual(fallback_status["data"]["agent"]["mode"], "standalone")  # type: ignore[index]
+            finally:
+                fallback_backend.stop()
+
+            _print_preview(
+                "桌面端与后台 Agent 本机 IPC 协同预览",
+                [
+                    f"IPC 回环地址：127.0.0.1:{port}（X-Agent-Token 鉴权通过）",
+                    f"已验证转发路径：{', '.join(sorted(set(forwarded_paths)))}",
+                    "窗口关闭保护：协同模式下关闭窗口未调用本地 shutdown，后台 Agent 保持运行",
+                    "离线降级验证：Agent 停止后自动回退 standalone 独立 TaskManager 模式",
+                ],
+            )
+
+    def test_ui_templates_use_hub_port_28864_and_dual_schedule_controls(self) -> None:
+        ui_dir = Path(__file__).resolve().parent.parent / "autogame" / "desktop" / "ui"
+        html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        js = (ui_dir / "app.js").read_text(encoding="utf-8")
+        self.assertIn("28864", html)
+        self.assertNotIn("8090", html)
+        self.assertIn("中枢服务（NAS）", html)
+        self.assertIn("NAS 中枢调度", html)
+        self.assertIn("本机计划任务", html)
+        self.assertIn("agentStartupEnabled", html)
+        self.assertIn("hubSkipOnMajorGameUpdate", html)
+        self.assertIn("update_hub_config", js)
+        self.assertIn("set_agent_startup", js)

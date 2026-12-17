@@ -8,7 +8,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <title>AutoGame WOL</title>
+    <title>AutoGame 游伴中枢</title>
     <link rel="manifest" href="manifest.json" />
     <link rel="icon" href="favicon.ico" sizes="any" />
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -21,14 +21,14 @@
         <div class="brand">
           <img class="brand-mark" src="icon.png" alt="" />
           <div class="brand-text">
-            <strong>AutoGame WOL</strong>
+            <strong>AutoGame 游伴中枢</strong>
             <span id="serverTime" class="server-time">--:--:--</span>
           </div>
         </div>
         <div class="topbar-actions">
           <span id="statusBadge" class="status-badge status-gray">加载中</span>
           <button id="refreshBtn" class="icon-button" type="button" aria-label="刷新数据" title="刷新">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-2.64-6.36" />
               <path d="M21 3v6h-6" />
             </svg>
@@ -37,17 +37,26 @@
       </header>
 
       <main class="main-content">
-        <section id="authCard" class="card auth-card hidden">
+        <section id="authCard" class="card auth-card hidden" aria-label="访问验证">
           <div class="card-title-row">
             <h2>访问验证</h2>
           </div>
-          <div class="auth-stack">
+          <form id="authForm" class="auth-stack">
             <input id="tokenInput" type="password" autocomplete="current-password" placeholder="输入访问密钥" />
-            <button id="saveTokenBtn" class="primary-button full-btn" type="button">验证</button>
-          </div>
+            <button id="saveTokenBtn" class="primary-button full-btn" type="submit">验证</button>
+          </form>
         </section>
 
-        <div id="tabHome" class="tab-panel panel-home active" role="tabpanel" aria-labelledby="navHome">
+        <!-- Tab 1: 控制（首页） -->
+        <div id="tabControl" class="tab-panel panel-control active" role="tabpanel" aria-labelledby="navControl">
+          <section id="majorUpdateBanner" class="alert-banner hidden" role="alert">
+            <div class="alert-banner-main">
+              <strong id="majorUpdateTitle">检测到游戏大版本更新</strong>
+              <span id="majorUpdateDesc" class="alert-banner-desc"></span>
+            </div>
+            <button id="jumpUpdatesBtn" class="alert-action-btn" type="button">查看更新</button>
+          </section>
+
           <section class="card hero-card">
             <div id="deviceBanner" class="device-banner state-offline">
               <div class="device-banner-main">
@@ -57,167 +66,427 @@
                 </div>
                 <span id="deviceStateDetail" class="device-banner-detail">等待唤醒或 PC 上报</span>
               </div>
-              <button id="probeNowBtn" class="probe-button" type="button">检测</button>
+              <button id="probeNowBtn" class="probe-button" type="button">探测</button>
             </div>
 
-            <div class="hero-summary">
-              <span class="hero-label">下次定时唤醒</span>
-              <strong id="statNextWake" class="hero-value">—</strong>
-              <span id="heroMacHint" class="hero-sub">尚未配置目标 MAC</span>
-            </div>
-
-            <button id="wakeNowBtn" class="wake-button" type="button">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 2v9" />
-                <path d="M18.36 5.64a9 9 0 1 1-12.73 0" />
-              </svg>
-              <span class="wake-button-text">立即发送唤醒包</span>
-            </button>
-
-            <div class="stats-grid">
-              <div class="stat-tile">
-                <span>提前时间</span>
-                <strong id="statLead">5 分钟</strong>
+            <div class="hero-meta-strip">
+              <div class="meta-inline">
+                <span class="meta-label">下次唤醒</span>
+                <strong id="statNextWake">—</strong>
               </div>
-              <div class="stat-tile">
-                <span>最近同步</span>
-                <strong id="statLastSync">—</strong>
+              <span id="heroNetHint" class="mono-pill">未配置 MAC</span>
+            </div>
+
+            <div id="heroActionArea" class="hero-actions-stack">
+              <div id="offlineActions" class="action-group">
+                <button id="wakeAndRunBtn" class="wake-button" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 2v9" />
+                    <path d="M18.36 5.64a9 9 0 1 1-12.73 0" />
+                  </svg>
+                  <span class="btn-label">开机并全部启动</span>
+                </button>
+                <button id="wakeOnlyBtn" class="secondary-button full-btn" type="button">仅唤醒</button>
+              </div>
+
+              <div id="onlineActions" class="action-group hidden">
+                <button id="runOrStopAllBtn" class="wake-button" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="6 4 20 12 6 20 6 4" />
+                  </svg>
+                  <span class="btn-label">全部运行</span>
+                </button>
+                <div class="aux-actions-bar">
+                  <button id="cancelPowerBtn" class="aux-btn" type="button">取消倒计时</button>
+                  <button id="killProcessesBtn" class="aux-btn aux-btn-danger" type="button">立即关进程</button>
+                  <button id="captureScreenshotBtn" class="aux-btn" type="button">截一张图</button>
+                </div>
+              </div>
+
+              <div class="power-selector-row">
+                <span class="power-selector-label">完成后</span>
+                <div id="powerActionGroup" class="pill-group" role="radiogroup" aria-label="本次完成后电源动作">
+                  <button class="pill-btn" type="button" data-power-action="none" aria-checked="false">不执行</button>
+                  <button class="pill-btn active" type="button" data-power-action="sleep" aria-checked="true">睡眠</button>
+                  <button class="pill-btn" type="button" data-power-action="hibernate" aria-checked="false">休眠</button>
+                  <button class="pill-btn" type="button" data-power-action="shutdown" aria-checked="false">关机</button>
+                </div>
+              </div>
+
+              <div id="pendingCommandsBar" class="pending-cmd-bar hidden"></div>
+            </div>
+          </section>
+
+          <section class="card tasks-card">
+            <div class="card-title-row">
+              <h2>任务状态</h2>
+              <span id="tasksSummaryTag" class="muted-tag">—</span>
+            </div>
+            <div id="taskCardsList" class="task-cards-list"></div>
+          </section>
+        </div>
+
+        <!-- Tab 2: 日志 -->
+        <div id="tabLogs" class="tab-panel panel-logs" role="tabpanel" aria-labelledby="navLogs">
+          <section class="card filter-card">
+            <div class="filter-stack">
+              <div id="logSourceFilter" class="segmented-bar" role="group" aria-label="日志来源">
+                <button class="seg-btn active" type="button" data-log-source="all">全部</button>
+                <button class="seg-btn" type="button" data-log-source="skyland_sign">森空岛</button>
+                <button class="seg-btn" type="button" data-log-source="maa">MAA</button>
+                <button class="seg-btn" type="button" data-log-source="maaend">MaaEnd</button>
+              </div>
+              <div id="logLevelFilter" class="segmented-bar compact" role="group" aria-label="日志级别">
+                <button class="seg-btn active" type="button" data-log-level="ALL">全部</button>
+                <button class="seg-btn" type="button" data-log-level="INFO">INFO+</button>
+                <button class="seg-btn" type="button" data-log-level="WARNING">WARN+</button>
+                <button class="seg-btn" type="button" data-log-level="ERROR">ERROR</button>
               </div>
             </div>
           </section>
 
-          <section class="card">
+          <section id="lastReportCard" class="card report-card">
             <div class="card-title-row">
-              <h2>定时唤醒时间</h2>
-              <span id="syncSource" class="muted-tag">—</span>
+              <h2>最近战报</h2>
+              <span id="lastReportTime" class="muted-tag">—</span>
             </div>
-
-            <div class="time-group">
-              <div class="time-label">WOL 唤醒时间</div>
-              <div id="wolTimesList" class="time-chips"></div>
+            <div id="lastReportBody" class="report-body">
+              <div class="empty-state">暂无战报</div>
             </div>
+          </section>
 
-            <div class="time-group">
-              <div class="time-label">同步的计划时间</div>
-              <div id="scheduleTimesList" class="time-chips"></div>
+          <section class="card logs-card">
+            <div class="card-title-row">
+              <h2>实时日志</h2>
+              <span id="logsCountTag" class="muted-tag">0 条</span>
+            </div>
+            <div id="logsList" class="logs-list">
+              <div class="empty-state">暂无日志</div>
             </div>
           </section>
         </div>
 
+        <!-- Tab 3: 配置 -->
         <div id="tabConfig" class="tab-panel panel-config" role="tabpanel" aria-labelledby="navConfig">
-          <section class="card">
-            <div class="card-title-row">
-              <h2>唤醒配置</h2>
+          <div id="syncStatusBar" class="sync-bar synced">
+            <div class="sync-bar-main">
+              <span class="sync-dot" aria-hidden="true"></span>
+              <span id="syncStatusText">已与 PC 同步</span>
             </div>
+            <button id="discardPendingBtn" class="mini-danger-btn hidden" type="button">撤销待同步</button>
+          </div>
 
-            <form id="configForm" class="config-form">
-              <label class="switch-row" for="cfgEnabled">
-                <div class="switch-text">
-                  <strong>启用定时唤醒</strong>
-                  <span>到达设定时间自动发送魔术包</span>
+          <div id="configSegment" class="segmented-bar" role="tablist" aria-label="配置分组">
+            <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-cfg-view="autogame">游伴与计划</button>
+            <button class="seg-btn" type="button" role="tab" aria-selected="false" data-cfg-view="maa">MAA</button>
+            <button class="seg-btn" type="button" role="tab" aria-selected="false" data-cfg-view="maaend">MaaEnd</button>
+          </div>
+
+          <!-- 子视图 1：游伴与计划 -->
+          <div id="cfgViewAutogame" class="cfg-subview active">
+            <section class="card">
+              <div class="card-title-row">
+                <h2>游伴任务与执行</h2>
+                <span id="autogameSyncBadge" class="muted-tag">—</span>
+              </div>
+              <form id="autogameForm" class="config-form">
+                <div id="autogameTasksEditor" class="task-config-list"></div>
+
+                <div class="field-row">
+                  <div class="field">
+                    <label for="agExecutionMode">执行模式</label>
+                    <select id="agExecutionMode">
+                      <option value="parallel">并行</option>
+                      <option value="sequential">串行</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="agCompletionAction">默认完成动作</label>
+                    <select id="agCompletionAction">
+                      <option value="none">不执行</option>
+                      <option value="sleep">睡眠</option>
+                      <option value="hibernate">休眠</option>
+                      <option value="shutdown">关机</option>
+                    </select>
+                  </div>
                 </div>
-                <input id="cfgEnabled" class="switch-input" type="checkbox" />
-              </label>
 
-              <div class="field">
-                <label for="cfgMac">目标 MAC 地址</label>
-                <input
-                  id="cfgMac"
-                  type="text"
-                  placeholder="AA:BB:CC:DD:EE:FF"
-                  autocapitalize="characters"
-                  autocorrect="off"
-                  spellcheck="false"
-                  autocomplete="off"
-                />
+                <label class="switch-row compact" for="agStopProcesses">
+                  <div class="switch-text">
+                    <strong>完成后关闭目标进程</strong>
+                  </div>
+                  <input id="agStopProcesses" class="switch-input" type="checkbox" />
+                </label>
+
+                <label class="switch-row compact" for="agSkipMajorUpdate">
+                  <div class="switch-text">
+                    <strong class="label-with-tip">
+                      大版本更新时跳过任务
+                      <span class="tip-badge" title="检测到对应游戏大版本强更且未确认更新时自动跳过">?</span>
+                    </strong>
+                  </div>
+                  <input id="agSkipMajorUpdate" class="switch-input" type="checkbox" />
+                </label>
+
+                <button id="saveAutogameBtn" class="primary-button full-btn" type="submit">保存游伴配置</button>
+              </form>
+            </section>
+
+            <section class="card">
+              <div class="card-title-row">
+                <h2>定时计划与网络</h2>
+                <span class="muted-tag">NAS 立即生效</span>
               </div>
+              <form id="scheduleHubForm" class="config-form">
+                <label class="switch-row compact" for="cfgEnabled">
+                  <div class="switch-text">
+                    <strong>启用定时唤醒与调度</strong>
+                  </div>
+                  <input id="cfgEnabled" class="switch-input" type="checkbox" />
+                </label>
 
-              <div class="field">
-                <label for="cfgIp">目标局域网 IP</label>
-                <input
-                  id="cfgIp"
-                  type="text"
-                  inputmode="decimal"
-                  placeholder="自动同步，例如 192.168.31.100"
-                  autocorrect="off"
-                  spellcheck="false"
-                  autocomplete="off"
-                />
-                <span class="field-hint">用于 ARP/在线探测，确认唤醒成功与关机离线</span>
-              </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="cfgScheduleMode">调度模式</label>
+                    <select id="cfgScheduleMode">
+                      <option value="nas">NAS 中枢调度</option>
+                      <option value="local">PC 本机计划</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfgScheduledAction">定时完成动作</label>
+                    <select id="cfgScheduledAction">
+                      <option value="none">不执行</option>
+                      <option value="sleep">睡眠</option>
+                      <option value="hibernate">休眠</option>
+                      <option value="shutdown">关机</option>
+                    </select>
+                  </div>
+                </div>
 
-              <div class="field">
-                <label for="cfgBroadcast">广播地址</label>
-                <input
-                  id="cfgBroadcast"
-                  type="text"
-                  placeholder="255.255.255.255"
-                  autocorrect="off"
-                  spellcheck="false"
-                  autocomplete="off"
-                />
-                <span class="field-hint">多个地址用逗号分隔，例如 255.255.255.255, 192.168.31.255</span>
-              </div>
-
-              <div class="field-row">
                 <div class="field">
-                  <label for="cfgPort">UDP 端口</label>
-                  <input id="cfgPort" type="number" inputmode="numeric" min="1" max="65535" step="1" value="9" />
+                  <label>每日定时触发时间</label>
+                  <div id="scheduleTimesEditor" class="editable-chips"></div>
+                  <div class="inline-add-row">
+                    <input id="newScheduleTimeInput" type="time" value="08:00" aria-label="新增触发时间" />
+                    <button id="addScheduleTimeBtn" class="secondary-button compact-btn" type="button">添加</button>
+                  </div>
                 </div>
+
+                <div class="field-row">
+                  <div class="field">
+                    <label for="cfgLeadMinutes">提前唤醒（分钟）</label>
+                    <input id="cfgLeadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" value="5" />
+                  </div>
+                  <div class="field">
+                    <label for="cfgShutdownVerify" class="label-with-tip">
+                      关机校验（秒）
+                      <span class="tip-badge" title="收到关机指令后等待该时间再探测 PC 是否离线">?</span>
+                    </label>
+                    <input id="cfgShutdownVerify" type="number" inputmode="numeric" min="5" max="3600" step="1" value="60" />
+                  </div>
+                </div>
+
                 <div class="field">
-                  <label for="cfgLeadMinutes">提前分钟</label>
-                  <input id="cfgLeadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" value="5" />
+                  <label for="cfgMac">目标 MAC 地址</label>
+                  <input id="cfgMac" type="text" placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="off" />
                 </div>
-              </div>
 
-              <div class="field">
-                <label for="cfgShutdownVerify">关机校验等待（秒）</label>
-                <input id="cfgShutdownVerify" type="number" inputmode="numeric" min="5" max="3600" step="1" value="60" />
-                <span class="field-hint">收到 PC 关机指令后等待该时间再探测是否已离线（默认 60 秒）</span>
-              </div>
+                <div class="field">
+                  <label for="cfgIp">目标局域网 IP</label>
+                  <input id="cfgIp" type="text" inputmode="decimal" placeholder="192.168.1.100" autocorrect="off" spellcheck="false" autocomplete="off" />
+                </div>
 
-              <button id="saveConfigBtn" class="primary-button full-btn" type="submit">保存配置</button>
-            </form>
-          </section>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="cfgBroadcast" class="label-with-tip">
+                      广播地址
+                      <span class="tip-badge" title="多个地址用逗号分隔">?</span>
+                    </label>
+                    <input id="cfgBroadcast" type="text" placeholder="255.255.255.255" autocorrect="off" spellcheck="false" autocomplete="off" />
+                  </div>
+                  <div class="field">
+                    <label for="cfgPort">UDP 端口</label>
+                    <input id="cfgPort" type="number" inputmode="numeric" min="1" max="65535" step="1" value="9" />
+                  </div>
+                </div>
+
+                <button id="saveScheduleHubBtn" class="primary-button full-btn" type="submit">保存计划与网络</button>
+              </form>
+            </section>
+
+            <section class="card">
+              <div class="card-title-row">
+                <h2>通知与更新雷达</h2>
+                <span class="muted-tag">NAS 立即生效</span>
+              </div>
+              <form id="radarConfigForm" class="config-form">
+                <label class="switch-row compact" for="cfgServerChanEnabled">
+                  <div class="switch-text">
+                    <strong>Server 酱更新推送</strong>
+                  </div>
+                  <input id="cfgServerChanEnabled" class="switch-input" type="checkbox" />
+                </label>
+
+                <div class="field">
+                  <div class="field-label-row">
+                    <label for="cfgServerChanKey">Server 酱 SendKey</label>
+                    <span id="serverChanKeyState" class="muted-tag">未配置</span>
+                  </div>
+                  <input id="cfgServerChanKey" type="password" placeholder="留空保持当前配置" autocomplete="off" />
+                </div>
+
+                <div class="field-row">
+                  <div class="field">
+                    <label for="cfgRadarInterval">巡检间隔（分钟）</label>
+                    <input id="cfgRadarInterval" type="number" inputmode="numeric" min="5" max="1440" step="1" value="30" />
+                  </div>
+                  <div class="field">
+                    <label for="cfgArknightsChannel">明日方舟渠道</label>
+                    <select id="cfgArknightsChannel">
+                      <option value="official">官服</option>
+                      <option value="bilibili">B服</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="field-row">
+                  <div class="field">
+                    <label for="cfgEndfieldChannel">终末地渠道</label>
+                    <input id="cfgEndfieldChannel" type="text" placeholder="1" autocomplete="off" />
+                  </div>
+                  <div class="field">
+                    <label for="cfgEndfieldSubChannel">终末地子渠道</label>
+                    <input id="cfgEndfieldSubChannel" type="text" placeholder="1" autocomplete="off" />
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="cfgHttpProxy">HTTP 代理</label>
+                  <input id="cfgHttpProxy" type="text" placeholder="http://192.168.1.2:7890" autocorrect="off" spellcheck="false" autocomplete="off" />
+                </div>
+
+                <div class="field">
+                  <label for="cfgGithubProxyPrefix" class="label-with-tip">
+                    GitHub 镜像前缀
+                    <span class="tip-badge" title="例如 https://ghproxy.net/">?</span>
+                  </label>
+                  <input id="cfgGithubProxyPrefix" type="text" placeholder="https://ghproxy.net/" autocorrect="off" spellcheck="false" autocomplete="off" />
+                </div>
+
+                <button id="saveRadarConfigBtn" class="primary-button full-btn" type="submit">保存通知与雷达</button>
+              </form>
+            </section>
+          </div>
+
+          <!-- 子视图 2：MAA -->
+          <div id="cfgViewMaa" class="cfg-subview">
+            <div id="scriptEditorMaa" class="script-editor-root"></div>
+          </div>
+
+          <!-- 子视图 3：MaaEnd -->
+          <div id="cfgViewMaaend" class="cfg-subview">
+            <div id="scriptEditorMaaend" class="script-editor-root"></div>
+          </div>
         </div>
 
-        <div id="tabHistory" class="tab-panel panel-history" role="tabpanel" aria-labelledby="navHistory">
+        <!-- Tab 4: 更新 -->
+        <div id="tabUpdates" class="tab-panel panel-updates" role="tabpanel" aria-labelledby="navUpdates">
+          <div class="updates-header-bar">
+            <div class="updates-header-meta">
+              <h2>版本雷达</h2>
+              <span id="updatesCheckedAt" class="muted-tag">未检测</span>
+            </div>
+            <button id="checkUpdatesBtn" class="primary-button compact-btn" type="button">立即检查</button>
+          </div>
+
+          <div id="updateCardsGrid" class="update-cards-grid"></div>
+
           <section class="card">
             <div class="card-title-row">
-              <h2>最近发送记录</h2>
-              <span id="historyCount" class="muted-tag">0 条</span>
+              <h2>更新通知记录</h2>
+              <span id="notifyLogCount" class="muted-tag">0 条</span>
             </div>
-            <div id="historyList" class="history-list"></div>
+            <div id="notifyLogList" class="notify-log-list">
+              <div class="empty-state">暂无通知记录</div>
+            </div>
           </section>
+
+          <details id="wolHistoryDetails" class="card collapsible-card">
+            <summary class="collapsible-summary">
+              <span>WOL 与设备记录</span>
+              <span id="historyCount" class="muted-tag">0 条</span>
+            </summary>
+            <div id="historyList" class="history-list"></div>
+          </details>
         </div>
       </main>
 
       <nav class="bottom-nav" role="tablist" aria-label="页面导航">
-        <button id="navHome" class="nav-item active" type="button" role="tab" aria-selected="true" data-tab="tabHome">
+        <button id="navControl" class="nav-item active" type="button" role="tab" aria-selected="true" data-tab="tabControl">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 2v9" />
             <path d="M18.36 5.64a9 9 0 1 1-12.73 0" />
           </svg>
-          <span>唤醒</span>
+          <span>控制</span>
+        </button>
+        <button id="navLogs" class="nav-item" type="button" role="tab" aria-selected="false" data-tab="tabLogs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 6h16" />
+            <path d="M4 12h16" />
+            <path d="M4 18h10" />
+          </svg>
+          <span>日志</span>
         </button>
         <button id="navConfig" class="nav-item" type="button" role="tab" aria-selected="false" data-tab="tabConfig">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
+          <span class="nav-icon-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span id="navConfigBadge" class="nav-dot hidden" aria-hidden="true"></span>
+          </span>
           <span>配置</span>
         </button>
-        <button id="navHistory" class="nav-item" type="button" role="tab" aria-selected="false" data-tab="tabHistory">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 7v5l3 2" />
-          </svg>
-          <span>记录</span>
+        <button id="navUpdates" class="nav-item" type="button" role="tab" aria-selected="false" data-tab="tabUpdates">
+          <span class="nav-icon-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a9 9 0 1 0 9 9" />
+              <path d="M12 7v5l3 3" />
+              <path d="M17 3h4v4" />
+              <path d="M21 3l-5 5" />
+            </svg>
+            <span id="navUpdatesBadge" class="nav-dot dot-danger hidden" aria-hidden="true"></span>
+          </span>
+          <span>更新</span>
         </button>
       </nav>
     </div>
 
+    <div id="screenshotModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="screenshotTitle">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <h3 id="screenshotTitle">实时截图</h3>
+            <span id="screenshotMeta" class="muted-tag">等待获取…</span>
+          </div>
+          <button id="closeScreenshotBtn" class="icon-button small-icon-btn" type="button" aria-label="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <div id="screenshotBody" class="screenshot-body">
+          <div class="empty-state">正在请求 PC 截图…</div>
+        </div>
+        <div class="modal-footer">
+          <button id="retakeScreenshotBtn" class="secondary-button full-btn" type="button">重新截图</button>
+        </div>
+      </div>
+    </div>
+
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script src="hub_utils.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

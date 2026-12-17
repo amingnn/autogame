@@ -1,0 +1,333 @@
+"""测试 NAS 更新雷达（四方版本巡检、PRTS 降级、大版本提醒自动清除与 notify.log 业务预览）。"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from wol.hub_notify import HubNotifier, build_server_chan_url
+from wol.service import WolService
+from wol.store import WolStateStore
+from wol.update_radar import (
+    ARKNIGHTS_VERSION_URL_TEMPLATE,
+    ENDFIELD_LATEST_URL_TEMPLATE,
+    MAAEND_GITHUB_RELEASE_URL,
+    MAA_GITHUB_RELEASE_URL,
+    MAA_OTA_STABLE_URL,
+    MAA_RESOURCE_VERSION_URL,
+    PRTS_CURRENT_ACTIVITY_URL,
+    UpdateRadar,
+    apply_github_proxy,
+    parse_prts_activity_candidates,
+)
+
+try:
+    from rich.console import Console
+    from rich.panel import Panel
+except ImportError:  # pragma: no cover
+    Console = None  # type: ignore[assignment]
+    Panel = None  # type: ignore[assignment]
+
+
+BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+def _print_notify_log_preview(log_path: Path) -> None:
+    content = log_path.read_text(encoding="utf-8").strip() if log_path.is_file() else "(empty)"
+    if Console is not None and Panel is not None:
+        Console(force_terminal=False, width=108).print(
+            Panel(content, title="更新雷达 notify.log 业务输出预览", expand=False)
+        )
+    else:
+        print(f"=== 更新雷达 notify.log 业务输出预览 ===\n{content}\n")
+
+
+class UpdateRadarTests(unittest.TestCase):
+    """全程 mock 外网与 Server 酱请求，严禁发出任何真实公网请求。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.current_now = datetime(2026, 12, 17, 19, 30, 0, tzinfo=BEIJING_TZ)
+
+    def test_github_proxy_and_prts_parser(self) -> None:
+        proxied = apply_github_proxy(MAA_RESOURCE_VERSION_URL, "https://ghproxy.net")
+        self.assertEqual(proxied, f"https://ghproxy.net/{MAA_RESOURCE_VERSION_URL}")
+        self.assertEqual(apply_github_proxy("https://ota.maa.plus/x.json", "https://ghproxy.net"), "https://ota.maa.plus/x.json")
+        self.assertEqual(build_server_chan_url("SCT12345abc"), "https://sctapi.ftqq.com/SCT12345abc.send")
+        self.assertEqual(build_server_chan_url("sctp9876tXYZ"), "https://9876.push.ft07.com/send/sctp9876tXYZ.send")
+
+        activity, candidates = parse_prts_activity_candidates(
+            {
+                "parse": {
+                    "title": "模板:当前活动",
+                    "wikitext": {
+                        "*": "| 活动名称 = 孤星复刻\n推荐刷图：DS-6、DS-7、DS-8，忽略 UTF-8 与 HTTP-1。"
+                    },
+                }
+            }
+        )
+        self.assertEqual(activity, "孤星复刻")
+        self.assertEqual([item["stage"] for item in candidates], ["DS-6", "DS-7", "DS-8"])
+        self.assertEqual(candidates[0]["label"], "DS-6 · 孤星复刻")
+
+    def test_four_sources_diff_dedup_prts_degradation_and_notify_log(self) -> None:
+        # 严格禁止真实外发：默认测试配置关闭 server_chan_enabled，并注入 mock sender 监控调用次数
+        pushed_calls: list[dict[str, Any]] = []
+        requested_urls: list[tuple[str, str]] = []
+
+        def fake_sender(url: str, payload: dict[str, Any], http_proxy: str, timeout: float) -> tuple[int, str]:
+            pushed_calls.append({"url": url, "payload": payload, "proxy": http_proxy})
+            return 200, '{"code":0}'
+
+        upstream_state: dict[str, Any] = {
+            "ak": {"clientVersion": "2.4.61", "resVersion": "26-12-01-10-00-00-aaaa"},
+            "prts_ok": True,
+            "prts": {
+                "parse": {
+                    "title": "模板:当前活动",
+                    "wikitext": {"*": "活动名称 = 矢量突破\n关卡：DS-6 / DS-7 / DS-8"},
+                }
+            },
+            "ef": {"version": "1.0.10", "pre_download": {}},
+            "maa_ota_ok": True,
+            "maa_ota": {"version": "v6.23.4", "details": "常规干员与基建数据更新"},
+            "maa_res": {"version": "v6.24.0", "details": "MaaResource 备用源活动适配"},
+            "maaend": {
+                "tag_name": "v1.0.0",
+                "name": "MaaEnd v1.0.0",
+                "html_url": "https://github.com/MaaXYZ/MaaEnd/releases/tag/v1.0.0",
+                "body": "# 初始稳定版\n支持自动化日常巡检",
+            },
+        }
+
+        ak_url = ARKNIGHTS_VERSION_URL_TEMPLATE.format(channel="official")
+        ef_url = ENDFIELD_LATEST_URL_TEMPLATE.format(channel="1", sub_channel="1")
+        proxied_maa_res = apply_github_proxy(MAA_RESOURCE_VERSION_URL, "https://ghproxy.net/")
+        proxied_maaend = apply_github_proxy(MAAEND_GITHUB_RELEASE_URL, "https://ghproxy.net/")
+
+        def fake_getter(url: str, http_proxy: str, timeout: float) -> tuple[int, str]:
+            requested_urls.append((url, http_proxy))
+            if url == ak_url:
+                return 200, json.dumps(upstream_state["ak"])
+            if url == PRTS_CURRENT_ACTIVITY_URL:
+                if not upstream_state["prts_ok"]:
+                    raise RuntimeError("PRTS 503 Service Unavailable")
+                return 200, json.dumps(upstream_state["prts"])
+            if url == ef_url:
+                return 200, json.dumps(upstream_state["ef"])
+            if url == MAA_OTA_STABLE_URL:
+                if not upstream_state["maa_ota_ok"]:
+                    raise RuntimeError("ota.maa.plus timeout")
+                return 200, json.dumps(upstream_state["maa_ota"])
+            if url in {proxied_maa_res, MAA_RESOURCE_VERSION_URL}:
+                return 200, json.dumps(upstream_state["maa_res"])
+            if url == MAA_GITHUB_RELEASE_URL:
+                return 200, json.dumps({"tag_name": "v6.24.0", "body": "GitHub fallback"})
+            if url in {proxied_maaend, MAAEND_GITHUB_RELEASE_URL}:
+                return 200, json.dumps(upstream_state["maaend"])
+            raise AssertionError(f"未预期的外网请求：{url}")
+
+        store = WolStateStore(
+            self.root / "wol-config.json",
+            defaults={
+                "server_chan_enabled": False,
+                "server_chan_key": "SCT_FAKE_DO_NOT_SEND",
+                "http_proxy": "http://127.0.0.1:7890",
+                "github_proxy_prefix": "https://ghproxy.net/",
+                "arknights_channel": "official",
+                "endfield_channel": "1",
+                "endfield_sub_channel": "1",
+            },
+        )
+        notifier = HubNotifier(
+            self.root / "notify.log",
+            settings_provider=lambda: {
+                "server_chan_enabled": bool(store.read()["server_chan_enabled"]),
+                "server_chan_key": str(store.read()["server_chan_key"]),
+                "http_proxy": str(store.read()["http_proxy"]),
+            },
+            now_fn=lambda: self.current_now,
+            http_sender=fake_sender,
+        )
+        service = WolService(
+            store,
+            notifier=notifier,
+            radar=UpdateRadar(
+                self.root / "update-radar.json",
+                notifier=notifier,
+                settings_provider=lambda: {
+                    "arknights_channel": store.read()["arknights_channel"],
+                    "endfield_channel": store.read()["endfield_channel"],
+                    "endfield_sub_channel": store.read()["endfield_sub_channel"],
+                    "http_proxy": store.read()["http_proxy"],
+                    "github_proxy_prefix": store.read()["github_proxy_prefix"],
+                },
+                now_fn=lambda: self.current_now,
+                http_getter=fake_getter,
+            ),
+            now_fn=lambda: self.current_now,
+            tz_name="Asia/Shanghai",
+            auto_radar=False,
+        )
+        # 模拟 PC 本地版本已上报，同时 MAA 今日已经成功 1 次（用于验证基线防误清）
+        service.handle_agent_heartbeat(
+            {
+                "agent_id": "pc-radar",
+                "tool_versions": {"maa": "v6.23.4", "maaend": "v1.0.0"},
+                "tasks": [
+                    {"name": "maa", "state": "succeeded", "today_success_count": 1},
+                    {"name": "maaend", "state": "idle", "today_success_count": 0},
+                ],
+            }
+        )
+
+        # 第 1 轮：基线采样，不产生大版本误报，记录 PRTS 活动候选
+        snap1 = service.check_updates_now()
+        self.assertEqual(snap1["pending_major_updates"], {})
+        self.assertEqual([c["stage"] for c in snap1["activity_candidates"]], ["DS-6", "DS-7", "DS-8"])
+        self.assertTrue(any(url == proxied_maaend and proxy == "http://127.0.0.1:7890" for url, proxy in requested_urls))
+
+        # 第 2 轮：明日方舟仅 resVersion 热更 + 终末地开放预下载 -> 不置位 pending_major_updates
+        self.current_now += timedelta(minutes=30)
+        upstream_state["ak"]["resVersion"] = "26-12-17-12-00-00-bbbb"
+        upstream_state["ef"]["pre_download"] = {"version": "1.1.0"}
+        snap2 = service.check_updates_now()
+        self.assertEqual(snap2["pending_major_updates"], {})
+        self.assertEqual(snap2["targets"]["arknights"]["status"], "hot_update")
+        self.assertEqual(snap2["targets"]["endfield"]["pre_download_version"], "1.1.0")
+        self.assertEqual(len(pushed_calls), 0, "server_chan_enabled=False 时绝不能触发 Server 酱推送")
+
+        # 第 3 轮：明日方舟 clientVersion 大版本强更 + PRTS 故障静默降级 + 终末地大版本更新 + MAA OTA 失败回退 MaaResource + MaaEnd 新 Release
+        self.current_now += timedelta(minutes=30)
+        upstream_state["ak"]["clientVersion"] = "2.5.01"
+        upstream_state["prts_ok"] = False
+        upstream_state["ef"]["version"] = "1.1.0"
+        upstream_state["maa_ota_ok"] = False
+        upstream_state["maaend"]["tag_name"] = "v1.2.0"
+        upstream_state["maaend"]["html_url"] = "https://github.com/MaaXYZ/MaaEnd/releases/tag/v1.2.0"
+        upstream_state["maaend"]["body"] = "## v1.2.0 更新内容\n- 适配终末地 1.1.0\n- 修复基建识别"
+        snap3 = service.check_updates_now()
+
+        self.assertIn("arknights", snap3["pending_major_updates"])
+        self.assertIn("endfield", snap3["pending_major_updates"])
+        # PRTS 故障时保留既有候选，且不影响明日方舟版本检测
+        self.assertEqual([c["stage"] for c in snap3["activity_candidates"]], ["DS-6", "DS-7", "DS-8"])
+        self.assertEqual(snap3["targets"]["maa_resource"]["latest_version"], "v6.24.0")
+        self.assertTrue(snap3["targets"]["maa_resource"]["has_update"])
+        self.assertEqual(snap3["targets"]["maaend"]["latest_version"], "v1.2.0")
+        self.assertTrue(snap3["targets"]["maaend"]["has_update"])
+        self.assertEqual(len(pushed_calls), 0)
+
+        # 第 4 轮：重复巡检相同版本应去重，不再追加重复事件
+        self.current_now += timedelta(minutes=30)
+        snap4 = service.check_updates_now()
+        self.assertEqual(snap4["new_events"], [])
+
+        # 第 5 步：测试开启 server_chan_enabled=True 时走 mock Server 酱推送（仍零真实请求）
+        service.update_config({"server_chan_enabled": True})
+        self.current_now += timedelta(minutes=30)
+        upstream_state["ak"]["resVersion"] = "26-12-17-21-00-00-cccc"
+        service.check_updates_now()
+        self.assertEqual(len(pushed_calls), 1)
+        self.assertEqual(pushed_calls[0]["url"], "https://sctapi.ftqq.com/SCT_FAKE_DO_NOT_SEND.send")
+
+        # 第 6 步：验证 pending_major_updates 清除逻辑
+        # 6a. 旧基线 count=1 再次心跳不应误清 arknights
+        service.handle_agent_heartbeat(
+            {"agent_id": "pc-radar", "tasks": [{"name": "maa", "state": "succeeded", "today_success_count": 1}]}
+        )
+        self.assertIn("arknights", service.get_updates()["pending_major_updates"])
+
+        # 6b. 手动 /api/updates/ack 清除 arknights
+        self.current_now += timedelta(minutes=5)
+        acked = service.ack_update({"target": "arknights"})
+        self.assertNotIn("arknights", acked["pending_major_updates"])
+        self.assertFalse(acked["targets"]["arknights"]["major_pending"])
+
+        # 6c. 终末地任务新成功上报（today_success_count 0 -> 1）自动清除 endfield
+        self.current_now += timedelta(minutes=5)
+        service.handle_agent_heartbeat(
+            {"agent_id": "pc-radar", "tasks": [{"name": "maaend", "state": "succeeded", "today_success_count": 1}]}
+        )
+        final_updates = service.get_updates()
+        self.assertEqual(final_updates["pending_major_updates"], {})
+        self.assertFalse(final_updates["targets"]["endfield"]["major_pending"])
+        self.assertTrue(len(final_updates["notify_log_tail"]) > 0)
+
+        # 按 AGENT.md 规范打印 notify.log 业务输出预览
+        _print_notify_log_preview(self.root / "notify.log")
+
+    def test_space_separated_last_success_at_clears_iso_detected_major_update(self) -> None:
+        store = WolStateStore(self.root / "ts-config.json", defaults={"server_chan_enabled": False})
+        notifier = HubNotifier(
+            self.root / "ts-notify.log",
+            settings_provider=lambda: {"server_chan_enabled": False, "server_chan_key": "", "http_proxy": ""},
+            now_fn=lambda: self.current_now,
+        )
+        radar = UpdateRadar(
+            self.root / "ts-radar.json",
+            notifier=notifier,
+            settings_provider=lambda: {},
+            now_fn=lambda: self.current_now,
+        )
+        radar._state["pending_major_updates"]["arknights"] = {
+            "target": "arknights",
+            "task_name": "maa",
+            "display_name": "明日方舟",
+            "old_version": "2.4.61",
+            "new_version": "2.5.01",
+            "detected_at": "2026-12-17T20:30:00+08:00",
+            "summary": "客户端大版本更新",
+            "baseline_success_count": 1,
+            "baseline_date": "2026-12-17",
+        }
+        radar._state["targets"]["arknights"]["major_pending"] = True
+
+        # 同一天早于 detected_at 的空格分隔时间戳不应清除提醒
+        cleared_early = radar.clear_major_update_on_task_success(
+            [
+                {
+                    "name": "maa",
+                    "state": "succeeded",
+                    "today_success_count": 1,
+                    "last_success_at": "2026-12-17 20:00:00",
+                }
+            ],
+            now=datetime(2026, 12, 17, 20, 35, 0, tzinfo=BEIJING_TZ),
+        )
+        self.assertEqual(cleared_early, [])
+        self.assertIn("arknights", radar.get_summary()["pending_major_updates"])
+
+        # 同一天晚于 detected_at 的空格分隔时间戳应正确解析并自动清除提醒
+        cleared_later = radar.clear_major_update_on_task_success(
+            [
+                {
+                    "name": "maa",
+                    "state": "succeeded",
+                    "today_success_count": 1,
+                    "last_success_at": "2026-12-17 21:00:00",
+                }
+            ],
+            now=datetime(2026, 12, 17, 21, 1, 0, tzinfo=BEIJING_TZ),
+        )
+        self.assertEqual(cleared_later, ["arknights"])
+        self.assertEqual(radar.get_summary()["pending_major_updates"], {})
+        self.assertFalse(radar.get_summary()["targets"]["arknights"]["major_pending"])
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    unittest.main(verbosity=2)

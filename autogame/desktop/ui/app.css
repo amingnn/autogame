@@ -1427,6 +1427,61 @@ select {
   gap: 12px;
 }
 
+.schedule-local-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.schedule-nas-head,
+.hub-card-head {
+  flex-wrap: wrap;
+}
+
+.schedule-nas-title-wrap,
+.hub-card-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hub-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.field-label-with-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.agent-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.agent-status-info,
+.agent-startup-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-status-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
 .schedule-override-columns {
   display: grid;
   grid-template-columns: minmax(200px, 1.2fr) minmax(140px, 1fr) 28px;
@@ -1653,6 +1708,9 @@ select {
 .post-run-step:hover .field-help,
 .logs-header-left:hover .field-help,
 .schedule-wol-header-row:hover .field-help,
+.setting-inline-row:hover .field-help,
+.hub-card-head:hover .field-help,
+.agent-status-row:hover .field-help,
 .field-help:hover,
 .field-help:focus-visible {
   opacity: 0.92;

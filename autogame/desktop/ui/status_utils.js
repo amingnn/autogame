@@ -200,6 +200,79 @@
     });
   }
 
+  function formatHubConnectivity(info) {
+    const status = info?.status || "unconfigured";
+    if (status === "testing") {
+      return {
+        visible: true,
+        className: "is-testing",
+        text: "测试中…",
+        tooltip: "",
+      };
+    }
+    if (status === "online") {
+      const latency = Number.isFinite(info?.latency_ms) ? ` · ${info.latency_ms}ms` : "";
+      return {
+        visible: true,
+        className: "is-online",
+        text: `在线${latency}`,
+        tooltip: info?.url ? `NAS 中枢正常（${info.url}）` : "NAS 中枢在线",
+      };
+    }
+    if (status === "offline") {
+      return {
+        visible: true,
+        className: "is-offline",
+        text: "离线",
+        tooltip: info?.error || "无法连接 NAS 中枢服务",
+      };
+    }
+    if (status === "disabled") {
+      return {
+        visible: true,
+        className: "",
+        text: "已停用",
+        tooltip: info?.url ? `已配置但未启用（${info.url}）` : "中枢未启用",
+      };
+    }
+    return {
+      visible: false,
+      className: "",
+      text: "未配置",
+      tooltip: "",
+    };
+  }
+
+  function formatAgentStatus(info) {
+    if (info?.running) {
+      const pidText = info.pid ? `PID ${info.pid}` : "已连接";
+      if (info.hub_connected) {
+        return {
+          className: "is-online",
+          text: "运行中 · 已连中枢",
+          tooltip: `后台常驻 Agent 正在运行（${pidText}），关闭桌面窗口不中断任务`,
+        };
+      }
+      return {
+        className: "is-online",
+        text: "运行中",
+        tooltip: `后台常驻 Agent 正在运行（${pidText}），关闭桌面窗口不中断任务`,
+      };
+    }
+    return {
+      className: "",
+      text: "未运行",
+      tooltip: "当前为桌面独立模式；开启开机静默自启或运行 main.py --agent 后可常驻后台",
+    };
+  }
+
+  function resolveScheduleMode(config) {
+    const mode = String(config?.schedule_mode || "").trim().toLowerCase();
+    if (mode === "nas" || mode === "local") return mode;
+    if (config?.hub?.enabled) return "nas";
+    return "nas";
+  }
+
   const exportsMap = {
     stateLabels,
     escapeHtml,
@@ -217,6 +290,9 @@
     taskQuotaTooltip,
     computeWolWakeTime,
     filterLogEntries,
+    formatHubConnectivity,
+    formatAgentStatus,
+    resolveScheduleMode,
   };
 
   if (typeof module !== "undefined" && module.exports) {

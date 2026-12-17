@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -17,6 +18,60 @@ from autogame.tasks.core.process_script import (
     ProcessScriptSpec,
     TaskLogLine,
 )
+
+
+_CLIENT_UPDATE_KEYWORDS: tuple[str, ...] = (
+    "客户端版本过低",
+    "客户端过旧",
+    "游戏版本过旧",
+    "请更新客户端",
+    "请更新游戏",
+    "请通过启动器更新",
+    "前往更新客户端",
+    "前往下载新版本",
+    "需要更新客户端",
+    "发现新版本客户端",
+    "版本过旧",
+    "检测到游戏大版本更新",
+    "版本不匹配",
+    "client outdated",
+    "client version too old",
+    "update required",
+)
+
+_STUCK_MAIN_SCREEN_KEYWORDS: tuple[str, ...] = (
+    "长时间未进入主界面",
+    "未能进入主界面",
+    "未能进入游戏主界面",
+    "启动游戏超时",
+    "等待进入主界面超时",
+    "登录超时",
+)
+
+
+def detect_maaend_log_update_clues(lines: Iterable[str]) -> list[str]:
+    """从 MaaEnd 日志或报告行中提取客户端更新或未进主界面特征（排除 expected 误报）。"""
+
+    clues: list[str] = []
+
+    def add_clue(text: str) -> None:
+        if text not in clues:
+            clues.append(text)
+
+    for raw_line in lines:
+        line = str(raw_line or "").strip()
+        if not line or "param_.expected=" in line or "Node.Recognition.Failed" in line:
+            continue
+        lowered = line.lower()
+        if any(keyword in lowered for keyword in _CLIENT_UPDATE_KEYWORDS):
+            add_clue("日志检测到游戏客户端过旧或更新弹窗提示")
+        if any(keyword in lowered for keyword in _STUCK_MAIN_SCREEN_KEYWORDS):
+            add_clue("日志显示启动游戏后长时间未进入主界面")
+        if "无有效业务日志" in line:
+            add_clue("日志长时间无有效业务进展（任务停滞）")
+        if "业务子任务全部失败" in line:
+            add_clue("前段业务子任务全部失败，游戏可能未进入可操作主界面")
+    return clues
 
 
 class MaaEndAdapter(ProcessScriptAdapter):
@@ -47,6 +102,14 @@ class MaaEndAdapter(ProcessScriptAdapter):
         r"(?<!\d)(?P<hour>[01]?\d|2[0-3]):(?P<minute>[0-5]\d)(?!\d)"
     )
     _maintenance_node = "__ScenePrivateLoginMaintenance"
+    _update_dialog_nodes = frozenset(
+        {
+            "__ScenePrivateLoginUpdate",
+            "__SceneLoginUpdate",
+            "ClientUpdateDialog",
+            "VersionUpdateDialog",
+        }
+    )
     _recognition_success = re.compile(
         r"\[(?:msg|message)=Node\.Recognition\.Succeeded\]\s+\[(?:details|details_json)=(\{.*\})\]"
     )
@@ -82,6 +145,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
         self._completion_logged = False
         self._completion_started_seen = False
         self._completion_succeeded_seen = False
+        self._update_clues: list[str] = []
 
     async def start(self, context: TaskContext) -> StartResult:
         """先读取 MaaEnd 自己的任务名称映射，再启动并监听脚本。"""
@@ -197,6 +261,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
         completion_seen = False
         failure_message = None
         maintenance_detected = False
+        update_dialog_detected = False
         last_event_at: datetime | None = None
         messages: list[TaskLogLine] = []
 
@@ -236,6 +301,40 @@ class MaaEndAdapter(ProcessScriptAdapter):
                     )
                 )
                 break
+
+            update_failure = self._update_failure_message(line)
+            if update_failure is not None:
+                activity = True
+                update_dialog_detected = True
+                failure_message = update_failure
+                if "日志检测到游戏客户端过旧或更新弹窗提示" not in self._update_clues:
+                    self._update_clues.append("日志检测到游戏客户端过旧或更新弹窗提示")
+                messages.append(
+                    TaskLogLine(
+                        f"client-update:{line}",
+                        f"[WARN] {failure_message}",
+                        event_at=self._parse_event_time(line),
+                    )
+                )
+                break
+
+            if (
+                "param_.expected=" not in line
+                and "Node.Recognition." not in line
+                and any(keyword in line.lower() for keyword in _STUCK_MAIN_SCREEN_KEYWORDS)
+            ):
+                activity = True
+                cleaned = self._clean_line(line)
+                if "日志显示启动游戏后长时间未进入主界面" not in self._update_clues:
+                    self._update_clues.append("日志显示启动游戏后长时间未进入主界面")
+                messages.append(
+                    TaskLogLine(
+                        f"stuck-main:{line}",
+                        f"[WARN] {cleaned}",
+                        event_at=self._parse_event_time(line),
+                    )
+                )
+                continue
 
             if "检测到电脑处于锁屏状态" in line:
                 activity = True
@@ -363,6 +462,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
             business_completed
             and not self._completion_logged
             and not maintenance_detected
+            and not update_dialog_detected
         ):
             failed_count = len(self._failed_task_ids & self._primary_task_ids)
             suffix = f"，包含 {failed_count} 个子任务错误" if failed_count else ""
@@ -385,7 +485,7 @@ class MaaEndAdapter(ProcessScriptAdapter):
             completion_started=completion_started,
             completion_seen=completed,
             failure_message=failure_message,
-            stop_process=maintenance_detected,
+            stop_process=maintenance_detected or update_dialog_detected,
             messages=tuple(messages),
         )
 
@@ -447,6 +547,65 @@ class MaaEndAdapter(ProcessScriptAdapter):
         )
 
     @classmethod
+    def _extract_ocr_words_from_event(cls, event: object) -> list[str]:
+        """递归从 Node.Recognition.Succeeded 的实际识别结果 all 中提取文字，绝不读取 expected。"""
+
+        words: list[str] = []
+
+        def visit(node: object) -> None:
+            if isinstance(node, dict):
+                all_items = node.get("all")
+                if isinstance(all_items, list):
+                    for entry in all_items:
+                        if isinstance(entry, dict) and isinstance(entry.get("text"), str):
+                            words.append(entry["text"])
+                for key in ("reco_details", "detail"):
+                    if key in node:
+                        visit(node[key])
+            elif isinstance(node, list):
+                for item in node:
+                    visit(item)
+
+        visit(event)
+        return words
+
+    @classmethod
+    def _update_failure_message(cls, line: str) -> str | None:
+        """检测已确认的客户端过旧/更新弹窗（仅采信成功识别的 OCR 文本或明确业务日志）。"""
+
+        if "param_.expected=" in line or "Node.Recognition.Failed" in line:
+            return None
+
+        match = cls._recognition_success.search(line)
+        if match:
+            try:
+                event = json.loads(match[1])
+            except json.JSONDecodeError:
+                return None
+            if not isinstance(event, dict):
+                return None
+            node_name = str(event.get("name") or "")
+            if node_name == cls._maintenance_node or node_name == cls._maintenance_node + "Text":
+                return None
+            ocr_text = " ".join(cls._extract_ocr_words_from_event(event)).strip()
+            if node_name in cls._update_dialog_nodes:
+                if ocr_text:
+                    return f"MaaEnd 检测到游戏客户端更新弹窗：{ocr_text}"
+                return "MaaEnd 检测到游戏客户端更新弹窗，请先通过启动器更新游戏"
+            if ocr_text and any(keyword in ocr_text.lower() for keyword in _CLIENT_UPDATE_KEYWORDS):
+                return f"MaaEnd 检测到游戏客户端更新提示：{ocr_text}"
+            return None
+
+        if "Node.Recognition." in line:
+            return None
+
+        lowered = line.lower()
+        if any(keyword in lowered for keyword in _CLIENT_UPDATE_KEYWORDS):
+            cleaned = cls._clean_line(line)
+            return f"MaaEnd 检测到游戏客户端更新提示：{cleaned}"
+        return None
+
+    @classmethod
     def _parse_event_time(cls, line: str) -> datetime | None:
         """解析 MaaEnd 日志前缀中的事件时间。"""
 
@@ -470,10 +629,10 @@ class MaaEndAdapter(ProcessScriptAdapter):
         """MaaEnd 静默时不能代替前段任务完成。"""
 
         minutes = inactivity_seconds / 60
-        return (
-            "failed",
-            f"失败依据：连续 {minutes:g} 分钟无有效业务日志，前段业务任务未全部进入终态",
-        )
+        base = f"失败依据：连续 {minutes:g} 分钟无有效业务日志，前段业务任务未全部进入终态"
+        if self._update_clues:
+            base += f"（{self._update_clues[0]}）"
+        return ("failed", base)
 
     @classmethod
     def _extract_primary_task_ids(cls, line: str) -> set[int]:

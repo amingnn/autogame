@@ -10,6 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from wol.probe import normalize_ip
@@ -24,8 +25,106 @@ from wol.wake import (
 
 
 MAX_HISTORY_ITEMS = 30
+DEFAULT_LISTEN_PORT = 28864
 DEFAULT_WAKE_VERIFY_SECONDS = 90
 DEFAULT_SHUTDOWN_VERIFY_SECONDS = 60
+DEFAULT_SCHEDULE_MODE = "nas"
+DEFAULT_COMPLETION_ACTION = "sleep"
+DEFAULT_RADAR_INTERVAL_MINUTES = 30
+DEFAULT_ARKNIGHTS_CHANNEL = "official"
+DEFAULT_ENDFIELD_CHANNEL = "1"
+DEFAULT_ENDFIELD_SUB_CHANNEL = "1"
+MASKED_SECRET = "********"
+VALID_SCHEDULE_MODES = ("nas", "local")
+VALID_COMPLETION_ACTIONS = ("none", "sleep", "hibernate", "shutdown")
+VALID_ARKNIGHTS_CHANNELS = ("official", "bilibili")
+VALID_DEVICE_STATES = ("offline", "waking", "online", "agent_ready", "running", "shutting_down")
+
+
+def parse_bool(value: Any, *, default: bool = True, label: str = "开关") -> bool:
+    """严格解析布尔值或常见开关字符串。"""
+
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return bool(value)
+    text = str(value).strip().lower()
+    if not text:
+        return default
+    if text in {"true", "1", "yes", "on"}:
+        return True
+    if text in {"false", "0", "no", "off"}:
+        return False
+    raise ValueError(f"{label}必须是布尔值")
+
+
+def normalize_schedule_mode(value: Any, *, default: str = DEFAULT_SCHEDULE_MODE) -> str:
+    """校验调度模式（nas / local）。"""
+
+    text = str(value if value is not None else default).strip().lower()
+    if not text:
+        return default
+    if text not in VALID_SCHEDULE_MODES:
+        raise ValueError(f"调度模式仅支持 {' / '.join(VALID_SCHEDULE_MODES)}：{value!r}")
+    return text
+
+
+def normalize_completion_action(value: Any, *, default: str = DEFAULT_COMPLETION_ACTION) -> str:
+    """校验完成后电源动作（none / sleep / hibernate / shutdown）。"""
+
+    text = str(value if value is not None else default).strip().lower()
+    if not text:
+        return default
+    if text not in VALID_COMPLETION_ACTIONS:
+        raise ValueError(f"完成后动作仅支持 {' / '.join(VALID_COMPLETION_ACTIONS)}：{value!r}")
+    return text
+
+
+def normalize_arknights_channel(value: Any, *, default: str = DEFAULT_ARKNIGHTS_CHANNEL) -> str:
+    """校验明日方舟渠道（official / bilibili）。"""
+
+    text = str(value if value is not None else default).strip().lower()
+    if not text:
+        return default
+    if text not in VALID_ARKNIGHTS_CHANNELS:
+        raise ValueError(f"明日方舟渠道仅支持 {' / '.join(VALID_ARKNIGHTS_CHANNELS)}：{value!r}")
+    return text
+
+
+def normalize_proxy_url(value: Any, *, label: str = "HTTP 代理") -> str:
+    """校验可选 HTTP 代理地址。"""
+
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    parsed = urlparse(text)
+    if parsed.scheme not in {"http", "https", "socks5", "socks5h"} or not parsed.netloc:
+        raise ValueError(f"{label}格式无效（需包含 http:// 或 https://）：{value!r}")
+    return text
+
+
+def normalize_github_proxy_prefix(value: Any) -> str:
+    """校验可选 GitHub 镜像前缀。"""
+
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    parsed = urlparse(text)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"GitHub 代理前缀必须以 http:// 或 https:// 开头：{value!r}")
+    return text.rstrip("/") + "/"
+
+
+def mask_config_state(state: dict[str, Any]) -> dict[str, Any]:
+    """返回对外暴露的安全配置副本（脱敏 Server 酱 Key）。"""
+
+    masked = copy.deepcopy(state)
+    raw_key = str(masked.get("server_chan_key") or "").strip()
+    masked["server_chan_key_configured"] = bool(raw_key)
+    masked["server_chan_key"] = MASKED_SECRET if raw_key else ""
+    return masked
 
 
 def parse_int(value: Any, label: str, minimum: int, maximum: int) -> int:
@@ -119,6 +218,56 @@ class WolStateStore:
             600,
         )
         tz_name, _ = resolve_timezone(str(overrides.get("timezone", "")))
+        schedule_mode = normalize_schedule_mode(
+            overrides.get("schedule_mode", os.environ.get("WOL_SCHEDULE_MODE", DEFAULT_SCHEDULE_MODE))
+        )
+        scheduled_completion_action = normalize_completion_action(
+            overrides.get(
+                "scheduled_completion_action",
+                os.environ.get("WOL_SCHEDULED_COMPLETION_ACTION", DEFAULT_COMPLETION_ACTION),
+            )
+        )
+        server_chan_enabled = parse_bool(
+            overrides.get("server_chan_enabled", os.environ.get("WOL_SERVER_CHAN_ENABLED", "true")),
+            default=True,
+            label="Server 酱开关",
+        )
+        server_chan_key = str(
+            overrides.get("server_chan_key", os.environ.get("WOL_SERVER_CHAN_KEY", "")) or ""
+        ).strip()
+        radar_interval_minutes = parse_int(
+            overrides.get(
+                "radar_interval_minutes",
+                os.environ.get("WOL_RADAR_INTERVAL_MINUTES", DEFAULT_RADAR_INTERVAL_MINUTES),
+            ),
+            "更新雷达巡检间隔",
+            1,
+            1440,
+        )
+        arknights_channel = normalize_arknights_channel(
+            overrides.get("arknights_channel", os.environ.get("WOL_ARKNIGHTS_CHANNEL", DEFAULT_ARKNIGHTS_CHANNEL))
+        )
+        endfield_channel = (
+            str(overrides.get("endfield_channel", os.environ.get("WOL_ENDFIELD_CHANNEL", DEFAULT_ENDFIELD_CHANNEL)))
+            .strip()
+            or DEFAULT_ENDFIELD_CHANNEL
+        )
+        endfield_sub_channel = (
+            str(
+                overrides.get(
+                    "endfield_sub_channel",
+                    os.environ.get("WOL_ENDFIELD_SUB_CHANNEL", DEFAULT_ENDFIELD_SUB_CHANNEL),
+                )
+            ).strip()
+            or DEFAULT_ENDFIELD_SUB_CHANNEL
+        )
+        http_proxy = normalize_proxy_url(
+            overrides.get("http_proxy", os.environ.get("WOL_HTTP_PROXY", "")),
+            label="HTTP 代理",
+        )
+        github_proxy_prefix = normalize_github_proxy_prefix(
+            overrides.get("github_proxy_prefix", os.environ.get("WOL_GITHUB_PROXY_PREFIX", ""))
+        )
         return {
             "enabled": bool(overrides.get("enabled", True)),
             "mac": mac,
@@ -131,8 +280,18 @@ class WolStateStore:
             "lead_minutes": lead_minutes,
             "shutdown_verify_seconds": shutdown_verify_seconds,
             "wake_verify_seconds": wake_verify_seconds,
+            "schedule_mode": schedule_mode,
+            "scheduled_completion_action": scheduled_completion_action,
             "schedule_times": [],
             "wol_times": [],
+            "server_chan_enabled": server_chan_enabled,
+            "server_chan_key": server_chan_key,
+            "radar_interval_minutes": radar_interval_minutes,
+            "arknights_channel": arknights_channel,
+            "endfield_channel": endfield_channel,
+            "endfield_sub_channel": endfield_sub_channel,
+            "http_proxy": http_proxy,
+            "github_proxy_prefix": github_proxy_prefix,
             "timezone": tz_name,
             "source": "init",
             "updated_at": None,
@@ -176,9 +335,35 @@ class WolStateStore:
                 10,
                 600,
             )
+            merged["schedule_mode"] = normalize_schedule_mode(merged.get("schedule_mode", DEFAULT_SCHEDULE_MODE))
+            merged["scheduled_completion_action"] = normalize_completion_action(
+                merged.get("scheduled_completion_action", DEFAULT_COMPLETION_ACTION)
+            )
             merged["schedule_times"] = normalize_times(merged.get("schedule_times", []))
             merged["wol_times"] = normalize_times(merged.get("wol_times", []))
             merged["enabled"] = bool(merged.get("enabled", True))
+            merged["server_chan_enabled"] = parse_bool(
+                merged.get("server_chan_enabled", True), default=True, label="Server 酱开关"
+            )
+            merged["server_chan_key"] = str(merged.get("server_chan_key") or "").strip()
+            merged["radar_interval_minutes"] = parse_int(
+                merged.get("radar_interval_minutes", DEFAULT_RADAR_INTERVAL_MINUTES),
+                "更新雷达巡检间隔",
+                1,
+                1440,
+            )
+            merged["arknights_channel"] = normalize_arknights_channel(
+                merged.get("arknights_channel", DEFAULT_ARKNIGHTS_CHANNEL)
+            )
+            merged["endfield_channel"] = (
+                str(merged.get("endfield_channel") or DEFAULT_ENDFIELD_CHANNEL).strip() or DEFAULT_ENDFIELD_CHANNEL
+            )
+            merged["endfield_sub_channel"] = (
+                str(merged.get("endfield_sub_channel") or DEFAULT_ENDFIELD_SUB_CHANNEL).strip()
+                or DEFAULT_ENDFIELD_SUB_CHANNEL
+            )
+            merged["http_proxy"] = normalize_proxy_url(merged.get("http_proxy", ""), label="HTTP 代理")
+            merged["github_proxy_prefix"] = normalize_github_proxy_prefix(merged.get("github_proxy_prefix", ""))
             merged["mac_auto"] = (not bool(merged["mac"])) if "mac_auto" not in raw else bool(merged["mac_auto"])
             merged["ip_auto"] = (not bool(merged["ip"])) if "ip_auto" not in raw else bool(merged["ip_auto"])
             merged["broadcast_auto"] = (
@@ -186,7 +371,7 @@ class WolStateStore:
                 if "broadcast_auto" not in raw
                 else bool(merged["broadcast_auto"])
             )
-            if merged.get("device_state") not in {"offline", "waking", "online", "shutting_down"}:
+            if merged.get("device_state") not in VALID_DEVICE_STATES:
                 merged["device_state"] = "offline"
             merged["device_state_detail"] = str(merged.get("device_state_detail") or "")
             merged["pending_power_action"] = str(merged.get("pending_power_action") or "")
@@ -210,6 +395,22 @@ class WolStateStore:
                 str(self._state.get("mac") or ""),
                 tuple(self._state.get("wol_times") or ()),
             )
+
+    def read_hub_scheduler_view(self) -> dict[str, Any]:
+        """供中枢定时调度使用的轻量视图（包含调度模式与默认完成动作）。"""
+
+        with self._lock:
+            return {
+                "enabled": bool(self._state.get("enabled")),
+                "mac": str(self._state.get("mac") or ""),
+                "wol_times": tuple(self._state.get("wol_times") or ()),
+                "schedule_times": tuple(self._state.get("schedule_times") or ()),
+                "schedule_mode": str(self._state.get("schedule_mode") or DEFAULT_SCHEDULE_MODE),
+                "scheduled_completion_action": str(
+                    self._state.get("scheduled_completion_action") or DEFAULT_COMPLETION_ACTION
+                ),
+                "lead_minutes": int(self._state.get("lead_minutes", DEFAULT_LEAD_MINUTES)),
+            }
 
     def update(self, mutator: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
         """在锁内原子修改并持久化配置。"""

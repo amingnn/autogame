@@ -21,6 +21,23 @@ from autogame.automation.scheduler import (
     get_schedule_config,
     set_schedule_config,
 )
+from autogame.automation.wol_sync import load_saved_wol_sync_config
+from autogame.config import Config
+
+try:
+    from rich.console import Console
+    from rich.panel import Panel
+except ImportError:  # pragma: no cover
+    Console = None  # type: ignore[assignment]
+    Panel = None  # type: ignore[assignment]
+
+
+def _print_preview(title: str, lines: list[str]) -> None:
+    content = "\n".join(lines)
+    if Console is not None and Panel is not None:
+        Console(force_terminal=False, width=100).print(Panel(content, title=title, expand=False))
+    else:
+        print(f"=== {title} ===\n{content}\n")
 
 
 class SchedulerTests(unittest.TestCase):
@@ -130,6 +147,169 @@ class SchedulerTests(unittest.TestCase):
                             config_path=root / "config.yaml",
                         )
             run_script.assert_not_called()
+
+    def test_nas_schedule_mode_writes_config_removes_windows_task_and_syncs_hub(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config_path = root / "config.yaml"
+            config_path.write_text(
+                "system:\n"
+                "  server_chan_enabled: true\n"
+                "  server_chan_key: SCT-demo-key\n"
+                "hub:\n"
+                "  enabled: true\n"
+                "  url: 'http://192.168.1.10:28864'\n"
+                "  token: 'hub-secret-token'\n"
+                "  lead_minutes: 5\n",
+                encoding="utf-8",
+            )
+            schedule_file = root / "data" / "schedule.json"
+            override_file = root / "data" / "schedule-override.yaml"
+            captured: dict[str, object] = {}
+
+            class FakeResp:
+                status_code = 200
+                text = ""
+
+                def json(self) -> dict[str, object]:
+                    return {
+                        "ok": True,
+                        "data": {
+                            "wol_times": ["07:50", "19:50"],
+                            "schedule_mode": "nas",
+                            "scheduled_completion_action": "shutdown",
+                            "mac": "AA:BB:CC:DD:EE:FF",
+                        },
+                    }
+
+            def fake_post(url: str, *, json: dict[str, object], headers: dict[str, str], timeout: float) -> FakeResp:
+                captured["url"] = url
+                captured["payload"] = json
+                captured["headers"] = headers
+                captured["timeout"] = timeout
+                return FakeResp()
+
+            with (
+                patch("autogame.automation.scheduler._run_script", return_value="计划任务已移除。") as run_script,
+                patch("autogame.automation.wol_sync.requests.post", side_effect=fake_post),
+                patch("autogame.automation.wol_sync.detect_local_wol_network", return_value={"mac": "AA:BB:CC:DD:EE:FF"}),
+            ):
+                result = set_schedule_config(
+                    {
+                        "schedule_mode": "nas",
+                        "enabled": True,
+                        "times": ["20:00", "08:00", "08:00"],
+                        "lead_minutes": 10,
+                        "scheduled_completion_action": "shutdown",
+                    },
+                    schedule_file=schedule_file,
+                    override_file=override_file,
+                    config_path=config_path,
+                )
+
+            run_script.assert_called_once_with("-Remove")
+            self.assertEqual(result["schedule_mode"], "nas")
+            self.assertEqual(result["times"], ["08:00", "20:00"])
+            self.assertEqual(result["lead_minutes"], 10)
+            self.assertEqual(result["scheduled_completion_action"], "shutdown")
+            self.assertTrue(result["wol_sync_result"]["synced"])  # type: ignore[index]
+            self.assertTrue(result["windows_task_cleanup"]["removed"])  # type: ignore[index]
+
+            reloaded = Config.load(config_path)
+            self.assertEqual(reloaded.hub.schedule_mode, "nas")
+            self.assertEqual(reloaded.hub.scheduled_times, ["08:00", "20:00"])
+            self.assertEqual(reloaded.hub.lead_minutes, 10)
+            self.assertEqual(reloaded.hub.scheduled_completion_action, "shutdown")
+            self.assertEqual(reloaded.hub.token_value, "hub-secret-token")
+
+            self.assertEqual(captured["url"], "http://192.168.1.10:28864/api/schedule")
+            self.assertEqual(captured["headers"]["X-WOL-Token"], "hub-secret-token")  # type: ignore[index]
+            payload = captured["payload"]
+            assert isinstance(payload, dict)
+            self.assertEqual(payload["schedule_mode"], "nas")
+            self.assertEqual(payload["scheduled_completion_action"], "shutdown")
+            self.assertEqual(payload["wol_times"], ["07:50", "19:50"])
+            self.assertEqual(payload["server_chan_key"], "SCT-demo-key")
+            self.assertTrue(payload["server_chan_enabled"])
+
+            _print_preview(
+                "NAS 中枢调度保存与防双触发预览",
+                [
+                    f"调度模式：{result['schedule_mode']}  触发时间：{result['times']}  提前唤醒：{result['lead_minutes']} 分钟",
+                    f"定时完成后动作：{result['scheduled_completion_action']}  推送目标：{captured['url']}",
+                    f"实际唤醒时间：{payload['wol_times']}  Server 酱 Key 同步：已附带",
+                    f"Windows 旧本机计划清理：removed={result['windows_task_cleanup']['removed']}",  # type: ignore[index]
+                ],
+            )
+
+    def test_nas_schedule_mode_gracefully_handles_non_windows_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config_path = root / "config.yaml"
+            config_path.write_text(
+                "hub:\n  enabled: false\n  url: ''\n",
+                encoding="utf-8",
+            )
+            with (
+                patch("autogame.automation.scheduler.sys.platform", "linux"),
+                patch(
+                    "autogame.automation.scheduler._run_script",
+                    side_effect=RuntimeError("计划任务设置仅支持 Windows"),
+                ),
+            ):
+                result = set_schedule_config(
+                    {
+                        "schedule_mode": "nas",
+                        "enabled": True,
+                        "times": ["09:00"],
+                        "lead_minutes": 5,
+                        "scheduled_completion_action": "sleep",
+                    },
+                    schedule_file=root / "data" / "schedule.json",
+                    override_file=root / "data" / "schedule-override.yaml",
+                    config_path=config_path,
+                )
+            self.assertTrue(result["windows_task_cleanup"]["skipped"])  # type: ignore[index]
+            self.assertEqual(Config.load(config_path).hub.scheduled_times, ["09:00"])
+
+    def test_wol_sync_prefers_config_hub_and_falls_back_to_schedule_json(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            schedule_file = root / "data" / "schedule.json"
+            schedule_file.parent.mkdir(parents=True, exist_ok=True)
+            schedule_file.write_text(
+                json.dumps(
+                    {
+                        "wol_sync": {
+                            "enabled": True,
+                            "url": "http://192.168.1.20:28864",
+                            "lead_minutes": 6,
+                            "token": "legacy-token",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            config_path = root / "config.yaml"
+
+            # 无 config.yaml 时自动回退 schedule.json
+            from_legacy = load_saved_wol_sync_config(schedule_file, config_path=config_path)
+            self.assertEqual(from_legacy["url"], "http://192.168.1.20:28864")
+            self.assertEqual(from_legacy["token"], "legacy-token")
+
+            # 有 config.hub.url 时优先读取 config.hub
+            config_path.write_text(
+                "hub:\n"
+                "  enabled: true\n"
+                "  url: 'http://192.168.1.88:28864'\n"
+                "  token: 'hub-token'\n"
+                "  lead_minutes: 9\n",
+                encoding="utf-8",
+            )
+            from_hub = load_saved_wol_sync_config(schedule_file, config_path=config_path)
+            self.assertEqual(from_hub["url"], "http://192.168.1.88:28864")
+            self.assertEqual(from_hub["token"], "hub-token")
+            self.assertEqual(from_hub["lead_minutes"], 9)
 
 
 @unittest.skipUnless(sys.platform == "win32" and shutil.which("powershell.exe"), "需要 Windows PowerShell")

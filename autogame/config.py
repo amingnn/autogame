@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import MutableMapping
+import json
 from pathlib import Path
+import re
 from typing import Literal
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from ruamel.yaml import YAML
+
+_HUB_TIME_PATTERN = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_MASKED_SECRET = "********"
 
 
 class AppPaths(BaseModel):
@@ -55,6 +61,10 @@ class AppPaths(BaseModel):
     @property
     def schedule_override_file(self) -> Path:
         return self.data_dir / "schedule-override.yaml"
+
+    @property
+    def agent_ipc_file(self) -> Path:
+        return self.data_dir / "agent-ipc.json"
 
 
 class SystemConfig(BaseModel):
@@ -114,6 +124,59 @@ class TaskConfig(BaseModel):
     account: SkylandAccountConfig | None = None
 
 
+class HubConfig(BaseModel):
+    """NAS 中枢连接与调度配置。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    url: str = ""
+    token: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    lead_minutes: int = Field(default=5, ge=0, le=1440)
+    schedule_mode: Literal["nas", "local"] = "nas"
+    scheduled_times: list[str] = Field(default_factory=list)
+    scheduled_completion_action: Literal["shutdown", "sleep", "none", "hibernate"] = "sleep"
+    skip_on_major_game_update: bool = False
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, value: str) -> str:
+        cleaned = str(value or "").strip().rstrip("/")
+        if not cleaned:
+            return ""
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("中枢服务地址必须以 http:// 或 https:// 开头")
+        return cleaned
+
+    @field_validator("scheduled_times")
+    @classmethod
+    def _validate_scheduled_times(cls, value: list[str]) -> list[str]:
+        cleaned: set[str] = set()
+        for item in value:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            if not _HUB_TIME_PATTERN.fullmatch(text):
+                raise ValueError(f"无效的每日触发时间（HH:mm）：{item!r}")
+            cleaned.add(text)
+        return sorted(cleaned)
+
+    @property
+    def token_value(self) -> str:
+        """返回中枢访问密钥原文，供接口认证与显式查看使用。"""
+
+        return self.token.get_secret_value()
+
+    def safe_dict(self) -> dict[str, object]:
+        """返回不含明文密钥的脱敏配置副本。"""
+
+        data = self.model_dump()
+        data.pop("token", None)
+        data["token_configured"] = bool(self.token_value)
+        return data
+
+
 class Config(BaseModel):
     """项目完整配置。"""
 
@@ -121,6 +184,7 @@ class Config(BaseModel):
 
     paths: AppPaths = Field(default_factory=AppPaths.default, exclude=True)
     system: SystemConfig = Field(default_factory=SystemConfig)
+    hub: HubConfig = Field(default_factory=HubConfig)
     tasks: dict[str, TaskConfig] = Field(default_factory=dict)
     task_order: list[str] = Field(default_factory=list)
 
@@ -150,15 +214,16 @@ class Config(BaseModel):
 
         paths = cls._resolve_paths(path)
         config_path = paths.config_file
-        if not config_path.exists():
-            return cls(paths=paths)
-
-        yaml_loader = YAML(typ="safe")
-        with config_path.open("r", encoding="utf-8") as stream:
-            raw = yaml_loader.load(stream) or {}
-        if not isinstance(raw, dict):
-            raise ValueError("配置文件的顶层必须是对象")
-        raw = drop_legacy_interval_hours(raw)
+        raw: dict[str, object] = {}
+        if config_path.exists():
+            yaml_loader = YAML(typ="safe")
+            with config_path.open("r", encoding="utf-8") as stream:
+                loaded = yaml_loader.load(stream) or {}
+            if not isinstance(loaded, dict):
+                raise ValueError("配置文件的顶层必须是对象")
+            raw = loaded
+        raw = dict(drop_legacy_interval_hours(raw))
+        raw = _apply_legacy_hub_migration(raw, paths)
         raw["paths"] = paths
         return cls.model_validate(raw)
 
@@ -182,7 +247,8 @@ class Config(BaseModel):
                 raise ValueError("配置文件的顶层必须是对象")
             base_raw = loaded
         merged = _merge_config_values(base_raw, override)
-        merged = drop_legacy_interval_hours(merged)
+        merged = dict(drop_legacy_interval_hours(merged))
+        merged = _apply_legacy_hub_migration(merged, paths)
         merged["paths"] = paths
         return cls.model_validate(merged)
 
@@ -225,6 +291,66 @@ def drop_legacy_interval_hours(raw: MutableMapping[str, object], *, in_place: bo
     return normalized
 
 
+def _apply_legacy_hub_migration(
+    raw: dict[str, object],
+    paths: AppPaths,
+) -> dict[str, object]:
+    """当 hub.url 为空且旧 data/schedule.json 存在 wol_sync.url 时自动兼容迁移。"""
+
+    hub_raw = raw.get("hub")
+    if isinstance(hub_raw, dict) and str(hub_raw.get("url") or "").strip():
+        return raw
+    if not paths.schedule_file.is_file():
+        return raw
+    try:
+        saved = json.loads(paths.schedule_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return raw
+    if not isinstance(saved, dict):
+        return raw
+    wol_sync = saved.get("wol_sync")
+    if not isinstance(wol_sync, dict):
+        return raw
+    legacy_url = str(wol_sync.get("url") or "").strip().rstrip("/")
+    if not legacy_url:
+        return raw
+    parsed = urlparse(legacy_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return raw
+
+    merged_hub: dict[str, object] = dict(hub_raw) if isinstance(hub_raw, dict) else {}
+    merged_hub["url"] = legacy_url
+    if "enabled" not in merged_hub:
+        merged_hub["enabled"] = bool(wol_sync.get("enabled", False))
+    if not str(merged_hub.get("token") or "").strip():
+        legacy_token = str(wol_sync.get("token") or "").strip()
+        if legacy_token and legacy_token != _MASKED_SECRET:
+            merged_hub["token"] = legacy_token
+    if "lead_minutes" not in merged_hub:
+        raw_lead = wol_sync.get("lead_minutes", 5)
+        if not isinstance(raw_lead, bool):
+            try:
+                lead = int(raw_lead)
+            except (TypeError, ValueError):
+                lead = 5
+            if 0 <= lead <= 1440:
+                merged_hub["lead_minutes"] = lead
+    if "scheduled_times" not in merged_hub and isinstance(saved.get("times"), list):
+        valid_times = sorted(
+            {
+                str(item).strip()
+                for item in saved["times"]
+                if _HUB_TIME_PATTERN.fullmatch(str(item or "").strip())
+            }
+        )
+        if valid_times:
+            merged_hub["scheduled_times"] = valid_times
+
+    normalized = dict(raw)
+    normalized["hub"] = merged_hub
+    return normalized
+
+
 def _merge_config_values(
     base: dict[str, object], override: dict[str, object]
 ) -> dict[str, object]:
@@ -232,7 +358,7 @@ def _merge_config_values(
 
     merged = dict(base)
     for key, value in override.items():
-        if key in {"server_chan_key", "password", "phone"} and value == "********":
+        if key in {"server_chan_key", "password", "phone", "token"} and value == _MASKED_SECRET:
             continue
         previous = merged.get(key)
         if isinstance(previous, dict) and isinstance(value, dict):

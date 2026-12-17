@@ -1,0 +1,150 @@
+# AutoGame 中枢通信与配置契约
+
+本文档定义 NAS 中枢（`wol/`）、PC 轻量后台 Agent（`autogame/agent/`）、PC 桌面端（`autogame/desktop/`）与手机端 PWA（`wol/static/`）之间的接口、数据结构与安全边界。
+
+## 1. 服务端口与环境变量（NAS 中枢）
+
+- 默认监听端口：`28864`（手机九宫格 `A-U-T-O-G`，可通过 `WOL_LISTEN_PORT` 覆盖）。
+- `wol/` 保持零第三方依赖（纯 Python 标准库），兼容原有 `network_mode: host` 部署与 `/api/*` 路由。
+- 新增环境变量：
+  - `WOL_SERVER_CHAN_ENABLED`：更新雷达 Server 酱推送开关，代码默认值 `"true"`；开发/测试环境显式设为 `"false"`，仅写入 `notify.log`。
+  - `WOL_SERVER_CHAN_KEY`：Server 酱 Key（可选，也可由网页配置或 PC 同步；读取接口脱敏为 `********`）。
+  - `WOL_RADAR_INTERVAL_MINUTES`：更新雷达巡检间隔分钟数，默认 `30`。
+  - `WOL_ARKNIGHTS_CHANNEL`：明日方舟渠道，`official`（默认）或 `bilibili`。
+  - `WOL_ENDFIELD_CHANNEL` / `WOL_ENDFIELD_SUB_CHANNEL`：终末地渠道，默认 `1` / `1`。
+  - `WOL_HTTP_PROXY`：可选 HTTP 代理地址（用于 GitHub / MAA OTA 加速）。
+  - `WOL_GITHUB_PROXY_PREFIX`：可选 GitHub 镜像前缀（如 `https://ghproxy.net/`）。
+- 持久化文件（位于 `WOL_DATA_DIR`，默认 `/app/data`）：
+  - `wol-config.json`：WOL 配置、调度计划、设备在线态与历史记录。
+  - `hub-shadow.json`：PC 上报的配置快照（Reported）、手机端待同步补丁（Desired）与待执行指令队列。
+  - `update-radar.json`：四方版本快照、未处理大版本标记、活动关候选与推送去重记录。
+  - `notify.log`：纯文本更新与中枢通知日志（无论 Server 酱是否开启，均完整写入）。
+
+## 2. NAS 中枢 HTTP API
+
+除 `GET /api/health` 外，设置 `WOL_TOKEN` 时所有 `/api/*` 均须校验 `X-WOL-Token` 或 `Authorization: Bearer <token>`。响应格式统一为 `{"ok": true, "data": ..., "message": ...}` 或 `{"ok": false, "error": ...}`。
+
+### 2.1 兼容保留接口
+
+- `GET /api/health`：返回 `{ ok, service: "autogame-hub", port, auth_required, now }`。
+- `GET /api/config` / `PUT /api/config`：读写 WOL、中枢定时调度、Server 酱开关/Key、更新雷达渠道与代理参数。
+- `POST|PUT /api/schedule`：接收 PC 同步的计划时间、调度模式、默认完成动作与物理网卡信息。
+- `POST /api/wake`：立即发送 WOL 魔术包（仅唤醒不执行任务）。
+- `POST /api/event`：接收 PC 生命周期事件（`session_started`、`power_scheduled`、`power_canceled`、`session_completed`、`agent_online`、`agent_offline`）。
+- `POST /api/probe`：立即主动探测 PC 在线状态。
+
+### 2.2 手机端 / 控制面接口
+
+- `GET /api/dashboard`：手机端聚合快照，返回：
+  - `wol`：WOL 与定时调度配置、下次唤醒时间；
+  - `device`：`state`（`offline` / `waking` / `online` / `agent_ready` / `running` / `shutting_down`）、`detail`、`agent_connected`、`agent_last_seen`；
+  - `batch`：`running`、`started_at`、`power_countdown`（`{ action, remaining_seconds, execute_at }` 或 `null`）；
+  - `tasks`：任务状态卡片数组（`name`, `display_name`, `enabled`, `state`, `today_success_count`, `daily_limit`, `last_message`, `last_error`, `attribution`）；
+  - `pending_commands`：尚未被 PC 消费的待执行指令列表；
+  - `shadow_status`：`{ autogame_pending, maa_pending, maaend_pending, total_pending }`；
+  - `update_radar`：四方版本摘要、`pending_major_updates`、`activity_candidates`；
+  - `server_now`。
+- `POST /api/wake-and-run`：
+  - 请求体：`{ task_name?: str | null, completion_action?: "none"|"sleep"|"hibernate"|"shutdown", stop_processes?: bool, ttl_seconds?: int }`（默认 `ttl_seconds=600`）。
+  - 行为：写入带有效期的 `run_all`（`task_name` 为空）或 `run_task` 指令；若 Agent 在线立即唤醒长轮询派发，否则立即发送 WOL 魔术包等待 PC 上线领取。
+- `POST /api/control`：
+  - 请求体：`{ action: "run_all"|"run_task"|"stop_task"|"stop_all"|"kill_processes"|"cancel_power"|"capture_screenshot", task_name?: str, completion_action?: str, completion_action_once?: bool, stop_processes?: bool, ttl_seconds?: int }`。
+  - 行为：生成唯一 `request_id` 入队并立即唤醒等待中的 Agent 长轮询。
+- `GET /api/logs`：支持 `?task=all|skyland_sign|maa|maaend&level=ALL|INFO|WARNING|ERROR&limit=200`，返回 `{ session_logs, task_logs, last_report }`。
+- `GET /api/screenshot`：返回内存缓存的最新单张按需截图 `{ available, captured_at, content_type, data_base64, width, height, error }`（不保存历史截图）。
+- `GET /api/shadow`：返回游伴与 MAA/MaaEnd 的 Reported 快照及 Desired 待同步补丁。
+- `PUT /api/shadow/autogame`：提交游伴配置补丁 `{ patch: { system?, tasks?, task_order?, hub? }, base_revision? }`；PC 在线立即下发 `apply_config`，离线暂存。
+- `PUT /api/shadow/script`：提交脚本配置补丁 `{ script: "maa"|"maaend", active_profile?, tasks?: [{ id, enabled?, name?, fields?: {} }], base_revision? }`；PC 在线立即下发，离线暂存。
+- `DELETE /api/shadow/pending`：支持 `?scope=all|autogame|maa|maaend`，丢弃未同步的暂存修改。
+- `GET /api/updates`：返回完整更新雷达数据与 `notify_log_tail`。
+- `POST /api/updates/check`：立即执行一次更新雷达巡检。
+- `POST /api/updates/ack`：请求体 `{ target: "arknights"|"endfield"|"maa_resource" }`，清除未处理大版本提醒标记。
+
+### 2.3 PC Agent 出站接口（PC → NAS）
+
+请求体上限提升至 `2 MiB`（兼容单张压缩截图上传）。
+
+- `POST /api/agent/heartbeat`：上报 `{ agent_id, hostname, version, started_at, batch_running, power_countdown, tasks, logs_delta, task_logs_delta, last_report?, autogame_config?: { revision, data }, script_configs?: { maa?, maaend? }, tool_versions?: { maa?, maaend? }, detected_network?: { mac, ip, broadcast } }`。
+- `POST /api/agent/poll`：长轮询 `{ agent_id, timeout_seconds?: 1..30, ack_ids?: [str] }`，服务端通过 `threading.Condition` 挂起，有新指令或待同步配置补丁时立即返回 `{ commands, pending_config, update_radar_summary }`。
+- `POST /api/agent/ack`：回执 `{ request_id, status: "accepted"|"completed"|"failed", message?, applied_revision?, script_applied? }`。
+- `POST /api/agent/screenshot`：上传 `{ request_id, captured_at, width, height, data_base64, error? }`。
+
+## 3. PC 端配置模型扩展（`autogame/config.py`）
+
+`Config` 顶层新增 `hub: HubConfig`：
+
+```yaml
+hub:
+  enabled: false
+  url: ""                         # 如 http://192.168.1.10:28864
+  token: ""                       # SecretStr，日志和接口脱敏
+  lead_minutes: 5                 # 提前唤醒分钟数
+  schedule_mode: "nas"            # nas（中枢调度，默认） / local（无中枢本机计划任务兜底）
+  scheduled_times: []             # 如 ["08:00", "20:00"]
+  scheduled_completion_action: "sleep"
+  skip_on_major_game_update: false
+```
+
+当 `hub.url` 为空且旧 `data/schedule.json` 存在 `wol_sync.url` 时，自动兼容迁移。
+
+## 4. 统一脚本配置视图契约（MAA & MaaEnd）
+
+PC 端将 MAA（`config/gui.new.json`）与 MaaEnd（`config/mxu-MaaEnd.json`）解析为同构视图供手机端复用同一套「实例/方案切换 → 任务导航列表 → 点进任务详情」页面：
+
+```json
+{
+  "script": "maa",
+  "available": true,
+  "revision": "sha256前16位",
+  "version": "v6.23.4",
+  "client_type": "Official",
+  "profile_label": "配置方案",
+  "active_profile": "Default",
+  "profiles": [{ "id": "Default", "name": "Default" }],
+  "tasks": [
+    {
+      "id": "5:Fight:活动关",
+      "task_type": "Fight",
+      "name": "活动关",
+      "default_name": "刷理智",
+      "enabled": true,
+      "category": "task",
+      "summary": "DS-6 · 吃理智药",
+      "editable": true,
+      "fields": [
+        {
+          "key": "StagePlan",
+          "label": "关卡名称",
+          "control": "stage_list",
+          "value": ["DS-6"],
+          "options": [],
+          "readonly": false
+        }
+      ]
+    }
+  ]
+}
+```
+
+支持的 `control` 控件类型：`switch`、`number`、`text`、`select`、`checkbox`、`stage_list`、`plan_list`、`room_list`、`readonly`。
+
+### 4.1 MAA（`config/gui.new.json`）真实映射与脱敏边界
+- 顶层 `Current` 为当前方案名，`Configurations.<方案>.TaskQueue` 为有序任务列表，`Update.Name` 为本地版本，`Configurations.<方案>.Gui.RuntimeSettings.ClientType` 为区服（`Official` / `Bilibili`）。
+- 完整覆盖 `StartUpTask`、`RecruitTask`、`InfrastTask`、`MallTask`、`FightTask`（支持多个同类型实例，靠索引+类型+名称定位，核心字段 `StagePlan`、`IsStageManually`、`UseMedicine`、`MedicineCount`、`UseExpireMedicineForActivity`、`UseExpiringMedicine`、`MedicineExpireDays`、`UseStone`、`StoneCount`、`EnableTimesLimit`、`TimesLimit`、`Series`）、`DepotMaintainTask`（含 `SkipDuringActivity` 与 `PlanList`）、`AwardTask`、`UserDataUpdateTask`。
+- **严禁读取、上传或修改**：`Gui.ExternalNotification`、`Gui.RemoteControl`、`Gui.ConnectSettings`、`Gui.ThirdParty`、`Update.GitHubToken`、`Update.MirrorChyanCdk`。
+
+### 4.2 MaaEnd（`config/mxu-MaaEnd.json`）真实映射与脱敏边界
+- 顶层 `instances` 为实例列表，`settings.autoStartInstanceId` 为自动启动实例 ID（切换时同步更新 `lastActiveInstanceId`）。
+- 每个任务含 `id`、`taskName`、`enabled`、`enabledByController`、`optionValues`（字段自带 `type`: `switch`/`select`/`checkbox`/`input`）；写回 `enabled` 时同步更新 `enabledByController[instance.controllerName]`。
+- 任务中文名、选项标签与下拉/多选候选项优先从脚本目录 `tasks/*.json`、`interface.json` 与 `locales/interface/zh_cn.json` 解析；`__MXU_*` 控制步骤标记 `category: "control"` 默认折叠。
+- **严禁读取、上传或修改**：`settings.mirrorChyan`。
+
+### 4.3 安全写回红线
+- 仅在对应脚本进程未运行时执行写回；
+- 写回前自动创建 `.bak` 备份文件，并使用同目录临时文件原子替换；
+- 路径或类型校验失败时拒绝写入并上报可读错误，不破坏原配置文件。
+
+## 5. PC 端 Agent 与桌面端本机协同（Local IPC）
+
+- `main.py --agent` 启动轻量后台常驻进程（无 `pywebview`），写入 `data/agent-ipc.json`（`{ pid, port, token, started_at }`），仅监听 `127.0.0.1:<随机端口>`，使用 `X-Agent-Token` 鉴权。
+- 桌面端启动时自动探测本机存活 Agent：存在时通过本机 IPC 共享状态与操作，关闭桌面窗口不停止后台 Agent 与运行中任务；不存在时按原有独立模式运行。

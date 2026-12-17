@@ -231,6 +231,62 @@ class FullNotificationOutputTests(unittest.TestCase):
         self.assertEqual(AutomationRunner._count_error_lines(lines), 3)
         print("错误统计预览：带方括号时间、旧时间和无时间的错误合计 3 条。")
 
+    def test_failure_report_renders_attribution_section_preview(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config(
+                paths=AppPaths(root=Path(directory)),
+                system=SystemConfig(completion_action="none", stop_processes_after_completion=False),
+                tasks={
+                    "skyland_sign": TaskConfig(enabled=True),
+                    "maa": TaskConfig(enabled=True),
+                    "maaend": TaskConfig(enabled=True),
+                },
+            )
+            runner = AutomationRunner(config)
+            sections = runner._build_report_sections(
+                [
+                    {
+                        "name": "skyland_sign",
+                        "state": "completed",
+                        "elapsed_seconds": 1.1,
+                        "error": None,
+                        "lines": ["[明日方舟]签到成功"],
+                    },
+                    {
+                        "name": "maa",
+                        "state": "failed",
+                        "elapsed_seconds": 88.0,
+                        "error": "MAA 检测到游戏客户端更新提示：客户端版本过低，请前往应用商店更新",
+                        "lines": ["[08:01] [WARN] 检测到客户端更新提示: 客户端版本过低，请前往应用商店更新"],
+                    },
+                ],
+                elapsed_seconds=90,
+                timed_out=False,
+                completion_action_enabled=False,
+                update_radar={
+                    "pending_major_updates": {
+                        "arknights": {
+                            "target": "arknights",
+                            "display_name": "明日方舟",
+                            "old_version": "2.3.81",
+                            "new_version": "2.4.01",
+                        }
+                    }
+                },
+            )
+            payload = build_push_payload(sections)
+
+        self.assertIn("[原因归纳]", payload["desp"])
+        self.assertIn("高概率由明日方舟大版本更新导致", payload["desp"])
+        self.assertIn("2.3.81 → 2.4.01", payload["desp"])
+        Console(width=110).print(
+            Panel(
+                Text(payload["desp"]),
+                title="整轮战报含 [原因归纳] 预览（零真实推送）",
+                border_style="bright_blue",
+            )
+        )
+
     @staticmethod
     def _report_lines(
         adapter: ProcessScriptAdapter, observation: LogObservation,

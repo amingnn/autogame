@@ -1,7 +1,7 @@
 {
-  "name": "AutoGame WOL",
-  "short_name": "游伴 WOL",
-  "description": "局域网定时与手动 Wake-on-LAN 唤醒控制面板",
+  "name": "AutoGame 游伴中枢",
+  "short_name": "游伴中枢",
+  "description": "AutoGame 远程控制、实时日志、配置编辑与更新雷达",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f5f5f7",

@@ -15,11 +15,18 @@ from pathlib import Path
 from ruamel.yaml import YAML
 
 from autogame.automation.wol_sync import (
+    DEFAULT_WOL_LEAD_MINUTES,
+    VALID_COMPLETION_ACTIONS,
+    VALID_SCHEDULE_MODES,
+    _infer_config_path_for_schedule,
+    _parse_lead_minutes,
+    hub_to_wol_sync_config,
     mask_wol_sync_config,
     normalize_wol_sync_config,
     sync_schedule_to_wol,
 )
 from autogame.config import AppPaths, Config
+from autogame.config_store import ConfigStore
 from autogame.logger import mlog
 
 
@@ -85,13 +92,55 @@ def _read_saved_schedule_config(schedule_file: Path | None = None) -> dict[str, 
         return {}
 
 
+def _resolve_config_path(
+    config_path: Path | None,
+    schedule_file: Path | None,
+) -> Path | None:
+    """推导本次计划操作对应的 config.yaml 路径，测试时避免串读仓库默认配置。"""
+
+    return _infer_config_path_for_schedule(schedule_file, config_path)
+
+
+def _load_app_config(
+    config_path: Path | None,
+    schedule_file: Path | None = None,
+) -> Config:
+    """读取关联的正式配置；若仅提供了临时 schedule_file 且无同目录 config.yaml，则返回默认配置。"""
+
+    if config_path is not None:
+        return Config.load(config_path)
+    if schedule_file is None:
+        return Config.load(None)
+    inferred = _infer_config_path_for_schedule(schedule_file, None)
+    if inferred is not None and inferred.is_file():
+        return Config.load(inferred)
+    return Config(paths=AppPaths(root=schedule_file.parent))
+
+
+def remove_windows_scheduled_task() -> dict[str, object]:
+    """自动停用/移除旧的 Windows 本机计划任务，防止与 NAS 中枢调度双重触发。"""
+
+    try:
+        message = _run_script("-Remove")
+        return {"removed": True, "skipped": False, "message": message}
+    except RuntimeError as exc:
+        if sys.platform != "win32" and "仅支持 Windows" in str(exc):
+            return {
+                "removed": False,
+                "skipped": True,
+                "message": "非 Windows 环境已跳过本机计划任务清理",
+            }
+        mlog.warning(f"清理 Windows 本机计划任务失败：{exc}")
+        return {"removed": False, "skipped": False, "error": str(exc)}
+
+
 def get_schedule_config(
     *,
     schedule_file: Path | None = None,
     override_file: Path | None = None,
     config_path: Path | None = None,
 ) -> dict[str, object]:
-    """读取 GUI 计划任务完整配置。"""
+    """读取 GUI 计划任务完整配置（含 NAS 中枢调度与本机计划任务双模式信息）。"""
 
     target_schedule = schedule_file or SCHEDULE_CONFIG_FILE
     target_override = override_file or SCHEDULE_OVERRIDE_FILE
@@ -102,14 +151,33 @@ def get_schedule_config(
                 _with_detected_default_program(result),
                 override_file=target_override,
                 config_path=config_path,
+                schedule_file=target_schedule,
             )
-    result = json.loads(_run_script("-ListConfig"))
+    try:
+        result = json.loads(_run_script("-ListConfig"))
+    except RuntimeError as exc:
+        if sys.platform != "win32" and "仅支持 Windows" in str(exc):
+            app_config = _load_app_config(config_path, target_schedule)
+            result = {
+                "enabled": bool(app_config.hub.scheduled_times),
+                "times": list(app_config.hub.scheduled_times),
+                "program": "",
+                "arguments": "",
+                "working_directory": "",
+                "wake_to_run": True,
+                "run_on_battery": True,
+                "execution_limit_hours": 2,
+                "multiple_instances": "IgnoreNew",
+            }
+        else:
+            raise
     if not isinstance(result, dict):
         raise RuntimeError("计划任务脚本返回了无效配置")
     return _with_config_override(
         _with_detected_default_program(result),
         override_file=target_override,
         config_path=config_path,
+        schedule_file=target_schedule,
     )
 
 
@@ -118,10 +186,13 @@ def _with_config_override(
     *,
     override_file: Path | None = None,
     config_path: Path | None = None,
+    schedule_file: Path | None = None,
 ) -> dict[str, object]:
-    """附加计划任务的配置项复写列表与掩码后的 WOL 同步配置。"""
+    """附加计划任务的配置项复写列表、双调度模式字段与掩码后的中枢/WOL 配置。"""
 
     target_override = override_file or SCHEDULE_OVERRIDE_FILE
+    app_config = _load_app_config(config_path, schedule_file)
+    hub = app_config.hub
     normalized = dict(config)
     overrides = normalized.get("config_overrides")
     if not isinstance(overrides, list):
@@ -146,13 +217,58 @@ def _with_config_override(
     normalized["config_overrides"] = _mask_override_values(global_overrides)
     normalized.pop("config_override_enabled", None)
     normalized.pop("config_override_yaml", None)
-    normalized["current_config_options"] = _current_config_options(config_path)
+    normalized["current_config_options"] = _current_config_options(config_path, app_config=app_config)
+
     raw_wol = normalized.get("wol_sync")
-    normalized["wol_sync"] = mask_wol_sync_config(raw_wol if isinstance(raw_wol, dict) else None)
+    if hub.url:
+        effective_wol = hub_to_wol_sync_config(hub)
+    elif isinstance(raw_wol, dict):
+        effective_wol = raw_wol
+    else:
+        effective_wol = None
+    masked_wol = mask_wol_sync_config(effective_wol)
+    normalized["wol_sync"] = masked_wol
+
+    saved_mode = str(normalized.get("schedule_mode") or "").strip().lower()
+    if hub.url or hub.enabled:
+        schedule_mode = hub.schedule_mode
+    elif saved_mode in VALID_SCHEDULE_MODES:
+        schedule_mode = saved_mode
+    elif normalized.get("enabled"):
+        schedule_mode = "local"
+    else:
+        schedule_mode = hub.schedule_mode
+
+    normalized["schedule_mode"] = schedule_mode
+    saved_action = str(normalized.get("scheduled_completion_action") or "").strip().lower()
+    if hub.url or hub.enabled or saved_action not in VALID_COMPLETION_ACTIONS:
+        normalized["scheduled_completion_action"] = hub.scheduled_completion_action
+    else:
+        normalized["scheduled_completion_action"] = saved_action
+
+    raw_lead = normalized.get("lead_minutes")
+    if hub.url or hub.enabled:
+        lead_minutes = hub.lead_minutes
+    elif raw_lead is not None:
+        try:
+            lead_minutes = _parse_lead_minutes(raw_lead)
+        except ValueError:
+            lead_minutes = hub.lead_minutes
+    else:
+        lead_minutes = int(masked_wol.get("lead_minutes", DEFAULT_WOL_LEAD_MINUTES))
+    normalized["lead_minutes"] = lead_minutes
+
+    if schedule_mode == "nas" and not normalized.get("times") and hub.scheduled_times:
+        normalized["times"] = list(hub.scheduled_times)
+    normalized["hub"] = hub.safe_dict()
     return normalized
 
 
-def _current_config_options(config_path: Path | None = None) -> list[dict[str, object]]:
+def _current_config_options(
+    config_path: Path | None = None,
+    *,
+    app_config: Config | None = None,
+) -> list[dict[str, object]]:
     """返回可选配置项及其当前值，敏感值只返回已配置标记。"""
 
     options: list[dict[str, object]] = []
@@ -175,7 +291,8 @@ def _current_config_options(config_path: Path | None = None) -> list[dict[str, o
         label = CONFIG_FIELD_LABELS.get(key, key)
         options.append({"path": prefix, "label": label, "value": value, "type": value_type, "sensitive": sensitive})
 
-    flatten(Config.load(config_path).system.model_dump(mode="python"), "system")
+    loaded = app_config if app_config is not None else Config.load(config_path)
+    flatten(loaded.system.model_dump(mode="python"), "system")
     return options
 
 
@@ -235,10 +352,165 @@ def set_schedule_config(
     override_file: Path | None = None,
     config_path: Path | None = None,
 ) -> dict[str, object]:
-    """验证并更新计划任务的触发器、程序动作及运行规则。"""
+    """验证并更新计划任务：支持 NAS 中枢调度与本机 Windows 计划任务双模式。"""
 
     target_schedule = schedule_file or SCHEDULE_CONFIG_FILE
     target_override = override_file or SCHEDULE_OVERRIDE_FILE
+    target_config = _resolve_config_path(config_path, schedule_file)
+
+    raw_mode = config.get("schedule_mode")
+    explicit_mode = raw_mode is not None
+    if explicit_mode:
+        schedule_mode = str(raw_mode).strip().lower()
+        if schedule_mode not in VALID_SCHEDULE_MODES:
+            raise ValueError("调度模式无效，必须是 nas 或 local")
+    else:
+        schedule_mode = "local"
+
+    if schedule_mode == "nas":
+        return _set_nas_schedule_config(
+            config,
+            target_schedule=target_schedule,
+            target_override=target_override,
+            target_config=target_config,
+            explicit_config_path=config_path,
+        )
+
+    return _set_local_schedule_config(
+        config,
+        target_schedule=target_schedule,
+        target_override=target_override,
+        target_config=target_config,
+        explicit_config_path=config_path,
+        sync_mode_to_config=explicit_mode,
+    )
+
+
+def _set_nas_schedule_config(
+    config: dict[str, object],
+    *,
+    target_schedule: Path,
+    target_override: Path,
+    target_config: Path | None,
+    explicit_config_path: Path | None,
+) -> dict[str, object]:
+    """保存 NAS 中枢调度计划，写入 config.yaml，自动移除旧 Windows 本机计划并同步至 NAS。"""
+
+    enabled = bool(config.get("enabled", True))
+    raw_times = config.get("times", [])
+    if not isinstance(raw_times, list):
+        raise ValueError("计划任务时间列表格式无效")
+    times = sorted(set(str(value).strip() for value in raw_times if str(value).strip()))
+    if enabled and (not times or any(not TIME_PATTERN.fullmatch(value) for value in times)):
+        raise ValueError("至少设置一个有效的每日触发时间（HH:mm）")
+    if any(not TIME_PATTERN.fullmatch(value) for value in times):
+        raise ValueError("每日触发时间格式无效（HH:mm）")
+
+    app_config = _load_app_config(explicit_config_path, target_schedule)
+    existing_saved = _read_saved_schedule_config(target_schedule)
+    existing_wol = existing_saved.get("wol_sync")
+
+    raw_lead = config.get("lead_minutes")
+    if raw_lead is None and isinstance(config.get("wol_sync"), dict):
+        raw_lead = config["wol_sync"].get("lead_minutes")  # type: ignore[index]
+    if raw_lead is None:
+        raw_lead = app_config.hub.lead_minutes
+    lead_minutes = _parse_lead_minutes(raw_lead)
+
+    completion_action = str(
+        config.get("scheduled_completion_action")
+        or app_config.hub.scheduled_completion_action
+        or "sleep"
+    ).strip().lower()
+    if completion_action not in VALID_COMPLETION_ACTIONS:
+        raise ValueError("定时完成后电源动作无效")
+
+    base_wol = (
+        hub_to_wol_sync_config(app_config.hub)
+        if app_config.hub.url
+        else (existing_wol if isinstance(existing_wol, dict) else None)
+    )
+    wol_sync = normalize_wol_sync_config(config.get("wol_sync"), base_wol)
+    wol_sync["lead_minutes"] = lead_minutes
+    wol_sync["schedule_mode"] = "nas"
+    wol_sync["scheduled_completion_action"] = completion_action
+
+    # 持久化至 config.yaml
+    if target_config is not None:
+        hub_patch: dict[str, object] = {
+            "schedule_mode": "nas",
+            "lead_minutes": lead_minutes,
+            "scheduled_times": times if enabled else [],
+            "scheduled_completion_action": completion_action,
+        }
+        if wol_sync.get("url") and not app_config.hub.url:
+            hub_patch["url"] = wol_sync["url"]
+            hub_patch["enabled"] = bool(wol_sync.get("enabled", False))
+            if wol_sync.get("token"):
+                hub_patch["token"] = wol_sync["token"]
+        ConfigStore(target_config).update_hub(hub_patch)
+        app_config = Config.load(target_config)
+
+    # 停用/移除旧的 Windows 本机计划任务防止双重触发
+    windows_task_cleanup = remove_windows_scheduled_task()
+
+    preserved = dict(existing_saved)
+    preserved.update(
+        {
+            "schedule_mode": "nas",
+            "enabled": enabled,
+            "times": times,
+            "lead_minutes": lead_minutes,
+            "scheduled_completion_action": completion_action,
+            "wol_sync": wol_sync,
+        }
+    )
+    preserved = _with_detected_default_program(preserved)
+    _atomic_write_text(
+        target_schedule,
+        json.dumps(preserved, ensure_ascii=False, indent=2) + "\n",
+    )
+
+    sync_source = (
+        hub_to_wol_sync_config(app_config.hub) if app_config.hub.url else wol_sync
+    )
+    sync_source["lead_minutes"] = lead_minutes
+    wol_sync_result: dict[str, object]
+    try:
+        wol_sync_result = sync_schedule_to_wol(
+            sync_source,
+            schedule_enabled=enabled,
+            schedule_times=times,
+            schedule_mode="nas",
+            scheduled_completion_action=completion_action,
+            server_chan_key=app_config.system.server_chan_key_value or None,
+            server_chan_enabled=app_config.system.server_chan_enabled,
+        )
+    except Exception as exc:
+        mlog.warning(f"计划时间同步到 NAS 中枢服务失败：{exc}")
+        wol_sync_result = {"synced": False, "skipped": False, "error": str(exc)}
+
+    response = _with_config_override(
+        preserved,
+        override_file=target_override,
+        config_path=target_config if target_config is not None and target_config.is_file() else explicit_config_path,
+        schedule_file=target_schedule,
+    )
+    response["wol_sync_result"] = wol_sync_result
+    response["windows_task_cleanup"] = windows_task_cleanup
+    return response
+
+
+def _set_local_schedule_config(
+    config: dict[str, object],
+    *,
+    target_schedule: Path,
+    target_override: Path,
+    target_config: Path | None,
+    explicit_config_path: Path | None,
+    sync_mode_to_config: bool,
+) -> dict[str, object]:
+    """验证并更新本机 Windows 计划任务的触发器、程序动作及运行规则。"""
 
     path = str(config.get("program", "")).strip()
     source_path = path
@@ -251,7 +523,7 @@ def set_schedule_config(
     config_override_yaml = _build_config_override_yaml(
         config_overrides,
         override_file=target_override,
-        config_path=config_path,
+        config_path=explicit_config_path,
     )
     times = sorted(set(str(value).strip() for value in config.get("times", []) if str(value).strip()))
     enabled = bool(config.get("enabled", True))
@@ -277,7 +549,7 @@ def set_schedule_config(
         _validate_config_override(
             config_override_yaml,
             work_dir=target_schedule.parent,
-            config_path=config_path,
+            config_path=explicit_config_path,
         )
     try:
         limit_hours = int(config.get("execution_limit_hours", 2))
@@ -289,12 +561,17 @@ def set_schedule_config(
     if multiple not in {"IgnoreNew", "StopExisting", "Queue", "Parallel"}:
         raise ValueError("重复触发规则无效")
 
+    app_config = _load_app_config(explicit_config_path, target_schedule)
     existing_saved = _read_saved_schedule_config(target_schedule)
     existing_wol = existing_saved.get("wol_sync")
-    wol_sync = normalize_wol_sync_config(
-        config.get("wol_sync"),
-        existing_wol if isinstance(existing_wol, dict) else None,
+    base_wol = (
+        hub_to_wol_sync_config(app_config.hub)
+        if app_config.hub.url and config.get("wol_sync") is None
+        else (existing_wol if isinstance(existing_wol, dict) else None)
     )
+    wol_sync = normalize_wol_sync_config(config.get("wol_sync"), base_wol)
+    if config.get("lead_minutes") is not None:
+        wol_sync["lead_minutes"] = _parse_lead_minutes(config.get("lead_minutes"))
     target_schedule.parent.mkdir(parents=True, exist_ok=True)
     previous_override = (
         target_override.read_text(encoding="utf-8")
@@ -308,6 +585,7 @@ def set_schedule_config(
     if enabled and config_overrides:
         arguments = f'{arguments} --config-override "{target_override}"'.strip()
     normalized = {
+        "schedule_mode": "local",
         "enabled": enabled, "times": times,
         "program": source_path, "arguments": source_arguments,
         "action_program": path, "action_arguments": arguments,
@@ -316,6 +594,7 @@ def set_schedule_config(
         "run_on_battery": bool(config.get("run_on_battery", True)),
         "execution_limit_hours": limit_hours, "multiple_instances": multiple,
         "config_overrides": config_overrides,
+        "lead_minutes": wol_sync["lead_minutes"],
         "wol_sync": wol_sync,
     }
     try:
@@ -337,6 +616,14 @@ def set_schedule_config(
             _atomic_write_text(target_override, previous_override)
         raise
 
+    if sync_mode_to_config and target_config is not None:
+        ConfigStore(target_config).update_hub(
+            {
+                "schedule_mode": "local",
+                "lead_minutes": int(wol_sync["lead_minutes"]),
+            }
+        )
+
     _atomic_write_text(
         target_schedule,
         json.dumps(normalized, ensure_ascii=False, indent=2) + "\n",
@@ -347,6 +634,7 @@ def set_schedule_config(
             wol_sync,
             schedule_enabled=enabled,
             schedule_times=times,
+            schedule_mode="local",
         )
     except Exception as exc:
         mlog.warning(f"计划时间同步到 NAS WOL 服务失败：{exc}")
@@ -354,7 +642,8 @@ def set_schedule_config(
     response = _with_config_override(
         normalized,
         override_file=target_override,
-        config_path=config_path,
+        config_path=target_config if (sync_mode_to_config and target_config is not None and target_config.is_file()) else explicit_config_path,
+        schedule_file=target_schedule,
     )
     response["wol_sync_result"] = wol_sync_result
     return response
@@ -364,30 +653,55 @@ def sync_wol_schedule(
     config: dict[str, object] | None = None,
     *,
     schedule_file: Path | None = None,
+    config_path: Path | None = None,
 ) -> dict[str, object]:
-    """手动立即同步当前计划任务时间到 NAS WOL 服务。"""
+    """手动立即同步当前计划任务时间与调度模式到 NAS 中枢服务。"""
 
     saved = _read_saved_schedule_config(schedule_file)
+    app_config = _load_app_config(config_path, schedule_file)
     existing_wol = saved.get("wol_sync")
+    hub_wol = hub_to_wol_sync_config(app_config.hub) if app_config.hub.url else None
     source = dict(config or {})
-    wol_raw = source.get("wol_sync") if "wol_sync" in source else existing_wol
+    wol_raw = source.get("wol_sync") if "wol_sync" in source else (hub_wol or existing_wol)
     wol_sync = normalize_wol_sync_config(
         wol_raw,
-        existing_wol if isinstance(existing_wol, dict) else None,
+        hub_wol or (existing_wol if isinstance(existing_wol, dict) else None),
     )
+    if source.get("lead_minutes") is not None:
+        wol_sync["lead_minutes"] = _parse_lead_minutes(source.get("lead_minutes"))
     if not wol_sync.get("url"):
-        raise ValueError("请先填写 NAS WOL 服务地址")
+        raise ValueError("请先在「设置 → 中枢服务（NAS）」填写中枢服务地址")
     schedule_enabled = bool(source.get("enabled", saved.get("enabled", True)))
-    raw_times = source.get("times", saved.get("times", []))
+    raw_times = source.get("times", saved.get("times", app_config.hub.scheduled_times))
     if not isinstance(raw_times, list):
         raise ValueError("计划任务时间列表格式无效")
     times = sorted(set(str(value).strip() for value in raw_times if str(value).strip()))
     if schedule_enabled and (not times or any(not TIME_PATTERN.fullmatch(value) for value in times)):
         raise ValueError("至少设置一个有效的每日触发时间（HH:mm）")
+    schedule_mode = str(
+        source.get("schedule_mode")
+        or saved.get("schedule_mode")
+        or app_config.hub.schedule_mode
+        or "nas"
+    ).strip().lower()
+    if schedule_mode not in VALID_SCHEDULE_MODES:
+        schedule_mode = "nas"
+    completion_action = str(
+        source.get("scheduled_completion_action")
+        or saved.get("scheduled_completion_action")
+        or app_config.hub.scheduled_completion_action
+        or "sleep"
+    ).strip().lower()
+    if completion_action not in VALID_COMPLETION_ACTIONS:
+        completion_action = "sleep"
     return sync_schedule_to_wol(
         {**wol_sync, "enabled": True},
         schedule_enabled=schedule_enabled,
         schedule_times=times,
+        schedule_mode=schedule_mode,
+        scheduled_completion_action=completion_action,
+        server_chan_key=app_config.system.server_chan_key_value or None,
+        server_chan_enabled=app_config.system.server_chan_enabled,
     )
 
 

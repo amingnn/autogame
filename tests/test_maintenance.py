@@ -53,6 +53,17 @@ class MaintenanceTests(unittest.TestCase):
         self.assertTrue(result.stop_process)
         self.assertEqual(result.failure_message, "MaaEnd 检测到服务器正在维护中")
 
+    def test_expected_update_text_does_not_false_positive_while_ocr_dialog_stops(self):
+        expected_only = '[param_.expected=["客户端版本过低","请通过启动器更新"]] [all=[]] [filtered=[]]'
+        self.assertIsNone(self.observe(expected_only).failure_message)
+        details = [{"name": "UpdateText", "detail": {
+            "all": [{"text": "客户端版本过低，请通过启动器更新至最新版本"}]
+        }}]
+        result = self.observe(self.event("__ScenePrivateLoginUpdate", details=details))
+        self.assertTrue(result.stop_process)
+        self.assertIn("客户端更新", result.failure_message or "")
+        print("更新弹窗回归：expected 不误报，OCR 命中更新弹窗立即停止")
+
 
 if __name__ == "__main__":
     unittest.main()

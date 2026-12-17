@@ -12,8 +12,8 @@ from autogame.config import Config
 from autogame.logger import configure_logging, mlog
 
 
-def _parse_args() -> argparse.Namespace:
-    """解析唯一的自动化启动参数。"""
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """解析桌面、自动化与轻量后台 Agent 启动参数。"""
 
     parser = argparse.ArgumentParser(description="AutoGame 自动化任务程序")
     parser.add_argument(
@@ -21,6 +21,16 @@ def _parse_args() -> argparse.Namespace:
         "--automation",
         action="store_true",
         help="以无界面自动化模式运行",
+    )
+    parser.add_argument(
+        "--agent",
+        action="store_true",
+        help="以轻量后台 Agent 常驻模式运行（不启动桌面窗口）",
+    )
+    parser.add_argument(
+        "--no-tray",
+        action="store_true",
+        help="与 --agent 一起使用，禁用系统托盘图标",
     )
     parser.add_argument(
         "-s",
@@ -38,21 +48,36 @@ def _parse_args() -> argparse.Namespace:
         type=Path,
         help="在当前配置上应用指定 YAML 配置复写",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> None:
-    """根据启动参数进入桌面模式或自动化模式。"""
+def main(argv: list[str] | None = None) -> None:
+    """根据启动参数进入桌面模式、自动化模式或后台 Agent 模式。"""
 
-    arguments = _parse_args()
-    if (arguments.server_chan or arguments.completion_action_once is not None or arguments.config_override is not None) and not arguments.automation:
-        raise SystemExit("-s/--server-chan、--completion-action-once 和 --config-override 只能与 -a/--automation 一起使用")
-    if sys.platform == "win32" and not arguments.automation:
+    arguments = _parse_args(argv)
+    if arguments.agent and arguments.automation:
+        raise SystemExit("--agent 不能与 -a/--automation 同时使用")
+    if arguments.no_tray and not arguments.agent:
+        raise SystemExit("--no-tray 只能与 --agent 一起使用")
+    if (
+        arguments.server_chan
+        or arguments.completion_action_once is not None
+        or arguments.config_override is not None
+    ) and not arguments.automation:
+        raise SystemExit(
+            "-s/--server-chan、--completion-action-once 和 --config-override 只能与 -a/--automation 一起使用"
+        )
+    if sys.platform == "win32" and not arguments.automation and not arguments.agent:
         # 桌面模式不应显示控制台；即使用户通过 python.exe 启动，也主动释放控制台窗口。
         ctypes.windll.kernel32.FreeConsole()
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
-    config = Config.load_with_override(arguments.config_override) if arguments.config_override else Config.load()
+
+    config = (
+        Config.load_with_override(arguments.config_override)
+        if arguments.config_override
+        else Config.load()
+    )
     configure_logging(config.log_dir, config.system.log_level, force=True)
     mlog.info("配置加载完成")
 
@@ -68,6 +93,12 @@ def main() -> None:
                 completion_action_once=arguments.completion_action_once,
             )
         )
+    elif arguments.agent:
+        import asyncio
+
+        from autogame.agent.runner import run_agent
+
+        asyncio.run(run_agent(config, enable_tray=not arguments.no_tray))
     else:
         from autogame.desktop import run_desktop_app
 

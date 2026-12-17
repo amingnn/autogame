@@ -2,10 +2,14 @@
 
 const assert = require("node:assert/strict");
 const {
+  escapeHtml,
   taskTimeStatusClass,
   taskStatusPresentation,
   computeWolWakeTime,
   filterLogEntries,
+  formatHubConnectivity,
+  formatAgentStatus,
+  resolveScheduleMode,
 } = require("../autogame/desktop/ui/status_utils.js");
 
 const maa = { name: "maa", state: "completed", enabled: true, daily_success_count: 1, daily_success_limit: 2 };
@@ -56,5 +60,31 @@ assert.equal(filterLogEntries(sampleLogs, "ALL").length, 4);
 assert.equal(filterLogEntries(sampleLogs, "INFO").length, 3);
 assert.equal(filterLogEntries(sampleLogs, "WARNING").length, 2);
 assert.equal(filterLogEntries(sampleLogs, "ERROR").length, 1);
+
+assert.equal(escapeHtml('<script>"a&b"</script>'), "&lt;script&gt;&quot;a&amp;b&quot;&lt;/script&gt;");
+
+const hubOnline = formatHubConnectivity({ status: "online", latency_ms: 12, url: "http://192.168.1.10:28864" });
+assert.equal(hubOnline.visible, true);
+assert.equal(hubOnline.className, "is-online");
+assert.equal(hubOnline.text, "在线 · 12ms");
+
+const hubOffline = formatHubConnectivity({ status: "offline", error: "timeout" });
+assert.equal(hubOffline.className, "is-offline");
+assert.equal(hubOffline.text, "离线");
+assert.equal(hubOffline.tooltip, "timeout");
+
+assert.equal(formatHubConnectivity({ status: "disabled" }).text, "已停用");
+assert.equal(formatHubConnectivity({ status: "unconfigured" }).visible, false);
+
+const agentConnected = formatAgentStatus({ running: true, pid: 1234, hub_connected: true });
+assert.equal(agentConnected.className, "is-online");
+assert.equal(agentConnected.text, "运行中 · 已连中枢");
+assert.equal(formatAgentStatus({ running: true, pid: 1234, hub_connected: false }).text, "运行中");
+assert.equal(formatAgentStatus({ running: false }).text, "未运行");
+
+assert.equal(resolveScheduleMode({ schedule_mode: "nas" }), "nas");
+assert.equal(resolveScheduleMode({ schedule_mode: "local" }), "local");
+assert.equal(resolveScheduleMode({ hub: { enabled: true } }), "nas");
+assert.equal(resolveScheduleMode({}), "nas");
 
 process.stdout.write("desktop status boundary checks passed\n");

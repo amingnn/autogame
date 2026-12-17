@@ -10,7 +10,8 @@ services:
     environment:
       TZ: Asia/Shanghai
       WOL_LISTEN_HOST: 0.0.0.0
-      WOL_LISTEN_PORT: "8090"
+      # 默认端口 28864（手机九宫格 A-U-T-O-G）
+      WOL_LISTEN_PORT: "28864"
       WOL_DATA_DIR: /app/data
       # 可在此处预设目标电脑信息，也可启动后在网页前端配置并持久化到 ./data/wol-config.json
       WOL_MAC: ""
@@ -19,7 +20,19 @@ services:
       WOL_PORT: "9"
       WOL_LEAD_MINUTES: "5"
       WOL_SHUTDOWN_VERIFY_SECONDS: "60"
-      # 可选：留空不校验；若设置，需在 AutoGame 计划安排中填写相同访问密钥
+      # 可选：留空不校验；若设置，需在 PC 端设置页与手机网页填写相同访问密钥
       WOL_TOKEN: ""
+      # 更新雷达 Server 酱推送开关：代码默认值为 "true"；开发/测试期间可改为 "false"（仅写入 notify.log，不外发推送）
+      WOL_SERVER_CHAN_ENABLED: "true"
+      # 可选：Server 酱 SendKey（也可在网页配置或由 PC 端同步）
+      WOL_SERVER_CHAN_KEY: ""
+      # 更新雷达巡检间隔（分钟，默认 30）与游戏渠道
+      WOL_RADAR_INTERVAL_MINUTES: "30"
+      WOL_ARKNIGHTS_CHANNEL: "official"
+      WOL_ENDFIELD_CHANNEL: "1"
+      WOL_ENDFIELD_SUB_CHANNEL: "1"
+      # 可选：用于加速 GitHub / MAA OTA 访问
+      WOL_HTTP_PROXY: ""
+      WOL_GITHUB_PROXY_PREFIX: ""
     volumes:
       - ./data:/app/data
