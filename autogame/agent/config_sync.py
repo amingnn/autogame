@@ -48,12 +48,7 @@ def build_safe_autogame_config(config: Config) -> dict[str, Any]:
             "failure_timeout_minutes": task_cfg.failure_timeout_minutes,
         }
         if task_cfg.account is not None:
-            pwd_configured = bool(task_cfg.account.password.get_secret_value())
-            item["account"] = {
-                "phone": task_cfg.account.phone,
-                "password": MASKED_SECRET if pwd_configured else "",
-                "password_configured": pwd_configured,
-            }
+            item["account_configured"] = bool(task_cfg.account.is_complete)
         tasks_data[name] = item
 
     hub_settings = resolve_hub_settings(config)
@@ -101,14 +96,15 @@ def _strip_masked_secrets_from_task(patch: Mapping[str, Any], task_name: str = "
             cleaned.pop("daily_success_limit", None)
         if definition is None or not definition.allow_failure_timeout:
             cleaned.pop("failure_timeout_minutes", None)
+    cleaned.pop("account_configured", None)
     account = cleaned.get("account")
     if isinstance(account, Mapping):
-        acc = dict(account)
-        acc.pop("password_configured", None)
-        if acc.get("password") in ("", MASKED_SECRET):
-            acc.pop("password", None)
-        if acc.get("phone") == MASKED_SECRET:
-            acc.pop("phone", None)
+        acc = {
+            key: value
+            for key, value in account.items()
+            if key not in {"account_configured", "credential_configured"}
+            and value not in ("", MASKED_SECRET)
+        }
         if acc:
             cleaned["account"] = acc
         else:

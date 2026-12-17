@@ -336,7 +336,7 @@
     if (!text) return null;
 
     // Pattern 1 (4-part Loguru): "2026-12-18 08:00:01 | WARNING | maa | message"
-    const pipe4Match = text.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*\|\s*([A-Za-z]+)\s*\|\s*([^|]+?)\s*\|\s*(.*)$/);
+    const pipe4Match = text.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s*\|\s*([A-Za-z]+)\s*\|\s*([^|]+?)\s*\|\s*(.*)$/);
     if (pipe4Match) {
       return {
         timestamp: pipe4Match[1],
@@ -347,7 +347,7 @@
     }
 
     // Pattern 2 (3-part): "2026-12-18 08:00:01 | INFO | message"
-    const pipeMatch = text.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*\|\s*([A-Za-z]+)\s*\|\s*(.*)$/);
+    const pipeMatch = text.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s*\|\s*([A-Za-z]+)\s*\|\s*(.*)$/);
     if (pipeMatch) {
       return {
         timestamp: pipeMatch[1],
@@ -369,7 +369,7 @@
     }
 
     // Pattern 3: "2026-12-18 08:00:01 WARNING message"
-    const spaceMatch = text.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})\s+(DEBUG|INFO|SUCCESS|WARN|WARNING|ERROR|CRITICAL)\s+(.*)$/i);
+    const spaceMatch = text.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+(DEBUG|INFO|SUCCESS|WARN|WARNING|ERROR|CRITICAL)\s+(.*)$/i);
     if (spaceMatch) {
       return {
         timestamp: spaceMatch[1],
