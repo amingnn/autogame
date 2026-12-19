@@ -1,0 +1,62 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "02 · 手机 PWA 到电脑完整远控链路",
+  "steps": [
+    {
+      "file": "wol/static/app.js",
+      "line": 411,
+      "pattern": "apiRequest\\(\"/api/wake-and-run\"",
+      "title": "手机浏览器点击 PWA 触发唤醒",
+      "description": "注意：手机端并不是独立 App，而是浏览器打开 **NAS Docker 服务同源托管的 PWA 网页**（`wol/static/`）。\n\n点击「一键唤醒并运行」后，请求发往同源的 NAS 中枢 `/api/wake-and-run`。"
+    },
+    {
+      "file": "wol/http_api.py",
+      "line": 188,
+      "pattern": "elif path == \"/api/wake-and-run\":",
+      "title": "NAS 中枢鉴权与路由（端口 28864）",
+      "description": "`wol/` 是纯 Python 标准库编写的独立 Docker 服务，同时托管 PWA 静态页面与 JSON API。校验 `X-WOL-Token` 后交由 `WolService.wake_and_run()` 处理。"
+    },
+    {
+      "file": "wol/service.py",
+      "line": 676,
+      "pattern": "def wake_and_run\\(",
+      "title": "指令入队并触发局域网唤醒",
+      "description": "先将待执行指令写入 `ShadowStore` 指令队列，再发送 WOL 魔术包并推进设备状态机（`offline → waking`）。"
+    },
+    {
+      "file": "wol/wake.py",
+      "line": 25,
+      "pattern": "def build_magic_packet\\(",
+      "title": "构造 102B WOL 魔术包",
+      "description": "按标准格式生成 `6 * 0xFF + 16 * MAC` 共 102 字节魔术包，随后由 `send_magic_packet()` 向多个广播地址容错发送，点亮关机电脑。"
+    },
+    {
+      "file": "wol/probe.py",
+      "line": 243,
+      "pattern": "def probe_host_online\\(",
+      "title": "二层 ARP / ICMP / TCP 在线探测",
+      "description": "纯标准库组合二层 ARP（`AF_PACKET`）、ICMP Echo 与 TCP 端口探测，准确判断电脑是否已真正启动上线。"
+    },
+    {
+      "file": "wol/service.py",
+      "line": 1066,
+      "pattern": "def poll_agent\\(",
+      "title": "threading.Condition 长轮询下发",
+      "description": "中枢通过 `threading.Condition` 挂起 PC Agent 的 `/api/agent/poll` 请求；一旦队列有新指令或待同步配置补丁，瞬间唤醒并秒级下发。"
+    },
+    {
+      "file": "autogame/agent/runner.py",
+      "line": 561,
+      "pattern": "async def _poll_loop\\(",
+      "title": "PC Agent 主动出站消费指令",
+      "description": "PC 开机后主动出站连接 NAS 中枢长轮询，不需要公网暴露电脑端口或内网穿透；消费后通过 `/api/agent/ack` 回执。"
+    },
+    {
+      "file": "autogame/agent/runner.py",
+      "line": 361,
+      "pattern": "def build_heartbeat_payload\\(",
+      "title": "经 NAS 中转回传进度与截图",
+      "description": "手机与电脑不直连。PC Agent 将任务进度、增量日志、配置快照（以及按需生成的低体积无落盘 JPEG 截图）全部上报给 **NAS 中枢**，再由手机 PWA 从中枢拉取展示。"
+    }
+  ]
+}

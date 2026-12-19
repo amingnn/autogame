@@ -236,3 +236,7 @@ wol/data/
 video/node_modules/
 video/out/
 video/public/audio/*.mp3
+
+# Slidev 交互演示文稿依赖与构建产物（不提交）
+slides/node_modules/
+slides/dist/

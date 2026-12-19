@@ -1,0 +1,48 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "03 · 离线配置影子与更新雷达",
+  "steps": [
+    {
+      "file": "wol/shadow_store.py",
+      "line": 125,
+      "pattern": "class ShadowStore:",
+      "title": "配置影子双视图（Reported / Desired）",
+      "description": "`hub-shadow.json` 同时保存 PC 上报的当前快照（Reported）与手机端待同步补丁（Desired），并带版本号校验（冲突返回 HTTP 409），支持电脑关机期间离线暂存。"
+    },
+    {
+      "file": "wol/shadow_store.py",
+      "line": 352,
+      "pattern": "def set_script_desired\\(",
+      "title": "离线修改 MAA / MaaEnd 参数",
+      "description": "电脑关机时，手机在 NAS 托管的 PWA 里切换方案或关卡参数，补丁写入 Desired 区等待下次唤醒后下发。"
+    },
+    {
+      "file": "autogame/agent/config_sync.py",
+      "line": 268,
+      "pattern": "def apply_pending_bundle\\(",
+      "title": "开机执行前拉取并应用补丁",
+      "description": "PC Agent 每次跑任务前检查中枢是否有待同步补丁，逐项应用到游伴、MAA、MaaEnd 配置，并通过 `/api/agent/ack` 清理暂存状态。"
+    },
+    {
+      "file": "autogame/tasks/maa_config.py",
+      "line": 44,
+      "pattern": "_SENSITIVE_KEY_TOKENS",
+      "title": "严格过滤敏感字段",
+      "description": "配置上报与补丁写入均严格排除 Token、CDK、外部通知与远控密钥等敏感字段，确保敏感凭证不离开本机。"
+    },
+    {
+      "file": "autogame/tasks/maa_config.py",
+      "line": 834,
+      "pattern": "def apply_maa_config_patch\\(",
+      "title": "先 .bak 备份再原子写回",
+      "description": "仅在外部脚本未运行时执行写回：先创建 `.bak` 备份，再经临时文件原子替换，避免写一半损坏 `gui.new.json`。"
+    },
+    {
+      "file": "wol/update_radar.py",
+      "line": 564,
+      "pattern": "def check_now\\(",
+      "title": "四方更新雷达与强更归因",
+      "description": "NAS 定时巡检明日方舟（官/B 强更热更 + PRTS 活动关）、终末地、MAA 与 MaaEnd。遇到游戏大版本强更时置位 `pending_major_updates`，失败战报自动生成 `[原因归纳]`，开启策略后可自动跳过受影响任务。"
+    }
+  ]
+}

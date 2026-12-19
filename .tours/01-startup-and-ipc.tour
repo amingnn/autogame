@@ -1,0 +1,48 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "01 · 启动分流与本机 IPC 协同",
+  "steps": [
+    {
+      "file": "main.py",
+      "line": 84,
+      "pattern": "if arguments\\.automation:",
+      "title": "统一入口与延迟导入",
+      "description": "整个 PC 端只有 `main.py` 一个入口。按参数分流三种模式：`-a` 单次自动化、`--agent` 后台常驻、默认桌面窗口。\n\n关键设计：三个分支内部才执行 `from ... import ...`，因此后台 Agent 和自动化模式**绝不加载 `pywebview`**，常驻内存极低。"
+    },
+    {
+      "file": "autogame/agent/runner.py",
+      "line": 1488,
+      "pattern": "async def run_agent\\(",
+      "title": "轻量后台 Agent 常驻入口",
+      "description": "`--agent` 模式启动后，不创建桌面窗口，而是并行托管 `TaskManager`、本机回环 IPC、可选的 Win32 系统托盘，以及连往 NAS 中枢的心跳/长轮询协程。"
+    },
+    {
+      "file": "autogame/agent/local_ipc.py",
+      "line": 227,
+      "pattern": "def start\\(self\\)",
+      "title": "监听回环随机端口并写握手文件",
+      "description": "Agent 仅在 `127.0.0.1` 绑定随机可用端口，生成随机 `X-Agent-Token`，并写入 `data/agent-ipc.json`（退出时自动清理）。\n\n这样可以避免多进程同时创建 `TaskManager` 导致抢占同一份游戏脚本。"
+    },
+    {
+      "file": "autogame/desktop/bridge.py",
+      "line": 43,
+      "pattern": "class LocalAgentClient:",
+      "title": "桌面端本机 IPC 客户端",
+      "description": "`LocalAgentClient` 读取 `data/agent-ipc.json` 后直接请求 `127.0.0.1:<port>`，携带 `X-Agent-Token` 并绕过系统代理劫持，确保回环通信稳定。"
+    },
+    {
+      "file": "autogame/desktop/bridge.py",
+      "line": 229,
+      "pattern": "def _ipc_client\\(self\\)",
+      "title": "动态探测：协同 / 独立自动切换",
+      "description": "桌面端每次交互时通过 `_ipc_client()` 判断后台 Agent 是否存活：\n- **存活**：转发给 Agent（协同模式，桌面端退化为轻量控制面板）；\n- **未运行**：自动回退到本地独立 `TaskManager` 模式。"
+    },
+    {
+      "file": "autogame/desktop/app.py",
+      "line": 573,
+      "pattern": "def run_desktop_app\\(",
+      "title": "桌面生命周期与关窗不中断",
+      "description": "协同模式下关闭「游伴」窗口仅退出前端界面，后台托盘 Agent 和正在执行的日常脚本继续运行；独立模式下关窗则会安全停止本次活动脚本并清理状态。"
+    }
+  ]
+}

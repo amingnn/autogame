@@ -1,0 +1,16 @@
+{
+  "name": "autogame-arch-slides",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AutoGame（游伴）代码动画交互演示文稿（Slidev）",
+  "scripts": {
+    "dev": "slidev --open",
+    "build": "slidev build",
+    "export": "slidev export"
+  },
+  "dependencies": {
+    "@slidev/cli": "^51.0.0",
+    "@slidev/theme-default": "^0.25.0",
+    "vue": "^3.5.0"
+  }
+}
