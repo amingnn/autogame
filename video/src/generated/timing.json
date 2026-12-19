@@ -1,0 +1,182 @@
+{
+  "fps": 30,
+  "width": 1920,
+  "height": 1080,
+  "hasAudio": false,
+  "voice": "zh-CN-YunxiNeural",
+  "totalDurationInFrames": 4560,
+  "totalDurationSeconds": 152.0,
+  "scenes": [
+    {
+      "id": "overview",
+      "index": 1,
+      "title": "三端全景",
+      "subtitle": "AutoGame（游伴）整体架构",
+      "audioFile": "audio/scene-01-overview.mp3",
+      "audioDurationSeconds": 19.0,
+      "durationInFrames": 600,
+      "cues": [
+        {
+          "text": "大家好，今天用两分多钟，从架构到代码拆解 AutoGame「游伴」。",
+          "startFrame": 0,
+          "endFrame": 195
+        },
+        {
+          "text": "它是一套面向 Windows 的游戏日常自动化系统，由三部分组成：",
+          "startFrame": 195,
+          "endFrame": 375
+        },
+        {
+          "text": "桌面端、PC 轻量后台 Agent，以及常驻局域网的 NAS 中枢和手机端 PWA。",
+          "startFrame": 375,
+          "endFrame": 570
+        }
+      ]
+    },
+    {
+      "id": "entry_and_deps",
+      "index": 2,
+      "title": "入口与依赖",
+      "subtitle": "统一路由与严格单向分层",
+      "audioFile": "audio/scene-02-entry_and_deps.mp3",
+      "audioDurationSeconds": 25.0,
+      "durationInFrames": 780,
+      "cues": [
+        {
+          "text": "整个 PC 端只有一个统一入口 main.py，通过启动参数路由到三种模式：",
+          "startFrame": 0,
+          "endFrame": 240
+        },
+        {
+          "text": "默认打开桌面窗口，--agent 启动后台常驻，-a 执行单次无界面自动化。",
+          "startFrame": 240,
+          "endFrame": 500
+        },
+        {
+          "text": "依赖严格保持单向，后台与自动化均延迟导入，绝不加载 pywebview。",
+          "startFrame": 500,
+          "endFrame": 750
+        }
+      ]
+    },
+    {
+      "id": "local_ipc",
+      "index": 3,
+      "title": "本机协同",
+      "subtitle": "桌面端与后台 Agent 的回环 IPC",
+      "audioFile": "audio/scene-03-local_ipc.mp3",
+      "audioDurationSeconds": 25.0,
+      "durationInFrames": 780,
+      "cues": [
+        {
+          "text": "桌面端和后台 Agent 之间，靠本机回环 IPC 协同工作。",
+          "startFrame": 0,
+          "endFrame": 170
+        },
+        {
+          "text": "Agent 监听本地随机端口，并将端口与 Token 写入 data/agent-ipc.json。",
+          "startFrame": 170,
+          "endFrame": 380
+        },
+        {
+          "text": "桌面端自动探测并复用 Agent 状态，关闭窗口不中断后台任务；",
+          "startFrame": 380,
+          "endFrame": 575
+        },
+        {
+          "text": "若 Agent 未运行，则自动回退到本地独立 TaskManager 模式。",
+          "startFrame": 575,
+          "endFrame": 750
+        }
+      ]
+    },
+    {
+      "id": "tasks_and_runtime",
+      "index": 4,
+      "title": "任务与底座",
+      "subtitle": "注册表、批量编排与 Runtime 能力",
+      "audioFile": "audio/scene-04-tasks_and_runtime.mp3",
+      "audioDurationSeconds": 28.0,
+      "durationInFrames": 870,
+      "cues": [
+        {
+          "text": "核心执行层由 registry.py 的 TaskDefinition 统一声明任务元信息与工厂。",
+          "startFrame": 0,
+          "endFrame": 215
+        },
+        {
+          "text": "三端共用 TaskManager 与 batch_executor，支持串行与并行偏移编排。",
+          "startFrame": 215,
+          "endFrame": 420
+        },
+        {
+          "text": "底层 runtime 包提供进程树清理、按字节偏移读完整日志与跨进程锁，",
+          "startFrame": 420,
+          "endFrame": 635
+        },
+        {
+          "text": "并内置 Windows Core Audio 运行期静音和可取消电源倒计时控制。",
+          "startFrame": 635,
+          "endFrame": 840
+        }
+      ]
+    },
+    {
+      "id": "nas_hub",
+      "index": 5,
+      "title": "NAS 中枢",
+      "subtitle": "零依赖中枢、配置影子与更新雷达",
+      "audioFile": "audio/scene-05-nas_hub.mp3",
+      "audioDurationSeconds": 29.0,
+      "durationInFrames": 900,
+      "cues": [
+        {
+          "text": "wol/ 是纯 Python 标准库编写的 NAS 中枢，默认监听端口 28864。",
+          "startFrame": 0,
+          "endFrame": 205
+        },
+        {
+          "text": "通过 WOL 魔术包唤醒 PC，结合 threading.Condition 长轮询秒级下发指令。",
+          "startFrame": 205,
+          "endFrame": 440
+        },
+        {
+          "text": "配置影子支持离线在手机修改 MAA / MaaEnd 参数，开机先备份再原子写回。",
+          "startFrame": 440,
+          "endFrame": 670
+        },
+        {
+          "text": "更新雷达定时巡检四方版本，遇到游戏大版本强更可自动归因或跳过。",
+          "startFrame": 670,
+          "endFrame": 870
+        }
+      ]
+    },
+    {
+      "id": "closing",
+      "index": 6,
+      "title": "全自动闭环",
+      "subtitle": "无人值守链路与可扩展性",
+      "audioFile": "audio/scene-06-closing.mp3",
+      "audioDurationSeconds": 20.0,
+      "durationInFrames": 630,
+      "cues": [
+        {
+          "text": "串起这些模块，便构成完整的无人值守全自动闭环：",
+          "startFrame": 0,
+          "endFrame": 175
+        },
+        {
+          "text": "定时或一键唤醒 → 应用离线补丁 → 静音清日常 → 推送战报 → 自动休眠关机。",
+          "startFrame": 175,
+          "endFrame": 415
+        },
+        {
+          "text": "分层克制、契约清晰，新增任务只需扩展适配器并注册。感谢观看！",
+          "startFrame": 415,
+          "endFrame": 600
+        }
+      ]
+    }
+  ]
+}

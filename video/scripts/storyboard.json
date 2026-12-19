@@ -1,0 +1,83 @@
+{
+  "fps": 30,
+  "voice": "zh-CN-YunxiNeural",
+  "rate": "+4%",
+  "scene_padding_seconds": 0.9,
+  "scenes": [
+    {
+      "id": "overview",
+      "index": 1,
+      "title": "三端全景",
+      "subtitle": "AutoGame（游伴）整体架构",
+      "narration": "大家好，今天用两分多钟，从架构到代码拆解 AutoGame「游伴」。它是一套面向 Windows 的游戏日常自动化系统，由三部分组成：桌面端、PC 轻量后台 Agent，以及常驻局域网的 NAS 中枢和手机端 PWA。",
+      "cues": [
+        "大家好，今天用两分多钟，从架构到代码拆解 AutoGame「游伴」。",
+        "它是一套面向 Windows 的游戏日常自动化系统，由三部分组成：",
+        "桌面端、PC 轻量后台 Agent，以及常驻局域网的 NAS 中枢和手机端 PWA。"
+      ]
+    },
+    {
+      "id": "entry_and_deps",
+      "index": 2,
+      "title": "入口与依赖",
+      "subtitle": "统一路由与严格单向分层",
+      "narration": "整个 PC 端只有一个统一入口 main.py，通过启动参数路由到三种模式：默认打开桌面窗口，加 --agent 启动无界面后台常驻进程，加 -a 执行单次无界面自动化。依赖关系严格保持单向，后台和自动化模式都会延迟导入，绝不加载 pywebview，保证轻量化。",
+      "cues": [
+        "整个 PC 端只有一个统一入口 main.py，通过启动参数路由到三种模式：",
+        "默认打开桌面窗口，--agent 启动后台常驻，-a 执行单次无界面自动化。",
+        "依赖严格保持单向，后台与自动化均延迟导入，绝不加载 pywebview。"
+      ]
+    },
+    {
+      "id": "local_ipc",
+      "index": 3,
+      "title": "本机协同",
+      "subtitle": "桌面端与后台 Agent 的回环 IPC",
+      "narration": "桌面端和后台 Agent 之间，靠本机回环 IPC 协同。后台 Agent 启动后会监听本地随机端口，把端口和随机 Token 写进 agent-ipc.json。桌面端打开时自动探测，连上后就退化为纯控制面板，关掉窗口也不会中断正在跑的日常脚本；如果 Agent 没开，则自动回退到独立模式。",
+      "cues": [
+        "桌面端和后台 Agent 之间，靠本机回环 IPC 协同工作。",
+        "Agent 监听本地随机端口，并将端口与 Token 写入 data/agent-ipc.json。",
+        "桌面端自动探测并复用 Agent 状态，关闭窗口不中断后台任务；",
+        "若 Agent 未运行，则自动回退到本地独立 TaskManager 模式。"
+      ]
+    },
+    {
+      "id": "tasks_and_runtime",
+      "index": 4,
+      "title": "任务与底座",
+      "subtitle": "注册表、批量编排与 Runtime 能力",
+      "narration": "再看核心执行层。所有任务都在 registry.py 里通过 TaskDefinition 统一声明，包括适配器工厂、每日额度和结束后的清理进程。桌面端、Agent 和自动化模式共用 TaskManager 和 batch_executor 完成串行或并行编排；底层由 runtime 包兜底，负责进程树清理、按字节偏移读完整日志、跨进程锁、运行期静音和自动电源控制。",
+      "cues": [
+        "核心执行层由 registry.py 的 TaskDefinition 统一声明任务元信息与工厂。",
+        "三端共用 TaskManager 与 batch_executor，支持串行与并行偏移编排。",
+        "底层 runtime 包提供进程树清理、按字节偏移读完整日志与跨进程锁，",
+        "并内置 Windows Core Audio 运行期静音和可取消电源倒计时控制。"
+      ]
+    },
+    {
+      "id": "nas_hub",
+      "index": 5,
+      "title": "NAS 中枢",
+      "subtitle": "零依赖中枢、配置影子与更新雷达",
+      "narration": "最核心的远控能力在 wol 目录，这是一个纯 Python 标准库编写的 NAS 中枢。它靠魔术包唤醒电脑，并用长轮询实时下发指令。更有意思的是配置影子和更新雷达：电脑关机时，你可以先在手机上改好游伴或 MAA、MaaEnd 的配置，等电脑唤醒后先做备份再原子写回；同时雷达定时巡检游戏大版本更新，遇到强更还能自动归因甚至跳过任务。",
+      "cues": [
+        "wol/ 是纯 Python 标准库编写的 NAS 中枢，默认监听端口 28864。",
+        "通过 WOL 魔术包唤醒 PC，结合 threading.Condition 长轮询秒级下发指令。",
+        "配置影子支持离线在手机修改 MAA / MaaEnd 参数，开机先备份再原子写回。",
+        "更新雷达定时巡检四方版本，遇到游戏大版本强更可自动归因或跳过。"
+      ]
+    },
+    {
+      "id": "closing",
+      "index": 6,
+      "title": "全自动闭环",
+      "subtitle": "无人值守链路与可扩展性",
+      "narration": "把这些模块串起来，就构成了一套完整的无人值守闭环：定时或手机一键唤醒、应用离线补丁、自动清日常、推战报，最后自动休眠或关机。代码分层克制、协议清晰，非常方便继续扩展新任务。以上就是 AutoGame 的架构全览。",
+      "cues": [
+        "串起这些模块，便构成完整的无人值守全自动闭环：",
+        "定时或一键唤醒 → 应用离线补丁 → 静音清日常 → 推送战报 → 自动休眠关机。",
+        "分层克制、契约清晰，新增任务只需扩展适配器并注册。感谢观看！"
+      ]
+    }
+  ]
+}
