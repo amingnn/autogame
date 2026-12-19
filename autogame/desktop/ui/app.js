@@ -55,7 +55,7 @@ let systemEditVersion = 0;
 let hubEditVersion = 0;
 let scheduleEditVersion = 0;
 const taskEditVersions = new Map();
-let completionActionBeforeOnce = null;
+let completionSettingsBeforeOnce = null;
 let currentConfigOptions = [];
 
 let draggedTaskName = null;
@@ -810,6 +810,27 @@ function resetServerKeyField(configured = Boolean(currentState?.system?.server_c
   button.innerHTML = ICONS.eye;
 }
 
+function readPostRunControls() {
+  return {
+    stop_processes_after_completion: document.getElementById("systemStopProcessesAfterCompletion").checked,
+    server_chan_enabled: document.getElementById("systemServerChanEnabled").checked,
+    completion_action: document.getElementById("systemCompletionAction").value,
+  };
+}
+
+function applyPostRunControls(values) {
+  if (!values) return;
+  document.getElementById("systemStopProcessesAfterCompletion").checked = Boolean(
+    values.stop_processes_after_completion ?? true,
+  );
+  document.getElementById("systemServerChanEnabled").checked = Boolean(
+    values.server_chan_enabled,
+  );
+  if (values.completion_action) {
+    document.getElementById("systemCompletionAction").value = values.completion_action;
+  }
+}
+
 function renderSystemConfig() {
   const system = currentState?.system;
   if (!system || settingsDirty) return;
@@ -817,15 +838,11 @@ function renderSystemConfig() {
   document.getElementById("systemTimeout").value = system.automation_timeout_minutes;
   document.getElementById("systemStartDelay").value = system.automation_start_delay_seconds;
   document.getElementById("systemTaskExecutionMode").value = system.task_execution_mode || "parallel";
-  document.getElementById("systemStopProcessesAfterCompletion").checked = Boolean(
-    system.stop_processes_after_completion ?? true,
-  );
   if (!document.getElementById("completionActionOnce").checked) {
-    document.getElementById("systemCompletionAction").value = system.completion_action;
+    applyPostRunControls(system);
   }
   document.getElementById("systemDelay").value = system.completion_action_delay_seconds;
   document.getElementById("systemMuteDuringAutomation").checked = system.mute_during_automation;
-  document.getElementById("systemServerChanEnabled").checked = system.server_chan_enabled;
   document.getElementById("systemSendKey").placeholder = system.server_chan_key_configured ? "已配置，留空保持原值" : "未配置";
   resetServerKeyField(system.server_chan_key_configured);
 }
@@ -846,7 +863,11 @@ async function saveSystemConfig() {
     server_chan_enabled: document.getElementById("systemServerChanEnabled").checked,
     config_revision: currentState.config_revision,
   };
-  if (document.getElementById("completionActionOnce").checked) delete patch.completion_action;
+  if (document.getElementById("completionActionOnce").checked) {
+    delete patch.stop_processes_after_completion;
+    delete patch.completion_action;
+    delete patch.server_chan_enabled;
+  }
   if (sendKey && document.getElementById("systemSendKey").dataset.masked !== "true") {
     patch.server_chan_key = sendKey;
   }
@@ -1088,8 +1109,13 @@ async function runAllTasks() {
       renderBatchButton();
       return;
     }
-    const completionAction = document.getElementById("systemCompletionAction").value;
-    const result = await callDesktop("run_all_tasks", completionAction);
+    const postRun = readPostRunControls();
+    const result = await callDesktop(
+      "run_all_tasks",
+      postRun.completion_action,
+      postRun.stop_processes_after_completion,
+      postRun.server_chan_enabled,
+    );
     if (!result.accepted) {
       batchRunActive = false;
       renderBatchButton();
@@ -1768,10 +1794,10 @@ document.getElementById("stopTargetProcessesButton").onclick = stopTargetProcess
 document.getElementById("cancelPowerActionButton").onclick = cancelPowerAction;
 document.getElementById("completionActionOnce").addEventListener("change", (event) => {
   if (event.target.checked) {
-    completionActionBeforeOnce = document.getElementById("systemCompletionAction").value;
-  } else if (completionActionBeforeOnce !== null) {
-    document.getElementById("systemCompletionAction").value = completionActionBeforeOnce;
-    completionActionBeforeOnce = null;
+    completionSettingsBeforeOnce = readPostRunControls();
+  } else if (completionSettingsBeforeOnce !== null) {
+    applyPostRunControls(completionSettingsBeforeOnce);
+    completionSettingsBeforeOnce = null;
   } else {
     renderSystemConfig();
   }
@@ -1779,12 +1805,14 @@ document.getElementById("completionActionOnce").addEventListener("change", (even
 
 document.querySelector(".task-global-config").addEventListener("input", (event) => {
   if (event.target.id === "completionActionOnce") return;
+  if (document.getElementById("completionActionOnce").checked) return;
   settingsDirty = true;
   systemEditVersion += 1;
   if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig);
 });
 document.querySelector(".task-global-config").addEventListener("change", (event) => {
   if (event.target.id === "completionActionOnce") return;
+  if (document.getElementById("completionActionOnce").checked) return;
   settingsDirty = true;
   systemEditVersion += 1;
   if (event.target.matches("input, select")) queueAutosave("system", saveSystemConfig, 0);

@@ -273,7 +273,8 @@ class HubApiTests(unittest.TestCase):
         self.assertEqual(polled_cmds[0]["request_id"], cmd_id)
         self.assertEqual(polled_cmds[0]["action"], "run_task")
         self.assertEqual(polled_cmds[0]["task_name"], "maa")
-        self.assertEqual(polled_cmds[0]["completion_action"], "sleep")
+        self.assertNotIn("completion_action", polled_cmds[0])
+        self.assertNotIn("stop_processes", polled_cmds[0])
 
         # 3. 回执 completed 后待执行队列清空
         code, ack = self._request(

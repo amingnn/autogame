@@ -59,7 +59,7 @@ _SENSITIVE_KEY_TOKENS: tuple[str, ...] = (
     "cdk",
 )
 
-_ENABLED_KEYS: tuple[str, ...] = ("Enable", "IsChecked", "Enabled")
+_ENABLED_KEYS: tuple[str, ...] = ("IsEnable", "IsEnabled", "Enable", "IsChecked", "Enabled")
 
 _TASK_TYPE_MAP: dict[str, tuple[str, str]] = {
     "StartUpTask": ("StartUp", "开始唤醒"),
@@ -158,7 +158,16 @@ def _normalize_task_type(raw_task: Mapping[str, Any]) -> tuple[str, str, bool]:
     if short in _TASK_TYPE_MAP:
         task_type, default_name = _TASK_TYPE_MAP[short]
         return task_type, default_name, True
-    fallback_type = short.removesuffix("Task") if short.endswith("Task") else (short or "Unknown")
+    task_type_field = str(raw_task.get("TaskType") or "").strip()
+    if task_type_field in _TASK_TYPE_MAP:
+        task_type, default_name = _TASK_TYPE_MAP[task_type_field]
+        return task_type, default_name, True
+    fallback_raw = short or task_type_field
+    fallback_type = (
+        fallback_raw.removesuffix("Task")
+        if fallback_raw.endswith("Task")
+        else (fallback_raw or "Unknown")
+    )
     return fallback_type, fallback_type, False
 
 
@@ -174,7 +183,7 @@ def _write_enabled(raw_task: dict[str, Any], value: bool) -> None:
         if key in raw_task:
             raw_task[key] = value
             return
-    raw_task["Enable"] = value
+    raw_task["IsEnable"] = value
 
 
 def _make_field(
@@ -515,7 +524,7 @@ def _build_task_fields(
     if not known_type:
         # 未知 $type 优雅降级：保留原始 JSON 不破坏，仅以只读方式展示安全标量字段。
         readonly_fields: list[dict[str, Any]] = []
-        skip_keys = {"$type", "Name", *_ENABLED_KEYS}
+        skip_keys = {"$type", "Name", "TaskType", *_ENABLED_KEYS}
         for key, value in raw_task.items():
             if key in skip_keys or _is_sensitive_key(key):
                 continue

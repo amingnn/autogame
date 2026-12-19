@@ -125,7 +125,7 @@ class FullNotificationOutputTests(unittest.TestCase):
         self.assertTrue(notification_payload["desp"].endswith("\n```"))
         self.assertIn("任务总结\n任务列表：", notification_payload["desp"])
         self.assertIn(
-            "- skyland_sign：完成（用时 0 分 1 秒）",
+            "- skyland_sign：完成（用时 1 秒）",
             notification_payload["desp"],
         )
         self.assertIn("请勿重复签到", notification_payload["desp"])
@@ -138,7 +138,7 @@ class FullNotificationOutputTests(unittest.TestCase):
             notification_payload["desp"],
         )
         self.assertIn(
-            "skyland_sign：完成 (0 分 1 秒)",
+            "skyland_sign：完成 (1 秒)",
             notification_payload["desp"],
         )
         self.assertIn("maa：完成 (10 分 50 秒)", notification_payload["desp"])
@@ -424,6 +424,18 @@ class FullNotificationOutputTests(unittest.TestCase):
                 border_style="bright_blue",
             )
         )
+
+    def test_format_duration_rolls_over_to_minutes_and_hours(self) -> None:
+        from autogame.report_builder import format_duration
+
+        self.assertEqual(format_duration(0), "0 秒")
+        self.assertEqual(format_duration(1.2, precise_seconds=True), "1.2 秒")
+        self.assertEqual(format_duration(45), "45 秒")
+        self.assertEqual(format_duration(60), "1 分 0 秒")
+        self.assertEqual(format_duration(125), "2 分 5 秒")
+        self.assertEqual(format_duration(3600), "1 小时 0 分 0 秒")
+        self.assertEqual(format_duration(3725), "1 小时 2 分 5 秒")
+        self.assertEqual(format_duration(3725.4, precise_seconds=True), "1 小时 2 分 5 秒")
 
 
 if __name__ == "__main__":

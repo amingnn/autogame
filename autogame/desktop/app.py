@@ -217,6 +217,8 @@ class DesktopBackend:
         completion_action: str | None = None,
         task_names: list[str] | None = None,
         allow_over_quota: bool = False,
+        stop_processes: bool | None = None,
+        server_chan_enabled: bool | None = None,
     ) -> bool:
         """在后台循环中启动桌面任务，不阻塞页面调用。"""
 
@@ -256,6 +258,8 @@ class DesktopBackend:
                     completion_action,
                     task_names,
                     allow_over_quota,
+                    stop_processes=stop_processes,
+                    server_chan_enabled=server_chan_enabled,
                 ),
                 name="autogame-desktop-batch",
             )
@@ -333,13 +337,17 @@ class DesktopBackend:
         completion_action: str | None,
         task_names: list[str] | None,
         allow_over_quota: bool,
+        *,
+        stop_processes: bool | None = None,
+        server_chan_enabled: bool | None = None,
     ) -> None:
         """协调一轮桌面任务的静音、等待和完成后动作。"""
 
         manager = self.manager
         config = manager.config
         schedule_file = config.paths.schedule_file
-        requested = set(task_names) if task_names is not None else None
+        is_single_task = task_names is not None
+        requested = set(task_names) if is_single_task else None
         targets = [
             name
             for name in config.ordered_task_names
@@ -353,16 +361,30 @@ class DesktopBackend:
             mlog.info("桌面批量运行没有剩余次数可执行的任务")
             return
 
-        action = completion_action or config.system.completion_action
+        action = "none" if is_single_task else (completion_action or config.system.completion_action)
+        should_stop_processes = (
+            False
+            if is_single_task
+            else (
+                bool(stop_processes)
+                if stop_processes is not None
+                else config.system.stop_processes_after_completion
+            )
+        )
+        effective_server_chan = (
+            False
+            if is_single_task
+            else (
+                bool(server_chan_enabled)
+                if server_chan_enabled is not None
+                else config.system.server_chan_enabled
+            )
+        )
         if self._power_cancel_event is None:
             self._power_cancel_event = asyncio.Event()
-        self._batch_planned_power_action = action if task_names is None else "none"
+        self._batch_planned_power_action = action
         send_key = config.system.server_chan_key_value
-        should_send_server_chan = (
-            task_names is None
-            and config.system.server_chan_enabled
-            and bool(send_key)
-        )
+        should_send_server_chan = effective_server_chan and bool(send_key)
         if should_send_server_chan:
             clear_report()
         mute_controller = RuntimeMuteController()
@@ -410,9 +432,9 @@ class DesktopBackend:
                 )
             return
 
-        if task_names is not None:
+        if is_single_task:
             return
-        if config.system.stop_processes_after_completion:
+        if should_stop_processes:
             await asyncio.to_thread(stop_completion_processes)
         if self._batch_cancel_requested.is_set():
             mlog.info("桌面批量运行已停止，跳过剩余完成后动作")
@@ -438,16 +460,13 @@ class DesktopBackend:
                     int(time.monotonic() - started_at),
                     timed_out=timed_out,
                     completion_action=action,
+                    completion_action_enabled=(should_stop_processes or action != "none"),
                     started_at=batch_started_at,
                     finished_at=batch_finished_at,
                 )
             )
             await asyncio.to_thread(push_wechat, send_key)
-        elif (
-            task_names is None
-            and config.system.server_chan_enabled
-            and not send_key
-        ):
+        elif effective_server_chan and not send_key:
             mlog.warning("已启用 Server 酱通知，但未配置推送 Key")
         if self._batch_cancel_requested.is_set() or self._power_cancel_requested.is_set():
             mlog.info("电源动作已被用户取消，跳过执行")

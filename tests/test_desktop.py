@@ -604,3 +604,76 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("hubSkipOnMajorGameUpdate", html)
         self.assertIn("update_hub_config", js)
         self.assertIn("set_agent_startup", js)
+        self.assertIn("仅本次批量运行使用当前完成后设置，不覆盖默认配置", html)
+        self.assertIn("completionSettingsBeforeOnce", js)
+        self.assertIn("delete patch.stop_processes_after_completion", js)
+        self.assertIn("delete patch.server_chan_enabled", js)
+
+    def test_single_task_skips_completion_actions_and_once_overrides_all_post_run(self) -> None:
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+
+        from autogame.config import AppPaths, Config, SystemConfig, TaskConfig
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = Config(
+                paths=AppPaths(root=root),
+                system=SystemConfig(
+                    stop_processes_after_completion=True,
+                    completion_action="shutdown",
+                    completion_action_delay_seconds=5,
+                    server_chan_enabled=True,
+                    server_chan_key="SCT_TEST_KEY",
+                    mute_during_automation=False,
+                ),
+                tasks={
+                    "maa": TaskConfig(enabled=True, daily_success_limit=2),
+                },
+            )
+            backend = DesktopBackend(config)
+
+            async def _fake_execute_batch(*_args, **_kwargs) -> bool:
+                return False
+
+            # 1) 单任务启动：即使显式传入完成后动作，也不触发停止进程 / Server 酱 / 电源动作
+            with (
+                patch("autogame.desktop.app.execute_task_batch", side_effect=_fake_execute_batch),
+                patch("autogame.desktop.app.stop_completion_processes") as mock_stop_procs,
+                patch("autogame.desktop.app.push_wechat") as mock_push,
+                patch.object(backend._power, "execute", new=AsyncMock(return_value=True)) as mock_power,
+                patch("autogame.desktop.app.notify_wol_event_safely"),
+            ):
+                asyncio.run(
+                    backend._run_batch(
+                        completion_action="shutdown",
+                        task_names=["maa"],
+                        allow_over_quota=True,
+                        stop_processes=True,
+                        server_chan_enabled=True,
+                    )
+                )
+                mock_stop_procs.assert_not_called()
+                mock_push.assert_not_called()
+                mock_power.assert_not_awaited()
+
+            # 2) 批量启动（仅本次覆盖关闭全部完成后动作）：不停止进程、不发 Server 酱、不执行电源动作
+            with (
+                patch("autogame.desktop.app.execute_task_batch", side_effect=_fake_execute_batch),
+                patch("autogame.desktop.app.stop_completion_processes") as mock_stop_procs,
+                patch("autogame.desktop.app.push_wechat") as mock_push,
+                patch.object(backend._power, "execute", new=AsyncMock(return_value=True)) as mock_power,
+                patch("autogame.desktop.app.notify_wol_event_safely"),
+            ):
+                asyncio.run(
+                    backend._run_batch(
+                        completion_action="none",
+                        task_names=None,
+                        allow_over_quota=False,
+                        stop_processes=False,
+                        server_chan_enabled=False,
+                    )
+                )
+                mock_stop_procs.assert_not_called()
+                mock_push.assert_not_called()
+                mock_power.assert_not_awaited()

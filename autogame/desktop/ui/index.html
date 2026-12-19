@@ -105,12 +105,13 @@
                       <option value="hibernate">休眠</option>
                       <option value="shutdown">关机</option>
                     </select>
-                    <label class="modifier-chip" data-tooltip="仅本次批量运行使用该电源动作，不覆盖默认配置">
-                      <input id="completionActionOnce" type="checkbox" />
-                      <span>仅本次</span>
-                    </label>
                   </div>
                 </div>
+
+                <label class="modifier-chip post-run-once" data-tooltip="仅本次批量运行使用当前完成后设置，不覆盖默认配置">
+                  <input id="completionActionOnce" type="checkbox" />
+                  <span>仅本次</span>
+                </label>
               </div>
             </div>
 

@@ -696,6 +696,9 @@ class WolService:
                 raise ValueError("尚未配置目标 MAC 地址，请先在配置中填写 MAC 地址")
 
         action = "run_task" if task_name else "run_all"
+        if action == "run_task":
+            completion_action = None
+            stop_processes = None
         command = self.shadow_store.enqueue_command(
             action=action,
             now=current,
@@ -752,6 +755,10 @@ class WolService:
         default_ttl = 60 if action == "capture_screenshot" else 300
         ttl_seconds = parse_int(payload.get("ttl_seconds", default_ttl), "指令有效期", 5, 86400)
 
+        if action == "run_task":
+            completion_action = None
+            completion_action_once = None
+            stop_processes = None
         extra_payload = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
         current = self.now()
         command = self.shadow_store.enqueue_command(
@@ -1361,7 +1368,17 @@ class WolService:
                 if probe.get("online"):
                     elapsed = max(1, int(round(time.monotonic() - started)))
                     method = str(probe.get("method") or "探测")
-                    detail = f"已确认唤醒上线（{method}，用时 {elapsed} 秒）"
+                    if elapsed < 60:
+                        elapsed_text = f"{elapsed} 秒"
+                    else:
+                        hours, rem = divmod(elapsed, 3600)
+                        minutes, secs = divmod(rem, 60)
+                        elapsed_text = (
+                            f"{hours} 小时 {minutes} 分 {secs} 秒"
+                            if hours > 0
+                            else f"{minutes} 分 {secs} 秒"
+                        )
+                    detail = f"已确认唤醒上线（{method}，用时 {elapsed_text}）"
                     self._set_device_state(
                         "online",
                         detail,

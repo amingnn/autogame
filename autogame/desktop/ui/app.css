@@ -526,6 +526,12 @@ select {
   flex-wrap: wrap;
   gap: 10px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.post-run-once {
+  margin-left: auto;
+  flex: 0 0 auto;
 }
 
 .post-run-step {

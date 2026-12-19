@@ -11,6 +11,7 @@ from autogame.config_store import ConfigStore
 from autogame.logger import configure_logging, get_task_logger, mlog
 from autogame.models import TaskRuntime, TaskState, format_datetime
 from autogame.registry import get_task_definition
+from autogame.report_builder import format_duration
 from autogame.runtime.execution_lock import ExecutionLease, ExecutionLock
 from autogame.runtime.state_store import StateStore
 from autogame.task_policy import (
@@ -502,7 +503,8 @@ class TaskManager:
             runtime.last_error = None
             self._set_runtime_state(task_name, "completed")
             get_task_logger(task_name).info(
-                "任务完成，耗时 {:.1f} 秒", runtime.elapsed_seconds() or 0
+                "任务完成，耗时 {}",
+                format_duration(runtime.elapsed_seconds() or 0, precise_seconds=True),
             )
         else:
             runtime.last_error = error or runtime.last_error or "任务执行失败"

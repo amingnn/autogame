@@ -37,11 +37,19 @@ _CONFIDENCE_LABELS: dict[str, str] = {
 _ERROR_LINE_PATTERN = re.compile(r"^(?:(?:\[\d{2}:\d{2}\]|\d{2}:\d{2})\s+)?\[ERR\]")
 
 
-def format_duration(seconds: float | int) -> str:
-    """把秒数转换为便于阅读的分钟和秒。"""
+def format_duration(seconds: float | int, *, precise_seconds: bool = False) -> str:
+    """把秒数转换为便于阅读的时、分、秒。"""
 
-    rounded_seconds = max(0, int(round(seconds)))
-    minutes, remaining_seconds = divmod(rounded_seconds, 60)
+    clamped = max(0.0, float(seconds))
+    rounded_seconds = max(0, int(round(clamped)))
+    if rounded_seconds < 60:
+        if precise_seconds:
+            return f"{clamped:.1f} 秒"
+        return f"{rounded_seconds} 秒"
+    hours, rem = divmod(rounded_seconds, 3600)
+    minutes, remaining_seconds = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours} 小时 {minutes} 分 {remaining_seconds} 秒"
     return f"{minutes} 分 {remaining_seconds} 秒"
 
 

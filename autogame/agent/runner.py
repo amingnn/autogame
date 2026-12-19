@@ -780,9 +780,11 @@ class AgentRunner:
                 await self.flush_pending_config()
                 comp_action = field("completion_action")
                 stop_procs = field("stop_processes")
+                server_chan = field("server_chan_enabled")
                 started = await self.start_batch(
                     completion_action=str(comp_action) if comp_action is not None else None,
                     stop_processes=bool(stop_procs) if stop_procs is not None else None,
+                    server_chan_enabled=bool(server_chan) if server_chan is not None else None,
                     request_id=request_id or None,
                 )
                 status = "accepted" if started["accepted"] else "completed"
@@ -800,6 +802,8 @@ class AgentRunner:
                 allow_over_quota = bool(field("allow_over_quota", False))
                 started = await self.start_batch(
                     completion_action="none",
+                    stop_processes=False,
+                    server_chan_enabled=False,
                     task_names=[task_name],
                     allow_over_quota=allow_over_quota,
                     request_id=request_id or None,
@@ -976,6 +980,7 @@ class AgentRunner:
         *,
         completion_action: str | None = None,
         stop_processes: bool | None = None,
+        server_chan_enabled: bool | None = None,
         task_names: list[str] | None = None,
         allow_over_quota: bool = False,
         request_id: str | None = None,
@@ -1042,6 +1047,7 @@ class AgentRunner:
                 skipped_results=skipped_results,
                 completion_action=completion_action,
                 stop_processes=stop_processes,
+                server_chan_enabled=server_chan_enabled,
                 is_single_task=task_names is not None,
                 allow_over_quota=allow_over_quota,
                 update_radar=radar,
@@ -1076,6 +1082,7 @@ class AgentRunner:
         skipped_results: list[dict[str, object]],
         completion_action: str | None,
         stop_processes: bool | None,
+        server_chan_enabled: bool | None,
         is_single_task: bool,
         allow_over_quota: bool,
         update_radar: Mapping[str, Any] | None,
@@ -1083,26 +1090,32 @@ class AgentRunner:
     ) -> None:
         manager = self.manager
         config = manager.config
-        action = (
-            completion_action
-            if completion_action is not None
-            else ("none" if is_single_task else config.system.completion_action)
-        )
-        should_stop_processes = (
-            bool(stop_processes)
-            if stop_processes is not None
-            else (False if is_single_task else config.system.stop_processes_after_completion)
-        )
-        self._batch_planned_power_action = action if not is_single_task else "none"
+        if is_single_task:
+            action = "none"
+            should_stop_processes = False
+            effective_server_chan = False
+        else:
+            action = (
+                completion_action
+                if completion_action is not None
+                else config.system.completion_action
+            )
+            should_stop_processes = (
+                bool(stop_processes)
+                if stop_processes is not None
+                else config.system.stop_processes_after_completion
+            )
+            effective_server_chan = (
+                bool(server_chan_enabled)
+                if server_chan_enabled is not None
+                else config.system.server_chan_enabled
+            )
+        self._batch_planned_power_action = action
         if self._power_cancel_event is None:
             self._power_cancel_event = asyncio.Event()
 
         send_key = config.system.server_chan_key_value
-        should_send_server_chan = (
-            not is_single_task
-            and config.system.server_chan_enabled
-            and bool(send_key)
-        )
+        should_send_server_chan = effective_server_chan and bool(send_key)
         clear_report()
         mute_controller = RuntimeMuteController()
         started_mono = time.monotonic()
@@ -1380,9 +1393,11 @@ class AgentRunner:
             if method == "POST" and path == "/ipc/run-all":
                 comp = body.get("completion_action")
                 stop_procs = body.get("stop_processes")
+                server_chan = body.get("server_chan_enabled")
                 return await self.start_batch(
                     completion_action=str(comp) if comp else None,
                     stop_processes=bool(stop_procs) if stop_procs is not None else None,
+                    server_chan_enabled=bool(server_chan) if server_chan is not None else None,
                 )
             if method == "POST" and path == "/ipc/run-task":
                 task_name = str(body.get("task_name") or "").strip()
@@ -1390,6 +1405,8 @@ class AgentRunner:
                     return {"ok": False, "error": "缺少 task_name"}
                 return await self.start_batch(
                     completion_action="none",
+                    stop_processes=False,
+                    server_chan_enabled=False,
                     task_names=[task_name],
                     allow_over_quota=bool(body.get("allow_over_quota", False)),
                 )

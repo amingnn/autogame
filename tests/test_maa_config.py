@@ -412,6 +412,59 @@ class MaaConfigTests(unittest.TestCase):
             self.assertEqual(switched["active_profile"], "ActivityAlt")
             self.assertEqual(switched["client_type"], "Bilibili")
 
+    def test_is_enable_key_for_real_maa_gui_new_json(self) -> None:
+        """真实 MAA gui.new.json 使用 IsEnable 表示任务开关，禁用项（如 1-7）必须读为 False 且原地写回 IsEnable。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            exe = root / "MAA.exe"
+            exe.write_bytes(b"fake")
+            cfg_path = root / "config" / "gui.new.json"
+            cfg_path.parent.mkdir(parents=True)
+            sample = {
+                "Current": "Default",
+                "Update": {"Name": "v6.23.4"},
+                "Configurations": {
+                    "Default": {
+                        "TaskQueue": [
+                            {
+                                "$type": "FightTask",
+                                "TaskType": "Fight",
+                                "Name": "1-7",
+                                "IsEnable": False,
+                                "StagePlan": ["1-7"],
+                            },
+                            {
+                                "$type": "StartUpTask",
+                                "TaskType": "StartUp",
+                                "Name": "开始唤醒",
+                                "IsEnable": True,
+                            },
+                        ]
+                    }
+                },
+            }
+            cfg_path.write_text(json.dumps(sample, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            view = load_maa_config_view(exe)
+            by_name = {item["name"]: item for item in view["tasks"]}
+            self.assertFalse(by_name["1-7"]["enabled"])
+            self.assertTrue(by_name["开始唤醒"]["enabled"])
+
+            updated = apply_maa_config_patch(
+                exe,
+                {"tasks": [{"id": by_name["1-7"]["id"], "enabled": True}]},
+                base_revision=view["revision"],
+                is_running_fn=lambda: False,
+            )
+            updated_by_name = {item["name"]: item for item in updated["tasks"]}
+            self.assertTrue(updated_by_name["1-7"]["enabled"])
+
+            disk = json.loads(cfg_path.read_text(encoding="utf-8"))
+            task_raw = disk["Configurations"]["Default"]["TaskQueue"][0]
+            self.assertTrue(task_raw["IsEnable"])
+            self.assertNotIn("Enable", task_raw)
+
 
 if __name__ == "__main__":
     unittest.main()

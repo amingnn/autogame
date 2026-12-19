@@ -497,6 +497,13 @@ def _resolve_active_instance(
     return instances[0]
 
 
+def _read_maaend_task_enabled(raw_task: Mapping[str, Any], controller_name: str) -> bool:
+    ebc = raw_task.get("enabledByController")
+    if controller_name and isinstance(ebc, Mapping) and controller_name in ebc:
+        return bool(ebc[controller_name])
+    return bool(raw_task.get("enabled", False))
+
+
 def load_maaend_config_view(
     script_path_or_config: str | Path | None,
     *,
@@ -549,6 +556,7 @@ def load_maaend_config_view(
     active_inst = _resolve_active_instance(data, instances, requested_profile=profile_id)
     active_profile = str(active_inst.get("id") or "") if active_inst else ""
     client_type = str(active_inst.get("resourceName") or "").strip() if active_inst else ""
+    controller_name = str(active_inst.get("controllerName") or "").strip() if active_inst else ""
 
     task_defs: dict[str, dict[str, Any]] = meta.get("tasks", {})
     option_defs: dict[str, dict[str, Any]] = meta.get("options", {})
@@ -596,7 +604,7 @@ def load_maaend_config_view(
                     "task_type": task_name,
                     "name": display_name,
                     "default_name": display_name,
-                    "enabled": bool(raw_task.get("enabled", False)),
+                    "enabled": _read_maaend_task_enabled(raw_task, controller_name),
                     "category": category,
                     "summary": _summarize_maaend_task(task_name, category, fields),
                     "editable": True,

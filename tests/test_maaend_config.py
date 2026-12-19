@@ -318,6 +318,22 @@ class MaaEndConfigTests(unittest.TestCase):
                     is_running_fn=lambda: False,
                 )
 
+    def test_enabled_by_controller_takes_precedence_over_top_level_enabled(self) -> None:
+        """当前实例 controllerName 在 enabledByController 中有配置时，视图应优先读取对应控制器的开关状态。"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            exe = _prepare_maaend_dir(Path(directory))
+            cfg_path = Path(directory) / "config" / "mxu-MaaEnd.json"
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            # 顶层 enabled=True，但当前控制器 Win32 下为 False
+            data["instances"][0]["tasks"][1]["enabled"] = True
+            data["instances"][0]["tasks"][1]["enabledByController"] = {"Win32": False}
+            cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            view = load_maaend_config_view(exe)
+            by_id = {item["id"]: item for item in view["tasks"]}
+            self.assertFalse(by_id["t-friends"]["enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

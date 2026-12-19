@@ -111,12 +111,15 @@ class LocalIpcClient:
         *,
         completion_action: str | None = None,
         stop_processes: bool | None = None,
+        server_chan_enabled: bool | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {}
         if completion_action is not None:
             payload["completion_action"] = completion_action
         if stop_processes is not None:
             payload["stop_processes"] = stop_processes
+        if server_chan_enabled is not None:
+            payload["server_chan_enabled"] = server_chan_enabled
         return self.request("POST", "/ipc/run-all", payload)
 
     def run_task(self, task_name: str, *, allow_over_quota: bool = False) -> dict[str, Any]:

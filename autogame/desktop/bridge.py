@@ -635,6 +635,8 @@ class DesktopBridge:
                 "none",
                 task_names=[task_name],
                 allow_over_quota=bool(allow_over_quota),
+                stop_processes=False,
+                server_chan_enabled=False,
             )
             return {
                 "ok": True,
@@ -644,18 +646,32 @@ class DesktopBridge:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def run_all_tasks(self, completion_action: str = "") -> dict[str, object]:
+    def run_all_tasks(
+        self,
+        completion_action: str = "",
+        stop_processes: bool | None = None,
+        server_chan_enabled: bool | None = None,
+    ) -> dict[str, object]:
         """启动批量任务并应用本次完成后动作；后台 Agent 存活时经本机 IPC 转发。"""
 
         try:
             action = str(completion_action or "")
             if action and action not in {"none", "sleep", "hibernate", "shutdown"}:
                 raise ValueError("无效的完成后动作")
+            stop_procs = bool(stop_processes) if stop_processes is not None else None
+            server_chan = (
+                bool(server_chan_enabled) if server_chan_enabled is not None else None
+            )
             client = self._ipc_client()
             if client is not None and client.ipc_file.is_file():
+                ipc_payload: dict[str, Any] = {"completion_action": action or None}
+                if stop_procs is not None:
+                    ipc_payload["stop_processes"] = stop_procs
+                if server_chan is not None:
+                    ipc_payload["server_chan_enabled"] = server_chan
                 ipc_resp = client.post_action(
                     "/ipc/run-all",
-                    {"completion_action": action or None},
+                    ipc_payload,
                 )
                 if ipc_resp is not None:
                     self._set_backend_agent_attached(True)
@@ -674,7 +690,11 @@ class DesktopBridge:
                     "accepted": False,
                     "message": "今日没有剩余次数可运行",
                 }
-            accepted = self._backend.start_batch(action or None)
+            accepted = self._backend.start_batch(
+                action or None,
+                stop_processes=stop_procs,
+                server_chan_enabled=server_chan,
+            )
             return {
                 "ok": True,
                 "accepted": accepted,
