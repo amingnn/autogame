@@ -35,16 +35,24 @@ export const CanvasShell: React.FC<CanvasShellProps> = ({
   const activeCue = scene.cues.find(
     (cue) => frame >= cue.startFrame && frame <= cue.endFrame,
   );
+  const cueOpacity = activeCue
+    ? interpolate(
+        frame - activeCue.startFrame,
+        [0, 6],
+        [0, 1],
+        { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+      )
+    : 0;
 
   return (
     <AbsoluteFill
       style={{
         backgroundColor: COLORS.bgDeep,
         backgroundImage: `
-          radial-gradient(circle at 18% 12%, ${accentColor}1f 0%, transparent 45%),
-          radial-gradient(circle at 86% 84%, rgba(56, 189, 248, 0.12) 0%, transparent 42%),
-          linear-gradient(to right, rgba(148, 163, 184, 0.05) 1px, transparent 1px),
-          linear-gradient(to bottom, rgba(148, 163, 184, 0.05) 1px, transparent 1px)
+          radial-gradient(circle at 18% 12%, ${accentColor}22 0%, transparent 45%),
+          radial-gradient(circle at 86% 84%, rgba(56, 189, 248, 0.13) 0%, transparent 42%),
+          linear-gradient(to right, rgba(148, 163, 184, 0.045) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(148, 163, 184, 0.045) 1px, transparent 1px)
         `,
         backgroundSize: "100% 100%, 100% 100%, 48px 48px, 48px 48px",
         fontFamily: FONTS.sans,
@@ -52,11 +60,11 @@ export const CanvasShell: React.FC<CanvasShellProps> = ({
         opacity: fadeOut,
       }}
     >
-      {/* 顶部章节进度条 */}
+      {/* 顶部精简章节导航 */}
       <div
         style={{
           position: "absolute",
-          top: 32,
+          top: 30,
           left: 64,
           right: 64,
           display: "flex",
@@ -78,17 +86,18 @@ export const CanvasShell: React.FC<CanvasShellProps> = ({
           <span
             style={{
               fontFamily: FONTS.mono,
-              fontSize: 18,
+              fontSize: 17,
               fontWeight: 700,
               letterSpacing: "0.08em",
               color: COLORS.textSecondary,
             }}
           >
-            AUTOGAME · ARCHITECTURE
+            AUTOGAME · 架构解析
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        {/* 9 幕紧凑进度条：仅当前幕展开显示标题 */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {allScenes.map((item) => {
             const isActive = item.id === scene.id;
             const isPast = item.index < scene.index;
@@ -98,12 +107,15 @@ export const CanvasShell: React.FC<CanvasShellProps> = ({
                 style={{
                   display: "flex",
                   alignItems: "center",
-                  gap: 8,
-                  padding: "6px 14px",
+                  gap: isActive ? 8 : 0,
+                  height: 30,
+                  padding: isActive ? "0 14px" : "0 10px",
                   borderRadius: 999,
                   backgroundColor: isActive
                     ? `${accentColor}26`
-                    : "rgba(15, 23, 42, 0.72)",
+                    : isPast
+                      ? "rgba(148, 163, 184, 0.16)"
+                      : "rgba(15, 23, 42, 0.72)",
                   border: `1px solid ${
                     isActive
                       ? accentColor
@@ -116,7 +128,7 @@ export const CanvasShell: React.FC<CanvasShellProps> = ({
                 <span
                   style={{
                     fontFamily: FONTS.mono,
-                    fontSize: 13,
+                    fontSize: 12.5,
                     fontWeight: 700,
                     color: isActive
                       ? accentColor
@@ -125,17 +137,20 @@ export const CanvasShell: React.FC<CanvasShellProps> = ({
                         : COLORS.textMuted,
                   }}
                 >
-                  0{item.index}
+                  {String(item.index).padStart(2, "0")}
                 </span>
-                <span
-                  style={{
-                    fontSize: 14,
-                    fontWeight: isActive ? 700 : 500,
-                    color: isActive ? COLORS.textPrimary : COLORS.textMuted,
-                  }}
-                >
-                  {item.title}
-                </span>
+                {isActive ? (
+                  <span
+                    style={{
+                      fontSize: 14,
+                      fontWeight: 700,
+                      color: COLORS.textPrimary,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {item.title}
+                  </span>
+                ) : null}
               </div>
             );
           })}
@@ -146,25 +161,25 @@ export const CanvasShell: React.FC<CanvasShellProps> = ({
       <div
         style={{
           position: "absolute",
-          top: 96,
+          top: 86,
           left: 64,
           right: 64,
           display: "flex",
           alignItems: "baseline",
-          gap: 20,
-          transform: `translateY(${interpolate(headerEnter, [0, 1], [16, 0])}px)`,
+          gap: 18,
+          transform: `translateY(${interpolate(headerEnter, [0, 1], [14, 0])}px)`,
           opacity: headerEnter,
         }}
       >
         <span
           style={{
             fontFamily: FONTS.mono,
-            fontSize: 24,
+            fontSize: 23,
             fontWeight: 700,
             color: accentColor,
           }}
         >
-          0{scene.index} / 0{allScenes.length}
+          {String(scene.index).padStart(2, "0")} / {String(allScenes.length).padStart(2, "0")}
         </span>
         <h1
           style={{
@@ -192,40 +207,43 @@ export const CanvasShell: React.FC<CanvasShellProps> = ({
       <div
         style={{
           position: "absolute",
-          top: 168,
+          top: 162,
           left: 64,
           right: 64,
-          bottom: 136,
+          bottom: 128,
         }}
       >
         {children}
       </div>
 
-      {/* 底部字幕条 */}
+      {/* 底部单行字幕条 */}
       {activeCue ? (
         <div
           style={{
             position: "absolute",
-            left: 120,
-            right: 120,
-            bottom: 34,
+            left: 80,
+            right: 80,
+            bottom: 32,
             display: "flex",
             justifyContent: "center",
             pointerEvents: "none",
+            opacity: cueOpacity,
           }}
         >
           <div
             style={{
-              backgroundColor: "rgba(7, 13, 25, 0.86)",
-              border: `1px solid ${COLORS.borderSubtle}`,
+              backgroundColor: "rgba(7, 13, 25, 0.9)",
+              border: `1px solid ${accentColor}44`,
               borderRadius: 14,
-              padding: "14px 28px",
-              fontSize: 26,
-              lineHeight: 1.45,
+              padding: "13px 30px",
+              fontSize: 27,
+              fontWeight: 500,
+              lineHeight: 1.4,
               color: COLORS.textPrimary,
               textAlign: "center",
-              boxShadow: "0 10px 30px rgba(0, 0, 0, 0.45)",
-              maxWidth: 1520,
+              boxShadow: "0 12px 32px rgba(0, 0, 0, 0.5)",
+              whiteSpace: "nowrap",
+              maxWidth: 1680,
             }}
           >
             {activeCue.text}

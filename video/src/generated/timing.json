@@ -4,58 +4,271 @@
   "height": 1080,
   "hasAudio": false,
   "voice": "zh-CN-YunxiNeural",
-  "totalDurationInFrames": 4560,
-  "totalDurationSeconds": 152.0,
+  "rate": "-8%",
+  "totalDurationInFrames": 17297,
+  "totalDurationSeconds": 576.57,
   "scenes": [
     {
       "id": "overview",
       "index": 1,
       "title": "三端全景",
-      "subtitle": "AutoGame（游伴）整体架构",
-      "audioFile": "audio/scene-01-overview.mp3",
-      "audioDurationSeconds": 19.0,
-      "durationInFrames": 600,
+      "subtitle": "从手机一键点击，到电脑自动清日常",
+      "audioDurationSeconds": 51.72,
+      "durationInFrames": 1626,
+      "beats": [
+        {
+          "id": "pain_point",
+          "step": 0,
+          "audioFile": "audio/scene-01-overview-01.mp3",
+          "audioDurationSeconds": 14.544,
+          "startFrame": 10,
+          "endFrame": 447,
+          "cues": [
+            {
+              "text": "每天手点签到、开 MAA 和 MaaEnd 清日常，既重复又琐碎。",
+              "startFrame": 10,
+              "endFrame": 163
+            },
+            {
+              "text": "人不在电脑前时，也没办法随时触发任务。",
+              "startFrame": 163,
+              "endFrame": 302
+            },
+            {
+              "text": "AutoGame「游伴」，就是把整条链路彻底自动化。",
+              "startFrame": 302,
+              "endFrame": 446
+            }
+          ]
+        },
+        {
+          "id": "phone_to_nas",
+          "step": 1,
+          "audioFile": "audio/scene-01-overview-02.mp3",
+          "audioDurationSeconds": 20.664,
+          "startFrame": 463,
+          "endFrame": 1083,
+          "cues": [
+            {
+              "text": "你在手机 PWA 点一下「一键唤醒并运行」。",
+              "startFrame": 463,
+              "endFrame": 644
+            },
+            {
+              "text": "指令先到达常驻局域网的 NAS 中枢（端口 28864）。",
+              "startFrame": 645,
+              "endFrame": 846
+            },
+            {
+              "text": "中枢纯 Python 标准库零依赖，立刻准备唤醒电脑。",
+              "startFrame": 846,
+              "endFrame": 1083
+            }
+          ]
+        },
+        {
+          "id": "pc_and_desktop",
+          "step": 2,
+          "audioFile": "audio/scene-01-overview-03.mp3",
+          "audioDurationSeconds": 16.512,
+          "startFrame": 1100,
+          "endFrame": 1595,
+          "cues": [
+            {
+              "text": "电脑亮屏后，轻量后台 Agent 静默上线清日常。",
+              "startFrame": 1100,
+              "endFrame": 1266
+            },
+            {
+              "text": "执行进度与按需截图，会实时回传到手机端。",
+              "startFrame": 1266,
+              "endFrame": 1418
+            },
+            {
+              "text": "坐在电脑前打开「游伴」桌面端，也能随时接管。",
+              "startFrame": 1419,
+              "endFrame": 1595
+            }
+          ]
+        }
+      ],
       "cues": [
         {
-          "text": "大家好，今天用两分多钟，从架构到代码拆解 AutoGame「游伴」。",
-          "startFrame": 0,
-          "endFrame": 195
+          "text": "每天手点签到、开 MAA 和 MaaEnd 清日常，既重复又琐碎。",
+          "startFrame": 10,
+          "endFrame": 163
         },
         {
-          "text": "它是一套面向 Windows 的游戏日常自动化系统，由三部分组成：",
-          "startFrame": 195,
-          "endFrame": 375
+          "text": "人不在电脑前时，也没办法随时触发任务。",
+          "startFrame": 163,
+          "endFrame": 302
         },
         {
-          "text": "桌面端、PC 轻量后台 Agent，以及常驻局域网的 NAS 中枢和手机端 PWA。",
-          "startFrame": 375,
-          "endFrame": 570
+          "text": "AutoGame「游伴」，就是把整条链路彻底自动化。",
+          "startFrame": 302,
+          "endFrame": 446
+        },
+        {
+          "text": "你在手机 PWA 点一下「一键唤醒并运行」。",
+          "startFrame": 463,
+          "endFrame": 644
+        },
+        {
+          "text": "指令先到达常驻局域网的 NAS 中枢（端口 28864）。",
+          "startFrame": 645,
+          "endFrame": 846
+        },
+        {
+          "text": "中枢纯 Python 标准库零依赖，立刻准备唤醒电脑。",
+          "startFrame": 846,
+          "endFrame": 1083
+        },
+        {
+          "text": "电脑亮屏后，轻量后台 Agent 静默上线清日常。",
+          "startFrame": 1100,
+          "endFrame": 1266
+        },
+        {
+          "text": "执行进度与按需截图，会实时回传到手机端。",
+          "startFrame": 1266,
+          "endFrame": 1418
+        },
+        {
+          "text": "坐在电脑前打开「游伴」桌面端，也能随时接管。",
+          "startFrame": 1419,
+          "endFrame": 1595
         }
       ]
     },
     {
       "id": "entry_and_deps",
       "index": 2,
-      "title": "入口与依赖",
-      "subtitle": "统一路由与严格单向分层",
-      "audioFile": "audio/scene-02-entry_and_deps.mp3",
-      "audioDurationSeconds": 25.0,
-      "durationInFrames": 780,
+      "title": "入口与分层",
+      "subtitle": "单入口三模式与严格单向依赖",
+      "audioDurationSeconds": 50.64,
+      "durationInFrames": 1593,
+      "beats": [
+        {
+          "id": "three_modes",
+          "step": 0,
+          "audioFile": "audio/scene-02-entry_and_deps-01.mp3",
+          "audioDurationSeconds": 15.408,
+          "startFrame": 10,
+          "endFrame": 473,
+          "cues": [
+            {
+              "text": "PC 端只有统一入口 main.py，按参数分流三种模式。",
+              "startFrame": 10,
+              "endFrame": 163
+            },
+            {
+              "text": "默认打开桌面窗口，--agent 启动后台常驻。",
+              "startFrame": 163,
+              "endFrame": 306
+            },
+            {
+              "text": "加上 -a，则执行一次完整的无界面自动化会话。",
+              "startFrame": 306,
+              "endFrame": 472
+            }
+          ]
+        },
+        {
+          "id": "lazy_import",
+          "step": 1,
+          "audioFile": "audio/scene-02-entry_and_deps-02.mp3",
+          "audioDurationSeconds": 16.272,
+          "startFrame": 489,
+          "endFrame": 977,
+          "cues": [
+            {
+              "text": "三个分支都在运行时延迟导入，隔离重型依赖。",
+              "startFrame": 489,
+              "endFrame": 637
+            },
+            {
+              "text": "--agent 和 -a 绝不加载 pywebview 窗口框架。",
+              "startFrame": 637,
+              "endFrame": 806
+            },
+            {
+              "text": "开机后台静默常驻，内存占用低、启动更快。",
+              "startFrame": 806,
+              "endFrame": 977
+            }
+          ]
+        },
+        {
+          "id": "five_layers",
+          "step": 2,
+          "audioFile": "audio/scene-02-entry_and_deps-03.mp3",
+          "audioDurationSeconds": 18.96,
+          "startFrame": 994,
+          "endFrame": 1563,
+          "cues": [
+            {
+              "text": "PC 端保持五层严格单向依赖，只允许自顶向下调用。",
+              "startFrame": 994,
+              "endFrame": 1169
+            },
+            {
+              "text": "TaskManager 不反向依赖桌面、Agent 或自动化层。",
+              "startFrame": 1169,
+              "endFrame": 1343
+            },
+            {
+              "text": "wol/ 中枢完全解耦，两端只通过 HTTP JSON 契约通信。",
+              "startFrame": 1347,
+              "endFrame": 1563
+            }
+          ]
+        }
+      ],
       "cues": [
         {
-          "text": "整个 PC 端只有一个统一入口 main.py，通过启动参数路由到三种模式：",
-          "startFrame": 0,
-          "endFrame": 240
+          "text": "PC 端只有统一入口 main.py，按参数分流三种模式。",
+          "startFrame": 10,
+          "endFrame": 163
         },
         {
-          "text": "默认打开桌面窗口，--agent 启动后台常驻，-a 执行单次无界面自动化。",
-          "startFrame": 240,
-          "endFrame": 500
+          "text": "默认打开桌面窗口，--agent 启动后台常驻。",
+          "startFrame": 163,
+          "endFrame": 306
         },
         {
-          "text": "依赖严格保持单向，后台与自动化均延迟导入，绝不加载 pywebview。",
-          "startFrame": 500,
-          "endFrame": 750
+          "text": "加上 -a，则执行一次完整的无界面自动化会话。",
+          "startFrame": 306,
+          "endFrame": 472
+        },
+        {
+          "text": "三个分支都在运行时延迟导入，隔离重型依赖。",
+          "startFrame": 489,
+          "endFrame": 637
+        },
+        {
+          "text": "--agent 和 -a 绝不加载 pywebview 窗口框架。",
+          "startFrame": 637,
+          "endFrame": 806
+        },
+        {
+          "text": "开机后台静默常驻，内存占用低、启动更快。",
+          "startFrame": 806,
+          "endFrame": 977
+        },
+        {
+          "text": "PC 端保持五层严格单向依赖，只允许自顶向下调用。",
+          "startFrame": 994,
+          "endFrame": 1169
+        },
+        {
+          "text": "TaskManager 不反向依赖桌面、Agent 或自动化层。",
+          "startFrame": 1169,
+          "endFrame": 1343
+        },
+        {
+          "text": "wol/ 中枢完全解耦，两端只通过 HTTP JSON 契约通信。",
+          "startFrame": 1347,
+          "endFrame": 1563
         }
       ]
     },
@@ -63,118 +276,1013 @@
       "id": "local_ipc",
       "index": 3,
       "title": "本机协同",
-      "subtitle": "桌面端与后台 Agent 的回环 IPC",
-      "audioFile": "audio/scene-03-local_ipc.mp3",
-      "audioDurationSeconds": 25.0,
-      "durationInFrames": 780,
+      "subtitle": "关掉桌面窗口，后台任务也不中断",
+      "audioDurationSeconds": 63.144,
+      "durationInFrames": 1985,
+      "beats": [
+        {
+          "id": "conflict_problem",
+          "step": 0,
+          "audioFile": "audio/scene-03-local_ipc-01.mp3",
+          "audioDurationSeconds": 12.768,
+          "startFrame": 10,
+          "endFrame": 394,
+          "cues": [
+            {
+              "text": "桌面端与 Agent 同在一台电脑，各自跑会抢占脚本。",
+              "startFrame": 10,
+              "endFrame": 197
+            },
+            {
+              "text": "为了避免冲突，必须只有一个进程真正持有任务。",
+              "startFrame": 197,
+              "endFrame": 393
+            }
+          ]
+        },
+        {
+          "id": "agent_ipc_file",
+          "step": 1,
+          "audioFile": "audio/scene-03-local_ipc-02.mp3",
+          "audioDurationSeconds": 17.184,
+          "startFrame": 410,
+          "endFrame": 926,
+          "cues": [
+            {
+              "text": "Agent 仅在 127.0.0.1 监听随机端口，拒绝外部访问。",
+              "startFrame": 410,
+              "endFrame": 594
+            },
+            {
+              "text": "生成的端口与随机 Token 写入 data/agent-ipc.json。",
+              "startFrame": 594,
+              "endFrame": 788
+            },
+            {
+              "text": "退出时自动清理握手文件，零端口冲突风险。",
+              "startFrame": 788,
+              "endFrame": 926
+            }
+          ]
+        },
+        {
+          "id": "desktop_attach",
+          "step": 2,
+          "audioFile": "audio/scene-03-local_ipc-03.mp3",
+          "audioDurationSeconds": 17.472,
+          "startFrame": 942,
+          "endFrame": 1466,
+          "cues": [
+            {
+              "text": "桌面端探测握手文件后直连 Agent，绕过代理劫持。",
+              "startFrame": 942,
+              "endFrame": 1108
+            },
+            {
+              "text": "协同模式下，桌面端退化为轻量的实时控制面板。",
+              "startFrame": 1108,
+              "endFrame": 1287
+            },
+            {
+              "text": "关掉窗口只退出界面，托盘里的 Agent 和任务继续跑。",
+              "startFrame": 1287,
+              "endFrame": 1466
+            }
+          ]
+        },
+        {
+          "id": "standalone_fallback",
+          "step": 3,
+          "audioFile": "audio/scene-03-local_ipc-04.mp3",
+          "audioDurationSeconds": 15.72,
+          "startFrame": 1483,
+          "endFrame": 1954,
+          "cues": [
+            {
+              "text": "未开启 Agent 或探测失败时，自动回退独立模式。",
+              "startFrame": 1483,
+              "endFrame": 1614
+            },
+            {
+              "text": "由桌面端直接驱动本地 TaskManager 执行任务。",
+              "startFrame": 1614,
+              "endFrame": 1760
+            },
+            {
+              "text": "一套 UI 无缝兼容双模式，关闭独立窗口则停止脚本。",
+              "startFrame": 1760,
+              "endFrame": 1955
+            }
+          ]
+        }
+      ],
       "cues": [
         {
-          "text": "桌面端和后台 Agent 之间，靠本机回环 IPC 协同工作。",
-          "startFrame": 0,
-          "endFrame": 170
+          "text": "桌面端与 Agent 同在一台电脑，各自跑会抢占脚本。",
+          "startFrame": 10,
+          "endFrame": 197
         },
         {
-          "text": "Agent 监听本地随机端口，并将端口与 Token 写入 data/agent-ipc.json。",
-          "startFrame": 170,
-          "endFrame": 380
+          "text": "为了避免冲突，必须只有一个进程真正持有任务。",
+          "startFrame": 197,
+          "endFrame": 393
         },
         {
-          "text": "桌面端自动探测并复用 Agent 状态，关闭窗口不中断后台任务；",
-          "startFrame": 380,
-          "endFrame": 575
+          "text": "Agent 仅在 127.0.0.1 监听随机端口，拒绝外部访问。",
+          "startFrame": 410,
+          "endFrame": 594
         },
         {
-          "text": "若 Agent 未运行，则自动回退到本地独立 TaskManager 模式。",
-          "startFrame": 575,
-          "endFrame": 750
+          "text": "生成的端口与随机 Token 写入 data/agent-ipc.json。",
+          "startFrame": 594,
+          "endFrame": 788
+        },
+        {
+          "text": "退出时自动清理握手文件，零端口冲突风险。",
+          "startFrame": 788,
+          "endFrame": 926
+        },
+        {
+          "text": "桌面端探测握手文件后直连 Agent，绕过代理劫持。",
+          "startFrame": 942,
+          "endFrame": 1108
+        },
+        {
+          "text": "协同模式下，桌面端退化为轻量的实时控制面板。",
+          "startFrame": 1108,
+          "endFrame": 1287
+        },
+        {
+          "text": "关掉窗口只退出界面，托盘里的 Agent 和任务继续跑。",
+          "startFrame": 1287,
+          "endFrame": 1466
+        },
+        {
+          "text": "未开启 Agent 或探测失败时，自动回退独立模式。",
+          "startFrame": 1483,
+          "endFrame": 1614
+        },
+        {
+          "text": "由桌面端直接驱动本地 TaskManager 执行任务。",
+          "startFrame": 1614,
+          "endFrame": 1760
+        },
+        {
+          "text": "一套 UI 无缝兼容双模式，关闭独立窗口则停止脚本。",
+          "startFrame": 1760,
+          "endFrame": 1955
         }
       ]
     },
     {
-      "id": "tasks_and_runtime",
+      "id": "task_orchestration",
       "index": 4,
-      "title": "任务与底座",
-      "subtitle": "注册表、批量编排与 Runtime 能力",
-      "audioFile": "audio/scene-04-tasks_and_runtime.mp3",
-      "audioDurationSeconds": 28.0,
-      "durationInFrames": 870,
+      "title": "任务与编排",
+      "subtitle": "统一注册表、北京时间额度与批量调度",
+      "audioDurationSeconds": 52.8,
+      "durationInFrames": 1658,
+      "beats": [
+        {
+          "id": "registry_decl",
+          "step": 0,
+          "audioFile": "audio/scene-04-task_orchestration-01.mp3",
+          "audioDurationSeconds": 15.12,
+          "startFrame": 10,
+          "endFrame": 464,
+          "cues": [
+            {
+              "text": "registry.py 用 TaskDefinition 集中声明所有任务元信息。",
+              "startFrame": 10,
+              "endFrame": 157
+            },
+            {
+              "text": "包含适配器工厂、每日额度、重置时刻和清理进程名。",
+              "startFrame": 157,
+              "endFrame": 311
+            },
+            {
+              "text": "工厂函数按需延迟导入，避免无用依赖拖慢启动。",
+              "startFrame": 311,
+              "endFrame": 464
+            }
+          ]
+        },
+        {
+          "id": "quota_and_states",
+          "step": 1,
+          "audioFile": "audio/scene-04-task_orchestration-02.mp3",
+          "audioDurationSeconds": 19.224,
+          "startFrame": 481,
+          "endFrame": 1057,
+          "cues": [
+            {
+              "text": "task_policy.py 统一按北京时间计算每日重置周期。",
+              "startFrame": 481,
+              "endFrame": 712
+            },
+            {
+              "text": "森空岛 0 点重置，MAA 凌晨 4 点重置。",
+              "startFrame": 712,
+              "endFrame": 858
+            },
+            {
+              "text": "八态状态机驱动：成功后满额进 cooldown，次周期恢复。",
+              "startFrame": 862,
+              "endFrame": 1058
+            }
+          ]
+        },
+        {
+          "id": "batch_modes",
+          "step": 2,
+          "audioFile": "audio/scene-04-task_orchestration-03.mp3",
+          "audioDurationSeconds": 18.456,
+          "startFrame": 1074,
+          "endFrame": 1628,
+          "cues": [
+            {
+              "text": "三端共用 batch_executor，拒绝重复编写调度逻辑。",
+              "startFrame": 1074,
+              "endFrame": 1273
+            },
+            {
+              "text": "支持串行依次执行，也支持按启动延迟错峰并行。",
+              "startFrame": 1273,
+              "endFrame": 1422
+            },
+            {
+              "text": "统一兜底全局超时判定，并支持运行中随时取消。",
+              "startFrame": 1422,
+              "endFrame": 1628
+            }
+          ]
+        }
+      ],
       "cues": [
         {
-          "text": "核心执行层由 registry.py 的 TaskDefinition 统一声明任务元信息与工厂。",
-          "startFrame": 0,
-          "endFrame": 215
+          "text": "registry.py 用 TaskDefinition 集中声明所有任务元信息。",
+          "startFrame": 10,
+          "endFrame": 157
         },
         {
-          "text": "三端共用 TaskManager 与 batch_executor，支持串行与并行偏移编排。",
-          "startFrame": 215,
-          "endFrame": 420
+          "text": "包含适配器工厂、每日额度、重置时刻和清理进程名。",
+          "startFrame": 157,
+          "endFrame": 311
         },
         {
-          "text": "底层 runtime 包提供进程树清理、按字节偏移读完整日志与跨进程锁，",
-          "startFrame": 420,
-          "endFrame": 635
+          "text": "工厂函数按需延迟导入，避免无用依赖拖慢启动。",
+          "startFrame": 311,
+          "endFrame": 464
         },
         {
-          "text": "并内置 Windows Core Audio 运行期静音和可取消电源倒计时控制。",
-          "startFrame": 635,
-          "endFrame": 840
+          "text": "task_policy.py 统一按北京时间计算每日重置周期。",
+          "startFrame": 481,
+          "endFrame": 712
+        },
+        {
+          "text": "森空岛 0 点重置，MAA 凌晨 4 点重置。",
+          "startFrame": 712,
+          "endFrame": 858
+        },
+        {
+          "text": "八态状态机驱动：成功后满额进 cooldown，次周期恢复。",
+          "startFrame": 862,
+          "endFrame": 1058
+        },
+        {
+          "text": "三端共用 batch_executor，拒绝重复编写调度逻辑。",
+          "startFrame": 1074,
+          "endFrame": 1273
+        },
+        {
+          "text": "支持串行依次执行，也支持按启动延迟错峰并行。",
+          "startFrame": 1273,
+          "endFrame": 1422
+        },
+        {
+          "text": "统一兜底全局超时判定，并支持运行中随时取消。",
+          "startFrame": 1422,
+          "endFrame": 1628
         }
       ]
     },
     {
-      "id": "nas_hub",
+      "id": "script_adapters",
       "index": 5,
-      "title": "NAS 中枢",
-      "subtitle": "零依赖中枢、配置影子与更新雷达",
-      "audioFile": "audio/scene-05-nas_hub.mp3",
-      "audioDurationSeconds": 29.0,
-      "durationInFrames": 900,
+      "title": "脚本适配细节",
+      "subtitle": "换 PID 接管、增量字节日志与三任务解析",
+      "audioDurationSeconds": 57.936,
+      "durationInFrames": 1812,
+      "beats": [
+        {
+          "id": "pid_handoff",
+          "step": 0,
+          "audioFile": "audio/scene-05-script_adapters-01.mp3",
+          "audioDurationSeconds": 18.6,
+          "startFrame": 10,
+          "endFrame": 569,
+          "cues": [
+            {
+              "text": "很多脚本通过启动器拉起子进程后，自身就会退出。",
+              "startFrame": 10,
+              "endFrame": 221
+            },
+            {
+              "text": "适配器先建日志基线，换 PID 后按进程名重新接管。",
+              "startFrame": 221,
+              "endFrame": 356
+            },
+            {
+              "text": "异步检查存活并处理同路径旧实例，追踪不丢失。",
+              "startFrame": 367,
+              "endFrame": 568
+            }
+          ]
+        },
+        {
+          "id": "byte_log_reader",
+          "step": 1,
+          "audioFile": "audio/scene-05-script_adapters-02.mp3",
+          "audioDurationSeconds": 19.464,
+          "startFrame": 585,
+          "endFrame": 1169,
+          "cues": [
+            {
+              "text": "IncrementalLogReader 按二进制字节偏移增量读取。",
+              "startFrame": 585,
+              "endFrame": 819
+            },
+            {
+              "text": "游标只推进到最后一个换行符，杜绝半行和中文乱码。",
+              "startFrame": 819,
+              "endFrame": 944
+            },
+            {
+              "text": "进程退出时开启 flush_incomplete，完整补读尾行。",
+              "startFrame": 945,
+              "endFrame": 1169
+            }
+          ]
+        },
+        {
+          "id": "three_adapters",
+          "step": 2,
+          "audioFile": "audio/scene-05-script_adapters-03.mp3",
+          "audioDurationSeconds": 19.872,
+          "startFrame": 1185,
+          "endFrame": 1782,
+          "cues": [
+            {
+              "text": "MAA 解析 gui.log 中的完成、库存保持与跨行专精。",
+              "startFrame": 1185,
+              "endFrame": 1351
+            },
+            {
+              "text": "MaaEnd 合并双日志，识别维护弹窗与 15 分钟静默超时。",
+              "startFrame": 1352,
+              "endFrame": 1560
+            },
+            {
+              "text": "森空岛优先复用缓存 Token，失效时自动凭账密刷新。",
+              "startFrame": 1564,
+              "endFrame": 1781
+            }
+          ]
+        }
+      ],
       "cues": [
         {
-          "text": "wol/ 是纯 Python 标准库编写的 NAS 中枢，默认监听端口 28864。",
-          "startFrame": 0,
-          "endFrame": 205
+          "text": "很多脚本通过启动器拉起子进程后，自身就会退出。",
+          "startFrame": 10,
+          "endFrame": 221
         },
         {
-          "text": "通过 WOL 魔术包唤醒 PC，结合 threading.Condition 长轮询秒级下发指令。",
-          "startFrame": 205,
-          "endFrame": 440
+          "text": "适配器先建日志基线，换 PID 后按进程名重新接管。",
+          "startFrame": 221,
+          "endFrame": 356
         },
         {
-          "text": "配置影子支持离线在手机修改 MAA / MaaEnd 参数，开机先备份再原子写回。",
-          "startFrame": 440,
-          "endFrame": 670
+          "text": "异步检查存活并处理同路径旧实例，追踪不丢失。",
+          "startFrame": 367,
+          "endFrame": 568
         },
         {
-          "text": "更新雷达定时巡检四方版本，遇到游戏大版本强更可自动归因或跳过。",
-          "startFrame": 670,
-          "endFrame": 870
+          "text": "IncrementalLogReader 按二进制字节偏移增量读取。",
+          "startFrame": 585,
+          "endFrame": 819
+        },
+        {
+          "text": "游标只推进到最后一个换行符，杜绝半行和中文乱码。",
+          "startFrame": 819,
+          "endFrame": 944
+        },
+        {
+          "text": "进程退出时开启 flush_incomplete，完整补读尾行。",
+          "startFrame": 945,
+          "endFrame": 1169
+        },
+        {
+          "text": "MAA 解析 gui.log 中的完成、库存保持与跨行专精。",
+          "startFrame": 1185,
+          "endFrame": 1351
+        },
+        {
+          "text": "MaaEnd 合并双日志，识别维护弹窗与 15 分钟静默超时。",
+          "startFrame": 1352,
+          "endFrame": 1560
+        },
+        {
+          "text": "森空岛优先复用缓存 Token，失效时自动凭账密刷新。",
+          "startFrame": 1564,
+          "endFrame": 1781
+        }
+      ]
+    },
+    {
+      "id": "runtime_guard",
+      "index": 6,
+      "title": "底层防护底座",
+      "subtitle": "runtime/ 四道可靠性保障",
+      "audioDurationSeconds": 72.672,
+      "durationInFrames": 2271,
+      "beats": [
+        {
+          "id": "execution_lock",
+          "step": 0,
+          "audioFile": "audio/scene-06-runtime_guard-01.mp3",
+          "audioDurationSeconds": 18.12,
+          "startFrame": 10,
+          "endFrame": 554,
+          "cues": [
+            {
+              "text": "第一道：execution_lock.py 提供跨进程文件锁。",
+              "startFrame": 10,
+              "endFrame": 279
+            },
+            {
+              "text": "细分为自动化实例锁和单任务锁，防止多实例撞车。",
+              "startFrame": 291,
+              "endFrame": 554
+            }
+          ]
+        },
+        {
+          "id": "atomic_store",
+          "step": 1,
+          "audioFile": "audio/scene-06-runtime_guard-02.mp3",
+          "audioDurationSeconds": 19.608,
+          "startFrame": 571,
+          "endFrame": 1159,
+          "cues": [
+            {
+              "text": "第二道：state_store 与 config_store 加锁原子写入。",
+              "startFrame": 571,
+              "endFrame": 784
+            },
+            {
+              "text": "先 SHA-256 冲突校验再 .bak 备份替换，保留注释。",
+              "startFrame": 784,
+              "endFrame": 956
+            },
+            {
+              "text": "保存时识别星号掩码，绝不误覆盖真实 Token 和 Key。",
+              "startFrame": 956,
+              "endFrame": 1159
+            }
+          ]
+        },
+        {
+          "id": "mute_and_cleanup",
+          "step": 2,
+          "audioFile": "audio/scene-06-runtime_guard-03.mp3",
+          "audioDurationSeconds": 17.256,
+          "startFrame": 1175,
+          "endFrame": 1693,
+          "cues": [
+            {
+              "text": "第三道：volume.py 运行期自动静音，异常也必恢复。",
+              "startFrame": 1175,
+              "endFrame": 1366
+            },
+            {
+              "text": "process.py 与 completion.py 按树清理游戏和模拟器。",
+              "startFrame": 1366,
+              "endFrame": 1693
+            }
+          ]
+        },
+        {
+          "id": "power_countdown",
+          "step": 3,
+          "audioFile": "audio/scene-06-runtime_guard-04.mp3",
+          "audioDurationSeconds": 17.688,
+          "startFrame": 1710,
+          "endFrame": 2240,
+          "cues": [
+            {
+              "text": "第四道：power.py 支持可取消的睡眠、休眠或关机。",
+              "startFrame": 1710,
+              "endFrame": 1971
+            },
+            {
+              "text": "倒计时期间，桌面端与手机端都能随时一键取消。",
+              "startFrame": 1971,
+              "endFrame": 2241
+            }
+          ]
+        }
+      ],
+      "cues": [
+        {
+          "text": "第一道：execution_lock.py 提供跨进程文件锁。",
+          "startFrame": 10,
+          "endFrame": 279
+        },
+        {
+          "text": "细分为自动化实例锁和单任务锁，防止多实例撞车。",
+          "startFrame": 291,
+          "endFrame": 554
+        },
+        {
+          "text": "第二道：state_store 与 config_store 加锁原子写入。",
+          "startFrame": 571,
+          "endFrame": 784
+        },
+        {
+          "text": "先 SHA-256 冲突校验再 .bak 备份替换，保留注释。",
+          "startFrame": 784,
+          "endFrame": 956
+        },
+        {
+          "text": "保存时识别星号掩码，绝不误覆盖真实 Token 和 Key。",
+          "startFrame": 956,
+          "endFrame": 1159
+        },
+        {
+          "text": "第三道：volume.py 运行期自动静音，异常也必恢复。",
+          "startFrame": 1175,
+          "endFrame": 1366
+        },
+        {
+          "text": "process.py 与 completion.py 按树清理游戏和模拟器。",
+          "startFrame": 1366,
+          "endFrame": 1693
+        },
+        {
+          "text": "第四道：power.py 支持可取消的睡眠、休眠或关机。",
+          "startFrame": 1710,
+          "endFrame": 1971
+        },
+        {
+          "text": "倒计时期间，桌面端与手机端都能随时一键取消。",
+          "startFrame": 1971,
+          "endFrame": 2241
+        }
+      ]
+    },
+    {
+      "id": "nas_hub_protocol",
+      "index": 7,
+      "title": "远控链路",
+      "subtitle": "手机点击到电脑执行与截图回传",
+      "audioDurationSeconds": 74.016,
+      "durationInFrames": 2311,
+      "beats": [
+        {
+          "id": "phone_click",
+          "step": 0,
+          "audioFile": "audio/scene-07-nas_hub_protocol-01.mp3",
+          "audioDurationSeconds": 18.696,
+          "startFrame": 10,
+          "endFrame": 571,
+          "cues": [
+            {
+              "text": "第一步：在手机 PWA 点击「一键唤醒并运行」。",
+              "startFrame": 10,
+              "endFrame": 164
+            },
+            {
+              "text": "请求带 X-WOL-Token 抵达 NAS 中枢（:28864）。",
+              "startFrame": 165,
+              "endFrame": 374
+            },
+            {
+              "text": "中枢把待运行指令安全入队，准备唤醒目标电脑。",
+              "startFrame": 377,
+              "endFrame": 571
+            }
+          ]
+        },
+        {
+          "id": "wol_and_probe",
+          "step": 1,
+          "audioFile": "audio/scene-07-nas_hub_protocol-02.mp3",
+          "audioDurationSeconds": 18.648,
+          "startFrame": 588,
+          "endFrame": 1147,
+          "cues": [
+            {
+              "text": "第二步：wake.py 多广播发送 102B WOL 魔术包。",
+              "startFrame": 588,
+              "endFrame": 811
+            },
+            {
+              "text": "probe.py 组合二层 ARP、ICMP 与 TCP 探测在线状态。",
+              "startFrame": 812,
+              "endFrame": 1147
+            }
+          ]
+        },
+        {
+          "id": "poll_and_feedback",
+          "step": 2,
+          "audioFile": "audio/scene-07-nas_hub_protocol-03.mp3",
+          "audioDurationSeconds": 20.328,
+          "startFrame": 1164,
+          "endFrame": 1774,
+          "cues": [
+            {
+              "text": "第三步：PC Agent 主动出站长轮询，无需内网穿透。",
+              "startFrame": 1164,
+              "endFrame": 1339
+            },
+            {
+              "text": "threading.Condition 让新指令秒级唤醒并下发执行。",
+              "startFrame": 1339,
+              "endFrame": 1547
+            },
+            {
+              "text": "执行进度、增量日志与无落盘 JPEG 截图实时回传手机。",
+              "startFrame": 1547,
+              "endFrame": 1774
+            }
+          ]
+        },
+        {
+          "id": "device_fsm",
+          "step": 3,
+          "audioFile": "audio/scene-07-nas_hub_protocol-04.mp3",
+          "audioDurationSeconds": 16.344,
+          "startFrame": 1790,
+          "endFrame": 2280,
+          "cues": [
+            {
+              "text": "中枢实时维护 6 态设备状态机，全程同步到手机端。",
+              "startFrame": 1790,
+              "endFrame": 1919
+            },
+            {
+              "text": "offline → waking → online → agent_ready → running → shutting_down。",
+              "startFrame": 1919,
+              "endFrame": 2280
+            }
+          ]
+        }
+      ],
+      "cues": [
+        {
+          "text": "第一步：在手机 PWA 点击「一键唤醒并运行」。",
+          "startFrame": 10,
+          "endFrame": 164
+        },
+        {
+          "text": "请求带 X-WOL-Token 抵达 NAS 中枢（:28864）。",
+          "startFrame": 165,
+          "endFrame": 374
+        },
+        {
+          "text": "中枢把待运行指令安全入队，准备唤醒目标电脑。",
+          "startFrame": 377,
+          "endFrame": 571
+        },
+        {
+          "text": "第二步：wake.py 多广播发送 102B WOL 魔术包。",
+          "startFrame": 588,
+          "endFrame": 811
+        },
+        {
+          "text": "probe.py 组合二层 ARP、ICMP 与 TCP 探测在线状态。",
+          "startFrame": 812,
+          "endFrame": 1147
+        },
+        {
+          "text": "第三步：PC Agent 主动出站长轮询，无需内网穿透。",
+          "startFrame": 1164,
+          "endFrame": 1339
+        },
+        {
+          "text": "threading.Condition 让新指令秒级唤醒并下发执行。",
+          "startFrame": 1339,
+          "endFrame": 1547
+        },
+        {
+          "text": "执行进度、增量日志与无落盘 JPEG 截图实时回传手机。",
+          "startFrame": 1547,
+          "endFrame": 1774
+        },
+        {
+          "text": "中枢实时维护 6 态设备状态机，全程同步到手机端。",
+          "startFrame": 1790,
+          "endFrame": 1919
+        },
+        {
+          "text": "offline → waking → online → agent_ready → running → shutting_down。",
+          "startFrame": 1919,
+          "endFrame": 2280
+        }
+      ]
+    },
+    {
+      "id": "shadow_and_radar",
+      "index": 8,
+      "title": "离线改配与雷达",
+      "subtitle": "关机也能改参数，强更自动归因或跳过",
+      "audioDurationSeconds": 73.488,
+      "durationInFrames": 2295,
+      "beats": [
+        {
+          "id": "shadow_offline",
+          "step": 0,
+          "audioFile": "audio/scene-08-shadow_and_radar-01.mp3",
+          "audioDurationSeconds": 19.488,
+          "startFrame": 10,
+          "endFrame": 595,
+          "cues": [
+            {
+              "text": "电脑关机时，手机也能直接修改游伴与 MAA / MaaEnd 参数。",
+              "startFrame": 10,
+              "endFrame": 206
+            },
+            {
+              "text": "补丁作为 Desired 状态暂存在 NAS 的 hub-shadow.json。",
+              "startFrame": 206,
+              "endFrame": 417
+            },
+            {
+              "text": "自带版本号校验，冲突时返回 HTTP 409 防止误覆盖。",
+              "startFrame": 417,
+              "endFrame": 595
+            }
+          ]
+        },
+        {
+          "id": "shadow_apply",
+          "step": 1,
+          "audioFile": "audio/scene-08-shadow_and_radar-02.mp3",
+          "audioDurationSeconds": 18.48,
+          "startFrame": 612,
+          "endFrame": 1166,
+          "cues": [
+            {
+              "text": "开机执行前，config_sync.py 拉取并应用待同步补丁。",
+              "startFrame": 612,
+              "endFrame": 785
+            },
+            {
+              "text": "严格排除 Token 与 CDK，先备份 .bak 再原子写回。",
+              "startFrame": 785,
+              "endFrame": 945
+            },
+            {
+              "text": "成功后通过 /api/agent/ack 清理中枢上的暂存补丁。",
+              "startFrame": 946,
+              "endFrame": 1166
+            }
+          ]
+        },
+        {
+          "id": "radar_scan",
+          "step": 2,
+          "audioFile": "audio/scene-08-shadow_and_radar-03.mp3",
+          "audioDurationSeconds": 18.312,
+          "startFrame": 1183,
+          "endFrame": 1732,
+          "cues": [
+            {
+              "text": "update_radar.py 常驻 NAS，定时巡检四方版本动态。",
+              "startFrame": 1183,
+              "endFrame": 1475
+            },
+            {
+              "text": "覆盖方舟强更热更、PRTS 活动关、终末地与脚本新版。",
+              "startFrame": 1475,
+              "endFrame": 1732
+            }
+          ]
+        },
+        {
+          "id": "radar_attribution",
+          "step": 3,
+          "audioFile": "audio/scene-08-shadow_and_radar-04.mp3",
+          "audioDurationSeconds": 17.208,
+          "startFrame": 1748,
+          "endFrame": 2265,
+          "cues": [
+            {
+              "text": "检测到游戏大版本强更，自动置位 pending_major_updates。",
+              "startFrame": 1748,
+              "endFrame": 2004
+            },
+            {
+              "text": "任务失败时，战报自动结合雷达生成「原因归纳」。",
+              "startFrame": 2004,
+              "endFrame": 2107
+            },
+            {
+              "text": "开启跳过策略后，可自动跳过受影响任务避免空耗。",
+              "startFrame": 2107,
+              "endFrame": 2264
+            }
+          ]
+        }
+      ],
+      "cues": [
+        {
+          "text": "电脑关机时，手机也能直接修改游伴与 MAA / MaaEnd 参数。",
+          "startFrame": 10,
+          "endFrame": 206
+        },
+        {
+          "text": "补丁作为 Desired 状态暂存在 NAS 的 hub-shadow.json。",
+          "startFrame": 206,
+          "endFrame": 417
+        },
+        {
+          "text": "自带版本号校验，冲突时返回 HTTP 409 防止误覆盖。",
+          "startFrame": 417,
+          "endFrame": 595
+        },
+        {
+          "text": "开机执行前，config_sync.py 拉取并应用待同步补丁。",
+          "startFrame": 612,
+          "endFrame": 785
+        },
+        {
+          "text": "严格排除 Token 与 CDK，先备份 .bak 再原子写回。",
+          "startFrame": 785,
+          "endFrame": 945
+        },
+        {
+          "text": "成功后通过 /api/agent/ack 清理中枢上的暂存补丁。",
+          "startFrame": 946,
+          "endFrame": 1166
+        },
+        {
+          "text": "update_radar.py 常驻 NAS，定时巡检四方版本动态。",
+          "startFrame": 1183,
+          "endFrame": 1475
+        },
+        {
+          "text": "覆盖方舟强更热更、PRTS 活动关、终末地与脚本新版。",
+          "startFrame": 1475,
+          "endFrame": 1732
+        },
+        {
+          "text": "检测到游戏大版本强更，自动置位 pending_major_updates。",
+          "startFrame": 1748,
+          "endFrame": 2004
+        },
+        {
+          "text": "任务失败时，战报自动结合雷达生成「原因归纳」。",
+          "startFrame": 2004,
+          "endFrame": 2107
+        },
+        {
+          "text": "开启跳过策略后，可自动跳过受影响任务避免空耗。",
+          "startFrame": 2107,
+          "endFrame": 2264
         }
       ]
     },
     {
       "id": "closing",
-      "index": 6,
+      "index": 9,
       "title": "全自动闭环",
-      "subtitle": "无人值守链路与可扩展性",
-      "audioFile": "audio/scene-06-closing.mp3",
-      "audioDurationSeconds": 20.0,
-      "durationInFrames": 630,
-      "cues": [
+      "subtitle": "无人值守链路与双模式兜底",
+      "audioDurationSeconds": 55.2,
+      "durationInFrames": 1746,
+      "beats": [
         {
-          "text": "串起这些模块，便构成完整的无人值守全自动闭环：",
-          "startFrame": 0,
-          "endFrame": 175
+          "id": "loop_wake",
+          "step": 0,
+          "audioFile": "audio/scene-09-closing-01.mp3",
+          "audioDurationSeconds": 13.488,
+          "startFrame": 10,
+          "endFrame": 415,
+          "cues": [
+            {
+              "text": "串起全部模块，就是一套完整的无人值守闭环。",
+              "startFrame": 10,
+              "endFrame": 184
+            },
+            {
+              "text": "定时或手机一键唤醒开机，PC Agent 静默上线。",
+              "startFrame": 184,
+              "endFrame": 415
+            }
+          ]
         },
         {
-          "text": "定时或一键唤醒 → 应用离线补丁 → 静音清日常 → 推送战报 → 自动休眠关机。",
-          "startFrame": 175,
+          "id": "loop_run_report",
+          "step": 1,
+          "audioFile": "audio/scene-09-closing-02.mp3",
+          "audioDurationSeconds": 12.12,
+          "startFrame": 432,
+          "endFrame": 795,
+          "cues": [
+            {
+              "text": "应用离线补丁后，静音按额度清完游戏日常。",
+              "startFrame": 432,
+              "endFrame": 588
+            },
+            {
+              "text": "汇总日志与雷达归因，推送清晰的 Server 酱战报。",
+              "startFrame": 588,
+              "endFrame": 796
+            }
+          ]
+        },
+        {
+          "id": "loop_sleep_fallback",
+          "step": 2,
+          "audioFile": "audio/scene-09-closing-03.mp3",
+          "audioDurationSeconds": 13.464,
+          "startFrame": 812,
+          "endFrame": 1216,
+          "cues": [
+            {
+              "text": "结束后自动清理进程树、恢复音量并倒计时休眠。",
+              "startFrame": 812,
+              "endFrame": 1016
+            },
+            {
+              "text": "没有 NAS 也能切回 Windows 本机计划任务兜底。",
+              "startFrame": 1016,
+              "endFrame": 1216
+            }
+          ]
+        },
+        {
+          "id": "outro",
+          "step": 3,
+          "audioFile": "audio/scene-09-closing-04.mp3",
+          "audioDurationSeconds": 16.128,
+          "startFrame": 1232,
+          "endFrame": 1716,
+          "cues": [
+            {
+              "text": "新增任务只需扩展适配器，并在 registry.py 注册。",
+              "startFrame": 1232,
+              "endFrame": 1479
+            },
+            {
+              "text": "分层克制、契约清晰。以上就是游伴架构全览，感谢观看！",
+              "startFrame": 1479,
+              "endFrame": 1716
+            }
+          ]
+        }
+      ],
+      "cues": [
+        {
+          "text": "串起全部模块，就是一套完整的无人值守闭环。",
+          "startFrame": 10,
+          "endFrame": 184
+        },
+        {
+          "text": "定时或手机一键唤醒开机，PC Agent 静默上线。",
+          "startFrame": 184,
           "endFrame": 415
         },
         {
-          "text": "分层克制、契约清晰，新增任务只需扩展适配器并注册。感谢观看！",
-          "startFrame": 415,
-          "endFrame": 600
+          "text": "应用离线补丁后，静音按额度清完游戏日常。",
+          "startFrame": 432,
+          "endFrame": 588
+        },
+        {
+          "text": "汇总日志与雷达归因，推送清晰的 Server 酱战报。",
+          "startFrame": 588,
+          "endFrame": 796
+        },
+        {
+          "text": "结束后自动清理进程树、恢复音量并倒计时休眠。",
+          "startFrame": 812,
+          "endFrame": 1016
+        },
+        {
+          "text": "没有 NAS 也能切回 Windows 本机计划任务兜底。",
+          "startFrame": 1016,
+          "endFrame": 1216
+        },
+        {
+          "text": "新增任务只需扩展适配器，并在 registry.py 注册。",
+          "startFrame": 1232,
+          "endFrame": 1479
+        },
+        {
+          "text": "分层克制、契约清晰。以上就是游伴架构全览，感谢观看！",
+          "startFrame": 1479,
+          "endFrame": 1716
         }
       ]
     }

@@ -1,183 +1,151 @@
 import React from "react";
-import { ArchCard, CodeCard, FlowLine, Pill } from "../components/DiagramPrimitives";
+import { interpolate } from "remotion";
+import { PcMonitorMockup } from "../components/DeviceMockups";
+import { CodeWindow, FocusCard, Pill } from "../components/DiagramPrimitives";
+import { useSceneBeat } from "../hooks/useSceneBeat";
 import { COLORS, FONTS } from "../theme";
+import type { SceneTiming } from "../types";
 
 const IPC_JSON_LINES = [
-  "// data/agent-ipc.json（Agent 启动时写入，退出时自动清理）",
+  "// data/agent-ipc.json（退出自动清理）",
   "{",
   '  "pid": 18432,',
   '  "port": 54321,',
   '  "token": "a9f3...随机密钥...",',
-  '  "started_at": "2026-12-19T08:00:02Z"',
+  '  "started_at": "08:00:02Z"',
   "}",
 ];
 
-export const LocalIpcScene: React.FC = () => {
+export const LocalIpcScene: React.FC<{ scene: SceneTiming }> = ({ scene }) => {
+  const { activeStep, beatFrame, beatProgress, getStepState } = useSceneBeat(scene);
+
+  const pcProgress = interpolate(beatProgress, [0, 1], [0.42, 0.85], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 24, height: "100%" }}>
-      {/* 上半部：双模式对比架构图 */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "1.28fr 0.72fr",
-          gap: 28,
-          flex: 1,
-        }}
-      >
-        {/* 左：协同模式 */}
+    <div style={{ display: "grid", gridTemplateColumns: "0.95fr 1.05fr", gap: 32, height: "100%" }}>
+      {/* 左：实体电脑演示「关窗不中断」 + 握手文件 */}
+      <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 22 }}>
         <div
           style={{
-            position: "relative",
-            backgroundColor: "rgba(11, 19, 36, 0.78)",
-            border: `1px solid ${COLORS.green}55`,
-            borderRadius: 18,
-            padding: 24,
-            overflow: "hidden",
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
-            <div style={{ fontSize: 24, fontWeight: 700, color: COLORS.green }}>
-              模式 A：本机 IPC 协同模式（推荐，Agent 存活时自动启用）
-            </div>
-            <Pill text="关窗不中断任务" accent={COLORS.green} />
-          </div>
-
-          <svg
-            width="1020"
-            height="360"
-            viewBox="0 0 1020 360"
-            style={{ position: "absolute", left: 24, top: 76, pointerEvents: "none" }}
-          >
-            <FlowLine
-              x1={350}
-              y1={165}
-              x2={630}
-              y2={165}
-              color={COLORS.green}
-              label="127.0.0.1:<port> + X-Agent-Token"
-              bidirectional
-            />
-          </svg>
-
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "stretch",
-              marginTop: 18,
-              height: 310,
-            }}
-          >
-            <ArchCard
-              title="桌面端 DesktopBridge"
-              badge="desktop/bridge.py"
-              accent={COLORS.blue}
-              delay={12}
-              style={{ width: 350 }}
-            >
-              <div style={{ display: "flex", flexDirection: "column", gap: 12, fontSize: 16, color: COLORS.textSecondary }}>
-                <div>1. 启动时探测 `data/agent-ipc.json`</div>
-                <div>2. 内置 `LocalAgentClient`（禁用代理劫持）</div>
-                <div>3. 转发状态查询、运行/停止、取消倒计时与配置重载</div>
-                <div style={{ color: COLORS.blue, fontWeight: 600 }}>
-                  关闭窗口仅退出 UI，后台脚本继续执行
-                </div>
-              </div>
-            </ArchCard>
-
-            <ArchCard
-              title="后台 Agent + LocalIpcServer"
-              badge="agent/local_ipc.py"
-              accent={COLORS.green}
-              delay={26}
-              style={{ width: 365 }}
-            >
-              <div style={{ display: "flex", flexDirection: "column", gap: 12, fontSize: 16, color: COLORS.textSecondary }}>
-                <div>• 仅绑定 `127.0.0.1` 随机端口，拒绝外部访问</div>
-                <div>• 校验 `X-Agent-Token` 防未授权调用</div>
-                <div>• 统一持有 `TaskManager` 与中枢长轮询状态</div>
-                <div style={{ color: COLORS.green, fontWeight: 600 }}>
-                  托盘常驻（Win32 纯 ctypes 实现）
-                </div>
-              </div>
-            </ArchCard>
-          </div>
-        </div>
-
-        {/* 右：独立回退模式 */}
-        <ArchCard
-          title="模式 B：本地独立模式"
-          badge="无 Agent 自动回退"
-          accent={COLORS.amber}
-          delay={38}
-          style={{
+            backgroundColor: "rgba(11, 19, 36, 0.72)",
+            border: `1px solid ${activeStep === 2 ? COLORS.green : COLORS.borderSubtle}`,
+            borderRadius: 20,
+            padding: "28px 24px 22px",
             display: "flex",
             flexDirection: "column",
-            justifyContent: "space-between",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 14,
+            flex: 1,
           }}
         >
-          <div style={{ display: "flex", flexDirection: "column", gap: 14, fontSize: 17, color: COLORS.textSecondary }}>
-            <div>当未开启后台 Agent 或 IPC 探测失败时：</div>
-            <div
-              style={{
-                padding: "14px 16px",
-                borderRadius: 12,
-                backgroundColor: COLORS.bgCardAlt,
-                border: `1px solid ${COLORS.borderSubtle}`,
-                fontFamily: FONTS.mono,
-                fontSize: 15,
-                color: COLORS.amber,
-                lineHeight: 1.7,
-              }}
-            >
-              DesktopBackend
-              <br />
-              &nbsp;&nbsp;├─ 本地监控事件循环
-              <br />
-              &nbsp;&nbsp;├─ 直接驱动 TaskManager
-              <br />
-              &nbsp;&nbsp;└─ 复用 execute_task_batch()
-            </div>
-            <div>• 适合临时手动开窗跑任务</div>
-            <div>• 关闭桌面窗口时自动停止本次活动脚本并清理状态</div>
+          <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center" }}>
+            <span style={{ fontSize: 18, fontWeight: 700, color: COLORS.textSecondary }}>
+              {activeStep === 0
+                ? "冲突场景：两个进程同时抢脚本"
+                : activeStep === 1
+                  ? "Agent 监听回环随机端口"
+                  : activeStep === 2
+                    ? "演示：关闭桌面窗口"
+                    : "无 Agent 时自动回退独立模式"}
+            </span>
+            <Pill
+              text={activeStep === 2 ? "关窗不中断" : activeStep === 3 ? "独立回退" : "127.0.0.1"}
+              accent={activeStep === 3 ? COLORS.amber : activeStep === 0 ? COLORS.rose : COLORS.green}
+              active={activeStep === 2}
+            />
           </div>
 
-          <div
-            style={{
-              padding: "10px 14px",
-              borderRadius: 10,
-              backgroundColor: COLORS.amberDim,
-              fontSize: 15,
-              color: COLORS.amber,
-            }}
-          >
-            一套前端 UI 无缝兼容「协同」与「独立」双模式
-          </div>
-        </ArchCard>
+          <PcMonitorMockup
+            mode={activeStep === 2 ? "desktopOpen" : activeStep === 0 ? "agentRunning" : "agentRunning"}
+            state={activeStep === 2 ? "active" : activeStep === 1 ? "done" : "dim"}
+            beatFrame={beatFrame}
+            accent={activeStep === 3 ? COLORS.amber : COLORS.green}
+            progress={pcProgress}
+            windowClosing={activeStep === 2}
+            statusText={activeStep === 3 ? "桌面端独立运行 MAA" : "托盘 Agent 托管 MAA"}
+          />
+        </div>
+
+        <div
+          style={{
+            opacity: activeStep === 1 ? 1 : 0.42,
+            transform: `scale(${activeStep === 1 ? 1.02 : 1})`,
+          }}
+        >
+          <CodeWindow
+            filename="data/agent-ipc.json"
+            lines={IPC_JSON_LINES}
+            highlightLines={activeStep === 1 ? [4, 5] : []}
+            accent={COLORS.green}
+          />
+        </div>
       </div>
 
-      {/* 下半部：IPC 凭证结构 + 关键优势 */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 28, height: 220 }}>
-        <CodeCard
-          filename="data/agent-ipc.json — 本机握手契约"
-          lines={IPC_JSON_LINES}
-          highlightLines={[4, 5]}
-          accent={COLORS.green}
-          delay={44}
-        />
-
-        <ArchCard
-          title="为什么这样设计？"
-          badge="工程取舍"
-          accent={COLORS.violet}
-          delay={52}
+      {/* 右：4 张按节拍逐张突出显示的卡片 */}
+      <div style={{ display: "grid", gridTemplateRows: "repeat(4, 1fr)", gap: 18, height: "100%" }}>
+        <FocusCard
+          title="为什么要做本机协同？"
+          badge="痛点"
+          icon="bolt"
+          accent={COLORS.rose}
+          state={getStepState(0, "spotlight")}
+          beatFrame={beatFrame}
         >
-          <div style={{ display: "flex", flexDirection: "column", gap: 11, fontSize: 17, color: COLORS.textSecondary }}>
-            <div>• 避免多进程同时操作同一份 `TaskManager` 与外部脚本冲突</div>
-            <div>• 开机后台静默跑任务，随时打开「游伴」即可接管实时进度与日志</div>
-            <div>• 仅监听回环地址 + 随机端口 + Token，零端口冲突、安全边界清晰</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 16, fontSize: 18, color: COLORS.textSecondary }}>
+            <span>双进程各持 TaskManager</span>
+            <span style={{ color: COLORS.rose, fontWeight: 700 }}>→</span>
+            <span style={{ color: COLORS.rose, fontWeight: 700 }}>抢占同一脚本</span>
           </div>
-        </ArchCard>
+        </FocusCard>
+
+        <FocusCard
+          title="回环 IPC 握手凭证"
+          badge="agent/local_ipc.py"
+          icon="lock"
+          accent={COLORS.green}
+          state={getStepState(1, "spotlight")}
+          beatFrame={beatFrame}
+        >
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <Pill text="仅限 127.0.0.1" accent={COLORS.green} active={activeStep === 1} />
+            <Pill text="随机端口" accent={COLORS.green} active={activeStep === 1} />
+            <Pill text="X-Agent-Token" accent={COLORS.green} active={activeStep === 1} />
+          </div>
+        </FocusCard>
+
+        <FocusCard
+          title="协同模式 · 推荐"
+          badge="desktop/bridge.py"
+          icon="window"
+          accent={COLORS.blue}
+          state={getStepState(2, "spotlight")}
+          beatFrame={beatFrame}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 17.5, color: COLORS.textSecondary }}>
+            <span style={{ fontFamily: FONTS.mono, color: COLORS.blue }}>直连绕过代理</span>
+            <span>·</span>
+            <span>桌面仅作面板</span>
+            <span>·</span>
+            <span style={{ color: COLORS.green, fontWeight: 700 }}>关窗继续跑</span>
+          </div>
+        </FocusCard>
+
+        <FocusCard
+          title="独立模式 · 自动回退"
+          badge="Fallback"
+          icon="pc"
+          accent={COLORS.amber}
+          state={getStepState(3, "spotlight")}
+          beatFrame={beatFrame}
+        >
+          <div style={{ fontSize: 17.5, color: COLORS.textSecondary }}>
+            探测不到 Agent 时由桌面端直驱 TaskManager · 关窗即停脚本
+          </div>
+        </FocusCard>
       </div>
     </div>
   );

@@ -1,82 +1,390 @@
 {
   "fps": 30,
   "voice": "zh-CN-YunxiNeural",
-  "rate": "+4%",
-  "scene_padding_seconds": 0.9,
+  "rate": "-8%",
+  "scene_lead_in_seconds": 0.35,
+  "beat_gap_seconds": 0.55,
+  "scene_tail_seconds": 1.0,
   "scenes": [
     {
       "id": "overview",
       "index": 1,
       "title": "三端全景",
-      "subtitle": "AutoGame（游伴）整体架构",
-      "narration": "大家好，今天用两分多钟，从架构到代码拆解 AutoGame「游伴」。它是一套面向 Windows 的游戏日常自动化系统，由三部分组成：桌面端、PC 轻量后台 Agent，以及常驻局域网的 NAS 中枢和手机端 PWA。",
-      "cues": [
-        "大家好，今天用两分多钟，从架构到代码拆解 AutoGame「游伴」。",
-        "它是一套面向 Windows 的游戏日常自动化系统，由三部分组成：",
-        "桌面端、PC 轻量后台 Agent，以及常驻局域网的 NAS 中枢和手机端 PWA。"
+      "subtitle": "从手机一键点击，到电脑自动清日常",
+      "beats": [
+        {
+          "id": "pain_point",
+          "step": 0,
+          "narration": "每天手点森空岛签到、再开 MAA 和 MaaEnd 清日常，很琐碎；人不在电脑前时，更没办法随时触发。AutoGame「游伴」就是为了把整条链路彻底自动化。",
+          "cues": [
+            "每天手点签到、开 MAA 和 MaaEnd 清日常，既重复又琐碎。",
+            "人不在电脑前时，也没办法随时触发任务。",
+            "AutoGame「游伴」，就是把整条链路彻底自动化。"
+          ]
+        },
+        {
+          "id": "phone_to_nas",
+          "step": 1,
+          "narration": "整个系统分成三端协作。你在手机端打开 PWA，点一下「一键唤醒并运行」，指令会先送到常驻局域网的 NAS 中枢。它只用 Python 标准库写成，默认监听 28864 端口，收到指令后马上向电脑发包。",
+          "cues": [
+            "你在手机 PWA 点一下「一键唤醒并运行」。",
+            "指令先到达常驻局域网的 NAS 中枢（端口 28864）。",
+            "中枢纯 Python 标准库零依赖，立刻准备唤醒电脑。"
+          ]
+        },
+        {
+          "id": "pc_and_desktop",
+          "step": 2,
+          "narration": "电脑被唤醒后，轻量后台 Agent 静默启动，自动清完日常，再把实时进度和低体积截图回传给手机。回到电脑前打开「游伴」桌面端，也能随时接管画面和日志。",
+          "cues": [
+            "电脑亮屏后，轻量后台 Agent 静默上线清日常。",
+            "执行进度与按需截图，会实时回传到手机端。",
+            "坐在电脑前打开「游伴」桌面端，也能随时接管。"
+          ]
+        }
       ]
     },
     {
       "id": "entry_and_deps",
       "index": 2,
-      "title": "入口与依赖",
-      "subtitle": "统一路由与严格单向分层",
-      "narration": "整个 PC 端只有一个统一入口 main.py，通过启动参数路由到三种模式：默认打开桌面窗口，加 --agent 启动无界面后台常驻进程，加 -a 执行单次无界面自动化。依赖关系严格保持单向，后台和自动化模式都会延迟导入，绝不加载 pywebview，保证轻量化。",
-      "cues": [
-        "整个 PC 端只有一个统一入口 main.py，通过启动参数路由到三种模式：",
-        "默认打开桌面窗口，--agent 启动后台常驻，-a 执行单次无界面自动化。",
-        "依赖严格保持单向，后台与自动化均延迟导入，绝不加载 pywebview。"
+      "title": "入口与分层",
+      "subtitle": "单入口三模式与严格单向依赖",
+      "beats": [
+        {
+          "id": "three_modes",
+          "step": 0,
+          "narration": "整个 PC 端只有一个统一入口 main.py，靠启动参数分流到三种模式：不加参数打开桌面窗口，加 --agent 启动无界面后台常驻，加 -a 执行单次自动化。",
+          "cues": [
+            "PC 端只有统一入口 main.py，按参数分流三种模式。",
+            "默认打开桌面窗口，--agent 启动后台常驻。",
+            "加上 -a，则执行一次完整的无界面自动化会话。"
+          ]
+        },
+        {
+          "id": "lazy_import",
+          "step": 1,
+          "narration": "注意这里的关键细节：所有模式都在 if 分支里延迟导入。这样后台 Agent 和自动化模式绝不会加载 pywebview 窗口框架，开机常驻内存极低，启动也更轻快。",
+          "cues": [
+            "三个分支都在运行时延迟导入，隔离重型依赖。",
+            "--agent 和 -a 绝不加载 pywebview 窗口框架。",
+            "开机后台静默常驻，内存占用低、启动更快。"
+          ]
+        },
+        {
+          "id": "five_layers",
+          "step": 2,
+          "narration": "代码保持五层严格单向依赖：入口层往下调控制层，再共用核心编排层、任务适配层和 Runtime 底座。核心 TaskManager 绝不反向依赖任何上层界面，NAS 中枢也只靠 HTTP JSON 通信。",
+          "cues": [
+            "PC 端保持五层严格单向依赖，只允许自顶向下调用。",
+            "TaskManager 不反向依赖桌面、Agent 或自动化层。",
+            "wol/ 中枢完全解耦，两端只通过 HTTP JSON 契约通信。"
+          ]
+        }
       ]
     },
     {
       "id": "local_ipc",
       "index": 3,
       "title": "本机协同",
-      "subtitle": "桌面端与后台 Agent 的回环 IPC",
-      "narration": "桌面端和后台 Agent 之间，靠本机回环 IPC 协同。后台 Agent 启动后会监听本地随机端口，把端口和随机 Token 写进 agent-ipc.json。桌面端打开时自动探测，连上后就退化为纯控制面板，关掉窗口也不会中断正在跑的日常脚本；如果 Agent 没开，则自动回退到独立模式。",
-      "cues": [
-        "桌面端和后台 Agent 之间，靠本机回环 IPC 协同工作。",
-        "Agent 监听本地随机端口，并将端口与 Token 写入 data/agent-ipc.json。",
-        "桌面端自动探测并复用 Agent 状态，关闭窗口不中断后台任务；",
-        "若 Agent 未运行，则自动回退到本地独立 TaskManager 模式。"
+      "subtitle": "关掉桌面窗口，后台任务也不中断",
+      "beats": [
+        {
+          "id": "conflict_problem",
+          "step": 0,
+          "narration": "桌面端和后台 Agent 都在同一台电脑上，如果它们各自创建一个 TaskManager，就会同时去拉起或关掉同一个游戏脚本，状态也会互相打架。",
+          "cues": [
+            "桌面端与 Agent 同在一台电脑，各自跑会抢占脚本。",
+            "为了避免冲突，必须只有一个进程真正持有任务。"
+          ]
+        },
+        {
+          "id": "agent_ipc_file",
+          "step": 1,
+          "narration": "做法很干净：后台 Agent 启动时，只在 127.0.0.1 回环地址监听一个随机端口，生成随机密钥 X-Agent-Token，并把端口和密钥写进 data/agent-ipc.json，退出时自动删除。",
+          "cues": [
+            "Agent 仅在 127.0.0.1 监听随机端口，拒绝外部访问。",
+            "生成的端口与随机 Token 写入 data/agent-ipc.json。",
+            "退出时自动清理握手文件，零端口冲突风险。"
+          ]
+        },
+        {
+          "id": "desktop_attach",
+          "step": 2,
+          "narration": "桌面端打开时先探测这个文件，直连本机 Agent 并绕过系统代理。连上后桌面端只做控制面板：你关掉窗口，只是退出界面本身，托盘里的 Agent 和正在跑的任务会继续执行。",
+          "cues": [
+            "桌面端探测握手文件后直连 Agent，绕过代理劫持。",
+            "协同模式下，桌面端退化为轻量的实时控制面板。",
+            "关掉窗口只退出界面，托盘里的 Agent 和任务继续跑。"
+          ]
+        },
+        {
+          "id": "standalone_fallback",
+          "step": 3,
+          "narration": "如果你没有开后台 Agent，或者本机 IPC 探测失败，桌面端会自动回退到独立模式，自己驱动 TaskManager。一套前端界面，无缝兼容协同和独立两种运行方式。",
+          "cues": [
+            "未开启 Agent 或探测失败时，自动回退独立模式。",
+            "由桌面端直接驱动本地 TaskManager 执行任务。",
+            "一套 UI 无缝兼容双模式，关闭独立窗口则停止脚本。"
+          ]
+        }
       ]
     },
     {
-      "id": "tasks_and_runtime",
+      "id": "task_orchestration",
       "index": 4,
-      "title": "任务与底座",
-      "subtitle": "注册表、批量编排与 Runtime 能力",
-      "narration": "再看核心执行层。所有任务都在 registry.py 里通过 TaskDefinition 统一声明，包括适配器工厂、每日额度和结束后的清理进程。桌面端、Agent 和自动化模式共用 TaskManager 和 batch_executor 完成串行或并行编排；底层由 runtime 包兜底，负责进程树清理、按字节偏移读完整日志、跨进程锁、运行期静音和自动电源控制。",
-      "cues": [
-        "核心执行层由 registry.py 的 TaskDefinition 统一声明任务元信息与工厂。",
-        "三端共用 TaskManager 与 batch_executor，支持串行与并行偏移编排。",
-        "底层 runtime 包提供进程树清理、按字节偏移读完整日志与跨进程锁，",
-        "并内置 Windows Core Audio 运行期静音和可取消电源倒计时控制。"
+      "title": "任务与编排",
+      "subtitle": "统一注册表、北京时间额度与批量调度",
+      "beats": [
+        {
+          "id": "registry_decl",
+          "step": 0,
+          "narration": "所有内置任务都在 registry.py 里用 TaskDefinition 集中声明：包括延迟加载的适配器工厂、默认每日次数、额度重置时刻，以及结束后要清理哪些外部进程名。",
+          "cues": [
+            "registry.py 用 TaskDefinition 集中声明所有任务元信息。",
+            "包含适配器工厂、每日额度、重置时刻和清理进程名。",
+            "工厂函数按需延迟导入，避免无用依赖拖慢启动。"
+          ]
+        },
+        {
+          "id": "quota_and_states",
+          "step": 1,
+          "narration": "执行前由 task_policy.py 按北京时间判断额度：比如森空岛零点重置，MAA 凌晨四点重置。配合八态状态机，成功满额后自动进入 cooldown 冷却，等到下一个周期再自动变回 pending。",
+          "cues": [
+            "task_policy.py 统一按北京时间计算每日重置周期。",
+            "森空岛 0 点重置，MAA 凌晨 4 点重置。",
+            "八态状态机驱动：成功后满额进 cooldown，次周期恢复。"
+          ]
+        },
+        {
+          "id": "batch_modes",
+          "step": 2,
+          "narration": "到了真正执行时，桌面端、Agent 和自动化模式全都复用同一个 batch_executor。它既支持一个接一个串行跑，也支持按启动延迟错峰并行，并统一管理全局超时和随时取消。",
+          "cues": [
+            "三端共用 batch_executor，拒绝重复编写调度逻辑。",
+            "支持串行依次执行，也支持按启动延迟错峰并行。",
+            "统一兜底全局超时判定，并支持运行中随时取消。"
+          ]
+        }
       ]
     },
     {
-      "id": "nas_hub",
+      "id": "script_adapters",
       "index": 5,
-      "title": "NAS 中枢",
-      "subtitle": "零依赖中枢、配置影子与更新雷达",
-      "narration": "最核心的远控能力在 wol 目录，这是一个纯 Python 标准库编写的 NAS 中枢。它靠魔术包唤醒电脑，并用长轮询实时下发指令。更有意思的是配置影子和更新雷达：电脑关机时，你可以先在手机上改好游伴或 MAA、MaaEnd 的配置，等电脑唤醒后先做备份再原子写回；同时雷达定时巡检游戏大版本更新，遇到强更还能自动归因甚至跳过任务。",
-      "cues": [
-        "wol/ 是纯 Python 标准库编写的 NAS 中枢，默认监听端口 28864。",
-        "通过 WOL 魔术包唤醒 PC，结合 threading.Condition 长轮询秒级下发指令。",
-        "配置影子支持离线在手机修改 MAA / MaaEnd 参数，开机先备份再原子写回。",
-        "更新雷达定时巡检四方版本，遇到游戏大版本强更可自动归因或跳过。"
+      "title": "脚本适配细节",
+      "subtitle": "换 PID 接管、增量字节日志与三任务解析",
+      "beats": [
+        {
+          "id": "pid_handoff",
+          "step": 0,
+          "narration": "外部游戏脚本经常先启动一个启动器，再拉起真正的子进程，随后启动器就退出了。ProcessScriptAdapter 会先记录日志基线，发现启动器退出后立刻按目标进程名重新接管，不会误判成任务结束。",
+          "cues": [
+            "很多脚本通过启动器拉起子进程后，自身就会退出。",
+            "适配器先建日志基线，换 PID 后按进程名重新接管。",
+            "异步检查存活并处理同路径旧实例，追踪不丢失。"
+          ]
+        },
+        {
+          "id": "byte_log_reader",
+          "step": 1,
+          "narration": "实时读日志最怕截断半行或者把中文 UTF-8 字符劈成两半。IncrementalLogReader 按二进制字节偏移读取，每次游标只推进到最后一个完整的换行符；等进程真正退出时，再补读最后残留的尾行。",
+          "cues": [
+            "IncrementalLogReader 按二进制字节偏移增量读取。",
+            "游标只推进到最后一个换行符，杜绝半行和中文乱码。",
+            "进程退出时开启 flush_incomplete，完整补读尾行。"
+          ]
+        },
+        {
+          "id": "three_adapters",
+          "step": 2,
+          "narration": "在此之上，三大适配器各司其职：MAA 解析 debug/gui.log 里的活动关与跨行专精；MaaEnd 合并应用日志和 maafw.log，识别维护弹窗并做十五分钟静默超时判定；森空岛优先用缓存 Token，失效自动刷新。",
+          "cues": [
+            "MAA 解析 gui.log 中的完成、库存保持与跨行专精。",
+            "MaaEnd 合并双日志，识别维护弹窗与 15 分钟静默超时。",
+            "森空岛优先复用缓存 Token，失效时自动凭账密刷新。"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "runtime_guard",
+      "index": 6,
+      "title": "底层防护底座",
+      "subtitle": "runtime/ 四道可靠性保障",
+      "beats": [
+        {
+          "id": "execution_lock",
+          "step": 0,
+          "narration": "长期无人值守，稳定性靠 runtime/ 包兜底。第一道是 execution_lock.py 跨进程文件锁：同时锁住自动化实例和单个任务，就算误点两次或者定时撞车，也绝不会启动两份脚本。",
+          "cues": [
+            "第一道：execution_lock.py 提供跨进程文件锁。",
+            "细分为自动化实例锁和单任务锁，防止多实例撞车。"
+          ]
+        },
+        {
+          "id": "atomic_store",
+          "step": 1,
+          "narration": "第二道是原子存储与密钥保护：state_store 加锁原子保存状态，config_store 用 SHA-256 做冲突校验，先做 .bak 备份再原子替换，而且写回时保留星号掩码，不会把真实密钥误覆盖。",
+          "cues": [
+            "第二道：state_store 与 config_store 加锁原子写入。",
+            "先 SHA-256 冲突校验再 .bak 备份替换，保留注释。",
+            "保存时识别星号掩码，绝不误覆盖真实 Token 和 Key。"
+          ]
+        },
+        {
+          "id": "mute_and_cleanup",
+          "step": 2,
+          "narration": "第三道是静音与进程清理：volume.py 调用 Windows Core Audio 在跑任务期间自动静音，结束或报错都保证恢复原音量；completion.py 会连同游戏和模拟器的整棵进程树一起清理干净。",
+          "cues": [
+            "第三道：volume.py 运行期自动静音，异常也必恢复。",
+            "process.py 与 completion.py 按树清理游戏和模拟器。"
+          ]
+        },
+        {
+          "id": "power_countdown",
+          "step": 3,
+          "narration": "第四道是 power.py 电源控制：批次完成后不会直接硬关机，而是先进入可取消的睡眠、休眠或关机倒计时。你在电脑桌面或手机端随时都能一键取消，不怕打断临时使用。",
+          "cues": [
+            "第四道：power.py 支持可取消的睡眠、休眠或关机。",
+            "倒计时期间，桌面端与手机端都能随时一键取消。"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "nas_hub_protocol",
+      "index": 7,
+      "title": "远控链路",
+      "subtitle": "手机点击到电脑执行与截图回传",
+      "beats": [
+        {
+          "id": "phone_click",
+          "step": 0,
+          "narration": "现在把手机到电脑的真实流转完整走一遍。人在外面打开手机 PWA，点下「一键唤醒并运行」。请求带着 X-WOL-Token 发到 NAS 中枢，中枢马上把这条运行指令放进待执行队列。",
+          "cues": [
+            "第一步：在手机 PWA 点击「一键唤醒并运行」。",
+            "请求带 X-WOL-Token 抵达 NAS 中枢（:28864）。",
+            "中枢把待运行指令安全入队，准备唤醒目标电脑。"
+          ]
+        },
+        {
+          "id": "wol_and_probe",
+          "step": 1,
+          "narration": "第二步，NAS 的 wake.py 向局域网多广播发送一百零二字节的魔术包，直接点亮关机电脑的网卡。接着 probe.py 用二层 ARP、ICMP 和 TCP 综合探测，确认电脑真的上线了。",
+          "cues": [
+            "第二步：wake.py 多广播发送 102B WOL 魔术包。",
+            "probe.py 组合二层 ARP、ICMP 与 TCP 探测在线状态。"
+          ]
+        },
+        {
+          "id": "poll_and_feedback",
+          "step": 2,
+          "narration": "第三步，PC Agent 开机后主动出站连中枢，完全不需要内网穿透。中枢用 threading.Condition 瞬间唤醒长轮询把指令下发下去；电脑一边执行，一边把进度、日志和按需生成的低体积截图实时传回手机。",
+          "cues": [
+            "第三步：PC Agent 主动出站长轮询，无需内网穿透。",
+            "threading.Condition 让新指令秒级唤醒并下发执行。",
+            "执行进度、增量日志与无落盘 JPEG 截图实时回传手机。"
+          ]
+        },
+        {
+          "id": "device_fsm",
+          "step": 3,
+          "narration": "整条链路的状态都由中枢实时维护，手机顶部会清晰同步六个状态：离线、唤醒中、在线、Agent 就绪、运行中，最后进入关机或休眠，每一步进展一目了然。",
+          "cues": [
+            "中枢实时维护 6 态设备状态机，全程同步到手机端。",
+            "offline → waking → online → agent_ready → running → shutting_down。"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shadow_and_radar",
+      "index": 8,
+      "title": "离线改配与雷达",
+      "subtitle": "关机也能改参数，强更自动归因或跳过",
+      "beats": [
+        {
+          "id": "shadow_offline",
+          "step": 0,
+          "narration": "还有两个很实用的子系统。第一个是配置影子：就算电脑现在关着，你也可以在手机上切换 MAA 或 MaaEnd 方案、改好参数。中枢会作为 Desired 补丁暂存在 hub-shadow.json，并用版本号校验防止并发覆盖。",
+          "cues": [
+            "电脑关机时，手机也能直接修改游伴与 MAA / MaaEnd 参数。",
+            "补丁作为 Desired 状态暂存在 NAS 的 hub-shadow.json。",
+            "自带版本号校验，冲突时返回 HTTP 409 防止误覆盖。"
+          ]
+        },
+        {
+          "id": "shadow_apply",
+          "step": 1,
+          "narration": "等电脑下次唤醒准备跑任务前，config_sync.py 会先拉取补丁：严格过滤掉 Token 和 CDK 等敏感字段，确认脚本未在运行，先创建 .bak 备份再原子写回，最后回执清理中枢暂存。",
+          "cues": [
+            "开机执行前，config_sync.py 拉取并应用待同步补丁。",
+            "严格排除 Token 与 CDK，先备份 .bak 再原子写回。",
+            "成功后通过 /api/agent/ack 清理中枢上的暂存补丁。"
+          ]
+        },
+        {
+          "id": "radar_scan",
+          "step": 2,
+          "narration": "第二个是更新雷达 update_radar.py：它常驻在 NAS 上，定时巡检明日方舟强更热更、PRTS 活动关候选、终末地版本与预下载，以及 MAA 和 MaaEnd 新版本，有更新就写通知日志。",
+          "cues": [
+            "update_radar.py 常驻 NAS，定时巡检四方版本动态。",
+            "覆盖方舟强更热更、PRTS 活动关、终末地与脚本新版。"
+          ]
+        },
+        {
+          "id": "radar_attribution",
+          "step": 3,
+          "narration": "一旦雷达抓到游戏大版本强更，就会置位待处理标记。之后如果日常失败或超时，战报会自动附上原因归纳；如果你开启了跳过策略，还会直接跳过受影响的任务，避免电脑开机空耗。",
+          "cues": [
+            "检测到游戏大版本强更，自动置位 pending_major_updates。",
+            "任务失败时，战报自动结合雷达生成「原因归纳」。",
+            "开启跳过策略后，可自动跳过受影响任务避免空耗。"
+          ]
+        }
       ]
     },
     {
       "id": "closing",
-      "index": 6,
+      "index": 9,
       "title": "全自动闭环",
-      "subtitle": "无人值守链路与可扩展性",
-      "narration": "把这些模块串起来，就构成了一套完整的无人值守闭环：定时或手机一键唤醒、应用离线补丁、自动清日常、推战报，最后自动休眠或关机。代码分层克制、协议清晰，非常方便继续扩展新任务。以上就是 AutoGame 的架构全览。",
-      "cues": [
-        "串起这些模块，便构成完整的无人值守全自动闭环：",
-        "定时或一键唤醒 → 应用离线补丁 → 静音清日常 → 推送战报 → 自动休眠关机。",
-        "分层克制、契约清晰，新增任务只需扩展适配器并注册。感谢观看！"
+      "subtitle": "无人值守链路与双模式兜底",
+      "beats": [
+        {
+          "id": "loop_wake",
+          "step": 0,
+          "narration": "把今天讲的模块全部串起来，就是一套完整的无人值守闭环：定时计划或手机一键发出魔术包，电脑唤醒开机，后台 Agent 静默上线连回中枢。",
+          "cues": [
+            "串起全部模块，就是一套完整的无人值守闭环。",
+            "定时或手机一键唤醒开机，PC Agent 静默上线。"
+          ]
+        },
+        {
+          "id": "loop_run_report",
+          "step": 1,
+          "narration": "接着自动应用离线配置补丁，在静音环境下按北京时间额度跑完日常，再把结果和更新雷达归因汇总成战报，推送到 Server 酱。",
+          "cues": [
+            "应用离线补丁后，静音按额度清完游戏日常。",
+            "汇总日志与雷达归因，推送清晰的 Server 酱战报。"
+          ]
+        },
+        {
+          "id": "loop_sleep_fallback",
+          "step": 2,
+          "narration": "最后清理外部进程树、恢复音量、倒计时睡眠或关机。就算家里没有 NAS，也能随时在桌面端切换到 Windows 本机计划任务作为兜底。",
+          "cues": [
+            "结束后自动清理进程树、恢复音量并倒计时休眠。",
+            "没有 NAS 也能切回 Windows 本机计划任务兜底。"
+          ]
+        },
+        {
+          "id": "outro",
+          "step": 3,
+          "narration": "整套架构分层克制、契约清晰，想新增一个游戏日常，只需实现适配器并在 registry.py 注册即可接入全链路。以上就是 AutoGame「游伴」的完整架构解析，感谢观看！",
+          "cues": [
+            "新增任务只需扩展适配器，并在 registry.py 注册。",
+            "分层克制、契约清晰。以上就是游伴架构全览，感谢观看！"
+          ]
+        }
       ]
     }
   ]
