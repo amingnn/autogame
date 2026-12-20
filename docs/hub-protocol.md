@@ -9,6 +9,8 @@
 - 新增环境变量：
   - `WOL_SERVER_CHAN_ENABLED`：更新雷达 Server 酱推送开关，代码默认值 `"true"`；开发/测试环境显式设为 `"false"`，仅写入 `notify.log`。
   - `WOL_SERVER_CHAN_KEY`：Server 酱 Key（可选，也可由网页配置或 PC 同步；读取接口脱敏为 `********`）。
+  - `WOL_AUTO_PROBE`：是否启用 NAS 后台轻量定时探测 PC 状态，默认 `"true"`。
+  - `WOL_PROBE_INTERVAL_SECONDS`：定时探测间隔秒数，默认 `30`；填 `0` 关闭，启用时范围 `10..3600`。稳态零写盘，在线转离线需二次确认防抖。
   - `WOL_RADAR_INTERVAL_MINUTES`：更新雷达巡检间隔分钟数，默认 `30`。
   - `WOL_ARKNIGHTS_CHANNEL`：明日方舟渠道，`official`（默认）或 `bilibili`。
   - `WOL_ENDFIELD_CHANNEL` / `WOL_ENDFIELD_SUB_CHANNEL`：终末地渠道，默认 `1` / `1`。
@@ -16,8 +18,8 @@
   - `WOL_GITHUB_PROXY_PREFIX`：可选 GitHub 镜像前缀（如 `https://ghproxy.net/`）。
 - 持久化文件（位于 `WOL_DATA_DIR`，默认 `/app/data`）：
   - `wol-config.json`：WOL 配置、调度计划、设备在线态与历史记录。
-  - `hub-shadow.json`：PC 上报的配置快照（Reported）、手机端待同步补丁（Desired）与待执行指令队列。
-  - `update-radar.json`：四方版本快照、未处理大版本标记、活动关候选与推送去重记录。
+  - `hub-shadow.json`：PC 上报的配置快照（Reported）、双游戏与 MAA 资源本地版本（`local_versions`）、手机端待同步补丁（Desired）与待执行指令队列。
+  - `update-radar.json`：三方版本快照（明日方舟、终末地、MAA 资源）、未处理大版本标记、活动关候选、已确认版本（`acked_version`）与推送去重记录。
   - `notify.log`：纯文本更新与中枢通知日志（无论 Server 酱是否开启，均完整写入）。
 
 ## 2. NAS 中枢 HTTP API
@@ -27,44 +29,48 @@
 ### 2.1 兼容保留接口
 
 - `GET /api/health`：返回 `{ ok, service: "autogame-hub", port, auth_required, now }`。
-- `GET /api/config` / `PUT /api/config`：读写 WOL、中枢定时调度、Server 酱开关/Key、更新雷达渠道与代理参数。
+- `GET /api/config` / `PUT /api/config`：读写 WOL、中枢定时调度、定时探测间隔（`probe_interval_seconds`）、Server 酱开关/Key、更新雷达渠道与代理参数。非 PC 来源修改定时计划字段时自动写入影子队列同步回 PC `hub` 配置与 `data/schedule.json`。
 - `POST|PUT /api/schedule`：接收 PC 同步的计划时间、调度模式、默认完成动作与物理网卡信息。
 - `POST /api/wake`：立即发送 WOL 魔术包（仅唤醒不执行任务）。
 - `POST /api/event`：接收 PC 生命周期事件（`session_started`、`power_scheduled`、`power_canceled`、`session_completed`、`agent_online`、`agent_offline`）。
-- `POST /api/probe`：立即主动探测 PC 在线状态。
+- `POST /api/probe`：立即主动探测 PC 在线状态（Agent 存活时不会因无 raw socket 权限误覆写为离线）。
 
 ### 2.2 手机端 / 控制面接口
 
 - `GET /api/dashboard`：手机端聚合快照，返回：
   - `wol`：WOL 与定时调度配置、下次唤醒时间；
-  - `device`：`state`（`offline` / `waking` / `online` / `agent_ready` / `running` / `shutting_down`）、`detail`、`agent_connected`、`agent_last_seen`；
+  - `device`：`state`（`offline` / `waking` / `online` / `agent_ready` / `running` / `shutting_down`）、`detail`、`agent_connected`、`agent_last_seen`、`last_probe_at`、`probe_interval_seconds`；
   - `batch`：`running`、`started_at`、`power_countdown`（`{ action, remaining_seconds, execute_at }` 或 `null`）；
-  - `tasks`：任务状态卡片数组（`name`, `display_name`, `enabled`, `state`, `today_success_count`, `daily_limit`, `last_message`, `last_error`, `attribution`）；
+  - `tasks`：任务状态卡片数组（`name`, `display_name`, `enabled`, `state`, `today_success_count`, `daily_limit`, `last_success_at`, `last_message`, `last_error`, `attribution`）；
+  - `autogame_defaults`：从 Reported + Desired 合并出的默认完成动作（`completion_action`, `stop_processes_after_completion`, `server_chan_enabled`, `task_order`, `tasks`）；
   - `pending_commands`：尚未被 PC 消费的待执行指令列表；
   - `shadow_status`：`{ autogame_pending, maa_pending, maaend_pending, total_pending }`；
-  - `update_radar`：四方版本摘要、`pending_major_updates`、`activity_candidates`；
+  - `update_radar`：三方版本摘要、`pending_major_updates`、`activity_candidates`；
   - `server_now`。
 - `POST /api/wake-and-run`：
-  - 请求体：`{ task_name?: str | null, completion_action?: "none"|"sleep"|"hibernate"|"shutdown", stop_processes?: bool, ttl_seconds?: int }`（默认 `ttl_seconds=600`）。
+  - 请求体：`{ task_name?: str | null, completion_action?: "none"|"sleep"|"hibernate"|"shutdown", stop_processes?: bool, server_chan_enabled?: bool, ttl_seconds?: int }`（默认 `ttl_seconds=600`）。
   - 行为：写入带有效期的 `run_all`（`task_name` 为空）或 `run_task` 指令；若 Agent 在线立即唤醒长轮询派发，否则立即发送 WOL 魔术包等待 PC 上线领取。
 - `POST /api/control`：
-  - 请求体：`{ action: "run_all"|"run_task"|"stop_task"|"stop_all"|"kill_processes"|"cancel_power"|"capture_screenshot", task_name?: str, completion_action?: str, completion_action_once?: bool, stop_processes?: bool, ttl_seconds?: int }`。
+  - 请求体：`{ action: "run_all"|"run_task"|"stop_task"|"stop_all"|"kill_processes"|"cancel_power"|"capture_screenshot", task_name?: str, completion_action?: str, completion_action_once?: bool, stop_processes?: bool, server_chan_enabled?: bool, ttl_seconds?: int }`。
   - 行为：生成唯一 `request_id` 入队并立即唤醒等待中的 Agent 长轮询。
 - `GET /api/logs`：支持 `?task=all|skyland_sign|maa|maaend&level=ALL|INFO|WARNING|ERROR&limit=200`，返回 `{ session_logs, task_logs, last_report }`。
 - `GET /api/screenshot`：返回内存缓存的最新单张按需截图 `{ available, captured_at, content_type, data_base64, width, height, error }`（不保存历史截图）。
-- `GET /api/shadow`：返回游伴与 MAA/MaaEnd 的 Reported 快照及 Desired 待同步补丁。
-- `PUT /api/shadow/autogame`：提交游伴配置补丁 `{ patch: { system?, tasks?, task_order?, hub? }, base_revision? }`；PC 在线立即下发 `apply_config`，离线暂存。
+- `GET /api/shadow`：返回游伴与 MAA/MaaEnd 的 Reported 快照、Desired 待同步补丁与 `local_versions`。
+- `POST /api/shadow/report`：供独立运行（非 Agent 常驻）的桌面端在保存配置后上报脱敏配置快照、本地版本与物理网卡信息，不改变 `agent_connected` 状态。
+- `PUT /api/shadow/autogame`：提交游伴配置补丁 `{ patch: { system?, tasks?, task_order?, hub? }, base_revision? }`；PC 在线立即下发 `apply_config`，离线暂存。PC 应用 `hub` 计划补丁时同步更新 `data/schedule.json`。
 - `PUT /api/shadow/script`：提交脚本配置补丁 `{ script: "maa"|"maaend", active_profile?, tasks?: [{ id, enabled?, name?, fields?: {} }], base_revision? }`；PC 在线立即下发，离线暂存。
 - `DELETE /api/shadow/pending`：支持 `?scope=all|autogame|maa|maaend`，丢弃未同步的暂存修改。
-- `GET /api/updates`：返回完整更新雷达数据与 `notify_log_tail`。
+- `GET /api/updates`：返回完整三方更新雷达数据与 `notify_log_tail`。
 - `POST /api/updates/check`：立即执行一次更新雷达巡检。
-- `POST /api/updates/ack`：请求体 `{ target: "arknights"|"endfield"|"maa_resource" }`，清除未处理大版本提醒标记。
+- `POST /api/updates/ack`：请求体 `{ target: "arknights"|"endfield"|"maa_resource" }`，记录 `acked_version` 并清除未处理更新提醒标记（MaaEnd 与 MAA 本体自动更新，不纳入手动更新控制）。
 
 ### 2.3 PC Agent 出站接口（PC → NAS）
 
 请求体上限提升至 `2 MiB`（兼容单张压缩截图上传）。
 
-- `POST /api/agent/heartbeat`：上报 `{ agent_id, hostname, version, started_at, batch_running, power_countdown, tasks, logs_delta, task_logs_delta, last_report?, autogame_config?: { revision, data }, script_configs?: { maa?, maaend? }, tool_versions?: { maa?, maaend? }, detected_network?: { mac, ip, broadcast } }`。
+- `POST /api/agent/heartbeat`：上报 `{ agent_id, hostname, version, started_at, batch_running, power_countdown, tasks, logs_delta, task_logs_delta, last_report?, autogame_config?: { revision, data }, script_configs?: { maa?, maaend? }, tool_versions?: { maa?, maaend? }, local_versions?: { arknights?, endfield?, maa_resource? }, detected_network?: { mac, ip, broadcast } }`。
+  - PC 端 `autogame/agent/local_versions.py` 只读探测并缓存本地版本至 `data/local-versions.json`（MAA 资源读取 `resource/version.json`；明日方舟仅在模拟器端口监听时本机通过 ADB 查询 `versionName` 或读取 MAA 日志尾部，绝不上报 ADB 路径/地址；终末地优先读取运行中 `Endfield.exe` 目录/配置/注册表/PE 版本）。
+  - 检测到 `config.yaml` 磁盘修订变化且当前空闲时，Agent 先重载配置再生成快照，避免旧内存数据配新 hash；PC 端 `hub` 计划发生变更且无待下发补丁时自动反向同步到 `wol-config.json`。
 - `POST /api/agent/poll`：长轮询 `{ agent_id, timeout_seconds?: 1..30, ack_ids?: [str] }`，服务端通过 `threading.Condition` 挂起，有新指令或待同步配置补丁时立即返回 `{ commands, pending_config, update_radar_summary }`。
 - `POST /api/agent/ack`：回执 `{ request_id, status: "accepted"|"completed"|"failed", message?, applied_revision?, script_applied? }`。
 - `POST /api/agent/screenshot`：上传 `{ request_id, captured_at, width, height, data_base64, error? }`。

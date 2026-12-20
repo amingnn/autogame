@@ -13,6 +13,7 @@ from typing import Any
 
 
 VALID_SCRIPTS = ("maa", "maaend")
+VALID_LOCAL_VERSION_KEYS = ("arknights", "endfield", "maa_resource")
 VALID_SCOPES = ("all", "autogame", "maa", "maaend")
 VALID_CONTROL_ACTIONS = (
     "run_all",
@@ -109,6 +110,11 @@ def _default_shadow_state() -> dict[str, Any]:
                 "maa": "",
                 "maaend": "",
             },
+            "local_versions": {
+                "arknights": "",
+                "endfield": "",
+                "maa_resource": "",
+            },
         },
         "desired": {
             "autogame": None,
@@ -160,6 +166,9 @@ class ShadowStore:
             tv_rep = reported.get("tool_versions") if isinstance(reported.get("tool_versions"), dict) else {}
             for script in VALID_SCRIPTS:
                 base["reported"]["tool_versions"][script] = str(tv_rep.get(script) or "")
+            lv_rep = reported.get("local_versions") if isinstance(reported.get("local_versions"), dict) else {}
+            for key in VALID_LOCAL_VERSION_KEYS:
+                base["reported"]["local_versions"][key] = str(lv_rep.get(key) or "")
 
             desired = raw.get("desired") if isinstance(raw.get("desired"), dict) else {}
             ag_des = desired.get("autogame")
@@ -228,6 +237,7 @@ class ShadowStore:
                     "pending": desired["scripts"]["maaend"] is not None,
                 },
                 "tool_versions": copy.deepcopy(reported["tool_versions"]),
+                "local_versions": copy.deepcopy(reported["local_versions"]),
                 "summary": summary,
             }
 
@@ -246,12 +256,17 @@ class ShadowStore:
         with self._lock:
             return dict(self._state["reported"]["tool_versions"])
 
+    def get_local_versions(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._state["reported"]["local_versions"])
+
     def update_reported(
         self,
         *,
         autogame_config: dict[str, Any] | None = None,
         script_configs: dict[str, Any] | None = None,
         tool_versions: dict[str, Any] | None = None,
+        local_versions: dict[str, Any] | None = None,
         now_iso: str,
     ) -> bool:
         """更新 PC 上报的 Reported 快照，仅在内容变化时落盘。"""
@@ -298,6 +313,15 @@ class ShadowStore:
                     ver = str(tool_versions.get(script) or "").strip()
                     if ver and reported["tool_versions"].get(script) != ver:
                         reported["tool_versions"][script] = ver
+                        changed = True
+
+            if isinstance(local_versions, dict):
+                for key in VALID_LOCAL_VERSION_KEYS:
+                    if key not in local_versions:
+                        continue
+                    ver = str(local_versions.get(key) or "").strip()
+                    if ver and reported["local_versions"].get(key) != ver:
+                        reported["local_versions"][key] = ver
                         changed = True
 
             if changed:

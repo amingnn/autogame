@@ -1,14 +1,14 @@
 # AutoGame NAS 中枢服务
 
-纯 Python 标准库（零第三方依赖）实现的常开 NAS 中枢 Docker 服务，默认监听端口 `28864`，集成了局域网 WOL 定时唤醒、PC 后台 Agent 出站长轮询调度、配置影子同步、四方更新雷达与手机端响应式 PWA 控制面板。
+纯 Python 标准库（零第三方依赖）实现的常开 NAS 中枢 Docker 服务，默认监听端口 `28864`，集成了局域网 WOL 定时唤醒、PC 后台 Agent 出站长轮询调度、轻量定时在线探测、配置双向影子同步、三方更新雷达（明日方舟、终末地、MAA 资源）与手机端响应式 PWA「游伴」。
 
 ## 核心能力
 
 - 定时调度与远程开机：支持 NAS 统一触发定时计划（到达提前唤醒时间自动发 WOL 并入队执行指令），也支持手机端离线一键「开机并全部启动」或「仅唤醒」；
 - PC 后台 Agent 长轮询协同：通过 `POST /api/agent/heartbeat` 与基于 `threading.Condition` 的 `POST /api/agent/poll` 真长轮询维持在线通道，实时同步任务状态、增量日志、最近战报、按需低体积截图与电源倒计时；
-- 在线/离线校验状态机：结合二层 ARP/ICMP/TCP 探测、Agent 心跳与 PC 生命周期事件维护 `offline / waking / online / agent_ready / running / shutting_down` 状态；
-- 配置影子存储（`hub-shadow.json`）：支持在 PC 离线时通过手机端修改游伴与 MAA/MaaEnd 配置（严格脱敏、带版本号冲突校验），PC 上线执行前自动拉取并安全写回；
-- 更新雷达（`update-radar.json` + `notify.log`）：定时巡检明日方舟（官服/B服 `clientVersion`/`resVersion` + PRTS 活动关候选）、终末地启动器版本、MAA 资源更新与 MaaEnd Releases，无条件记录到 `notify.log` 并按配置经 Server 酱推送。
+- 在线/离线定时探测与校验状态机：后台按 `WOL_PROBE_INTERVAL_SECONDS`（默认 30 秒，稳态零写盘）结合二层 ARP/ICMP/TCP 探测、Agent 心跳与 PC 生命周期事件维护 `offline / waking / online / agent_ready / running / shutting_down` 状态；在线转离线经二次确认防抖，Agent 存活时不会被无 raw socket 权限的探测误覆盖；
+- 配置影子与双向同步（`hub-shadow.json`）：支持在 PC 离线或在线时修改游伴（含任务延迟、超时、静音、日志级别与 Server 酱等完整参数）、定时计划与 MAA/MaaEnd 配置（严格脱敏、带版本号冲突校验），支持独立桌面端上报（`POST /api/shadow/report`）；
+- 三方更新雷达（`update-radar.json` + `notify.log`）：定时巡检明日方舟（官服/B服 `clientVersion`/`resVersion` + PRTS 活动关候选）、终末地启动器版本与 MAA 资源（优先 `MaaResource/main/resource/version.json`），联动 PC 上报的本地版本自动对比与提醒，无条件记录到 `notify.log` 并按配置经 Server 酱推送。MaaEnd 与 MAA 本体自动更新，不再纳入手动更新控制。
 
 ## NAS Docker 部署
 
@@ -36,6 +36,8 @@ docker compose up -d --build
 | `WOL_PORT` | `9` | WOL UDP 端口 |
 | `WOL_LEAD_MINUTES` | `5` | 默认提前唤醒分钟数 |
 | `WOL_SHUTDOWN_VERIFY_SECONDS` | `60` | 收到关机通知后验证离线前的等待秒数 |
+| `WOL_AUTO_PROBE` | `true` | 是否启用后台轻量定时探测 PC 状态 |
+| `WOL_PROBE_INTERVAL_SECONDS` | `30` | 定时探测间隔秒数（`0` 关闭，启用时 `10..3600`） |
 | `WOL_TOKEN` | 空 | 可选访问密钥（`X-WOL-Token` 或 `Authorization: Bearer`），留空表示不鉴权 |
 | `WOL_SERVER_CHAN_ENABLED` | `true` | 更新雷达 Server 酱推送开关；设为 `false` 时仅写 `notify.log` |
 | `WOL_SERVER_CHAN_KEY` | 空 | Server 酱 Key（可选，也可由网页或 PC 同步；接口返回脱敏为 `********`） |
@@ -52,7 +54,7 @@ docker compose up -d --build
 
 - 兼容基础接口：`GET /api/health`、`GET|PUT /api/config`、`POST|PUT /api/schedule`、`POST /api/wake`、`POST /api/event`、`POST /api/probe`
 - 手机端控制与日志：`GET /api/dashboard`、`POST /api/wake-and-run`、`POST /api/control`、`GET /api/logs`、`GET /api/screenshot`
-- 配置影子接口：`GET /api/shadow`、`PUT /api/shadow/autogame`、`PUT /api/shadow/script`、`DELETE /api/shadow/pending`
+- 配置影子接口：`GET /api/shadow`、`POST /api/shadow/report`、`PUT /api/shadow/autogame`、`PUT /api/shadow/script`、`DELETE /api/shadow/pending`
 - 更新雷达接口：`GET /api/updates`、`POST /api/updates/check`、`POST /api/updates/ack`
 - PC Agent 出站接口：`POST /api/agent/heartbeat`、`POST /api/agent/poll`、`POST /api/agent/ack`、`POST /api/agent/screenshot`
 
@@ -62,7 +64,7 @@ docker compose up -d --build
 - `probe.py`：纯标准库二层 ARP、ICMP 与 TCP 主机在线探测；
 - `store.py`：`wol-config.json` 原子持久化、时区解析与轻量定时调度视图；
 - `shadow_store.py`：`hub-shadow.json` 持久化（Reported/Desired 配置影子、版本冲突校验与带 TTL 指令队列）；
-- `update_radar.py`：纯标准库四方更新巡检、PRTS 活动关候选解析与大版本未处理标记管理；
+- `update_radar.py`：纯标准库三方更新巡检（明日方舟、终末地、MAA 资源）、PRTS 活动关候选解析与本地版本对比提醒管理；
 - `hub_notify.py`：`notify.log` 中文日志记录与可选 Server 酱外发推送；
 - `service.py`：设备状态机、中枢定时调度、长轮询唤醒、仪表盘聚合与后台探测校验；
 - `http_api.py`：多线程 HTTP JSON API（2 MiB 请求体上限）与静态 PWA 资源托管；

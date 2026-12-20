@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -240,12 +241,46 @@ class DesktopBridge:
             setter(attached)
 
     def _notify_agent_reload_config(self) -> None:
-        """配置在桌面端修改保存后，通知存活的后台 Agent 立即重载配置。"""
+        """配置在桌面端修改保存后，通知存活的后台 Agent 重载；独立模式则异步上报快照至中枢。"""
 
         client = self._ipc_client()
-        if client is None or not client.ipc_file.is_file():
+        if client is not None and client.ipc_file.is_file():
+            resp = client.post_action("/ipc/reload-config", {}, timeout=_LOCAL_IPC_STATUS_TIMEOUT)
+            if resp is not None:
+                return
+        self._report_shadow_async()
+
+    def _report_shadow_async(self) -> None:
+        """独立运行桌面端时异步向 NAS 中枢上报最新脱敏配置与本地版本，不阻塞 UI。"""
+
+        if self._backend is None:
             return
-        client.post_action("/ipc/reload-config", {}, timeout=_LOCAL_IPC_STATUS_TIMEOUT)
+        try:
+            config = self._backend.call(lambda: self._backend.manager.config)
+        except Exception:
+            return
+        from autogame.agent.client import HubClient, resolve_hub_settings
+
+        settings = resolve_hub_settings(config)
+        if not settings["enabled"] or not settings["url"]:
+            return
+
+        def worker() -> None:
+            try:
+                from autogame.agent.config_sync import ConfigSyncManager
+
+                payload = self._backend.call(
+                    lambda: ConfigSyncManager().collect_reported_state(self._backend.manager)
+                )
+                hub_client = HubClient(str(settings["url"]), str(settings["token"]))
+                try:
+                    hub_client.report_shadow(payload, timeout=5.0)
+                finally:
+                    hub_client.close()
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, name="desktop-shadow-report", daemon=True).start()
 
     def _safe_hub_snapshot(self) -> dict[str, object]:
         """读取当前配置中的脱敏中枢配置副本。"""

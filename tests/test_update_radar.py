@@ -20,9 +20,8 @@ from wol.store import WolStateStore
 from wol.update_radar import (
     ARKNIGHTS_VERSION_URL_TEMPLATE,
     ENDFIELD_LATEST_URL_TEMPLATE,
-    MAAEND_GITHUB_RELEASE_URL,
-    MAA_GITHUB_RELEASE_URL,
     MAA_OTA_STABLE_URL,
+    MAA_RESOURCE_PRIMARY_URL,
     MAA_RESOURCE_VERSION_URL,
     PRTS_CURRENT_ACTIVITY_URL,
     UpdateRadar,
@@ -100,21 +99,16 @@ class UpdateRadarTests(unittest.TestCase):
                 }
             },
             "ef": {"version": "1.0.10", "pre_download": {}},
-            "maa_ota_ok": True,
+            "maa_res_primary_ok": True,
+            "maa_res_primary": {"last_updated": "2026-12-17 12:00:00", "activity": {"name": "矢量突破"}},
+            "maa_res_root": {"version": "2026-12-17 20:00:00", "details": "MaaResource 备用源活动适配"},
             "maa_ota": {"version": "v6.23.4", "details": "常规干员与基建数据更新"},
-            "maa_res": {"version": "v6.24.0", "details": "MaaResource 备用源活动适配"},
-            "maaend": {
-                "tag_name": "v1.0.0",
-                "name": "MaaEnd v1.0.0",
-                "html_url": "https://github.com/MaaXYZ/MaaEnd/releases/tag/v1.0.0",
-                "body": "# 初始稳定版\n支持自动化日常巡检",
-            },
         }
 
         ak_url = ARKNIGHTS_VERSION_URL_TEMPLATE.format(channel="official")
         ef_url = ENDFIELD_LATEST_URL_TEMPLATE.format(channel="1", sub_channel="1")
-        proxied_maa_res = apply_github_proxy(MAA_RESOURCE_VERSION_URL, "https://ghproxy.net/")
-        proxied_maaend = apply_github_proxy(MAAEND_GITHUB_RELEASE_URL, "https://ghproxy.net/")
+        proxied_maa_primary = apply_github_proxy(MAA_RESOURCE_PRIMARY_URL, "https://ghproxy.net/")
+        proxied_maa_root = apply_github_proxy(MAA_RESOURCE_VERSION_URL, "https://ghproxy.net/")
 
         def fake_getter(url: str, http_proxy: str, timeout: float) -> tuple[int, str]:
             requested_urls.append((url, http_proxy))
@@ -126,16 +120,14 @@ class UpdateRadarTests(unittest.TestCase):
                 return 200, json.dumps(upstream_state["prts"])
             if url == ef_url:
                 return 200, json.dumps(upstream_state["ef"])
+            if url in {proxied_maa_primary, MAA_RESOURCE_PRIMARY_URL}:
+                if not upstream_state["maa_res_primary_ok"]:
+                    raise RuntimeError("MaaResource primary 404")
+                return 200, json.dumps(upstream_state["maa_res_primary"])
+            if url in {proxied_maa_root, MAA_RESOURCE_VERSION_URL}:
+                return 200, json.dumps(upstream_state["maa_res_root"])
             if url == MAA_OTA_STABLE_URL:
-                if not upstream_state["maa_ota_ok"]:
-                    raise RuntimeError("ota.maa.plus timeout")
                 return 200, json.dumps(upstream_state["maa_ota"])
-            if url in {proxied_maa_res, MAA_RESOURCE_VERSION_URL}:
-                return 200, json.dumps(upstream_state["maa_res"])
-            if url == MAA_GITHUB_RELEASE_URL:
-                return 200, json.dumps({"tag_name": "v6.24.0", "body": "GitHub fallback"})
-            if url in {proxied_maaend, MAAEND_GITHUB_RELEASE_URL}:
-                return 200, json.dumps(upstream_state["maaend"])
             raise AssertionError(f"未预期的外网请求：{url}")
 
         store = WolStateStore(
@@ -180,11 +172,16 @@ class UpdateRadarTests(unittest.TestCase):
             tz_name="Asia/Shanghai",
             auto_radar=False,
         )
-        # 模拟 PC 本地版本已上报，同时 MAA 今日已经成功 1 次（用于验证基线防误清）
+        # 模拟 PC 本地版本已上报（双游戏 + MAA 资源），同时 MAA 今日已经成功 1 次（用于验证基线防误清）
         service.handle_agent_heartbeat(
             {
                 "agent_id": "pc-radar",
                 "tool_versions": {"maa": "v6.23.4", "maaend": "v1.0.0"},
+                "local_versions": {
+                    "arknights": "2.4.61",
+                    "endfield": "1.0.10",
+                    "maa_resource": "2026-12-17 12:00:00",
+                },
                 "tasks": [
                     {"name": "maa", "state": "succeeded", "today_success_count": 1},
                     {"name": "maaend", "state": "idle", "today_success_count": 0},
@@ -192,11 +189,14 @@ class UpdateRadarTests(unittest.TestCase):
             }
         )
 
-        # 第 1 轮：基线采样，不产生大版本误报，记录 PRTS 活动候选
+        # 第 1 轮：基线采样，不产生大版本误报，记录 PRTS 活动候选，且 targets 不包含 maaend
         snap1 = service.check_updates_now()
+        self.assertEqual(set(snap1["targets"].keys()), {"arknights", "endfield", "maa_resource"})
         self.assertEqual(snap1["pending_major_updates"], {})
+        self.assertEqual(snap1["targets"]["maa_resource"]["summary"], "适配活动：矢量突破")
+        self.assertFalse(snap1["targets"]["maa_resource"]["has_update"])
         self.assertEqual([c["stage"] for c in snap1["activity_candidates"]], ["DS-6", "DS-7", "DS-8"])
-        self.assertTrue(any(url == proxied_maaend and proxy == "http://127.0.0.1:7890" for url, proxy in requested_urls))
+        self.assertTrue(any(url == proxied_maa_primary and proxy == "http://127.0.0.1:7890" for url, proxy in requested_urls))
 
         # 第 2 轮：明日方舟仅 resVersion 热更 + 终末地开放预下载 -> 不置位 pending_major_updates
         self.current_now += timedelta(minutes=30)
@@ -208,26 +208,28 @@ class UpdateRadarTests(unittest.TestCase):
         self.assertEqual(snap2["targets"]["endfield"]["pre_download_version"], "1.1.0")
         self.assertEqual(len(pushed_calls), 0, "server_chan_enabled=False 时绝不能触发 Server 酱推送")
 
-        # 第 3 轮：明日方舟 clientVersion 大版本强更 + PRTS 故障静默降级 + 终末地大版本更新 + MAA OTA 失败回退 MaaResource + MaaEnd 新 Release
+        # 第 3 轮：明日方舟 clientVersion 大版本强更 + PRTS 故障静默降级 + 终末地大版本更新 + MAA 主源失败回退 root version.json
         self.current_now += timedelta(minutes=30)
         upstream_state["ak"]["clientVersion"] = "2.5.01"
         upstream_state["prts_ok"] = False
         upstream_state["ef"]["version"] = "1.1.0"
-        upstream_state["maa_ota_ok"] = False
-        upstream_state["maaend"]["tag_name"] = "v1.2.0"
-        upstream_state["maaend"]["html_url"] = "https://github.com/MaaXYZ/MaaEnd/releases/tag/v1.2.0"
-        upstream_state["maaend"]["body"] = "## v1.2.0 更新内容\n- 适配终末地 1.1.0\n- 修复基建识别"
+        upstream_state["maa_res_primary_ok"] = False
         snap3 = service.check_updates_now()
 
         self.assertIn("arknights", snap3["pending_major_updates"])
         self.assertIn("endfield", snap3["pending_major_updates"])
         # PRTS 故障时保留既有候选，且不影响明日方舟版本检测
         self.assertEqual([c["stage"] for c in snap3["activity_candidates"]], ["DS-6", "DS-7", "DS-8"])
-        self.assertEqual(snap3["targets"]["maa_resource"]["latest_version"], "v6.24.0")
+        self.assertEqual(snap3["targets"]["maa_resource"]["latest_version"], "2026-12-17 20:00:00")
         self.assertTrue(snap3["targets"]["maa_resource"]["has_update"])
-        self.assertEqual(snap3["targets"]["maaend"]["latest_version"], "v1.2.0")
-        self.assertTrue(snap3["targets"]["maaend"]["has_update"])
         self.assertEqual(len(pushed_calls), 0)
+
+        # 验证确认 maa_resource 后不会在旧本地版本再次上报时反复弹窗
+        service.ack_update({"target": "maa_resource"})
+        service.handle_agent_heartbeat(
+            {"agent_id": "pc-radar", "local_versions": {"maa_resource": "2026-12-17 12:00:00"}}
+        )
+        self.assertFalse(service.get_updates()["targets"]["maa_resource"]["has_update"])
 
         # 第 4 轮：重复巡检相同版本应去重，不再追加重复事件
         self.current_now += timedelta(minutes=30)

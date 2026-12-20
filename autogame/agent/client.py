@@ -175,6 +175,16 @@ class HubClient:
     ) -> dict[str, Any]:
         return self._request("POST", "/api/agent/heartbeat", payload=payload, timeout=timeout)
 
+    def report_shadow(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        timeout: float = 5.0,
+    ) -> dict[str, Any]:
+        """独立桌面端上报配置快照与本地版本（不触发 Agent 在线态变更）。"""
+
+        return self._request("POST", "/api/shadow/report", payload=payload, timeout=timeout)
+
     def poll(
         self,
         agent_id: str,

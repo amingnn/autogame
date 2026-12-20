@@ -61,10 +61,12 @@ def build_service_from_env(data_dir: Path | None = None) -> WolService:
     config_path = Path(os.environ.get("WOL_CONFIG_PATH") or (resolved_data / "wol-config.json"))
     store = WolStateStore(config_path)
     auto_radar = parse_bool(os.environ.get("WOL_RADAR_ENABLED", "true"), default=True, label="更新雷达开关")
+    auto_probe = parse_bool(os.environ.get("WOL_AUTO_PROBE", "true"), default=True, label="定时探测开关")
     return WolService(
         store,
         token=os.environ.get("WOL_TOKEN", ""),
         auto_radar=auto_radar,
+        auto_probe=auto_probe,
     )
 
 

@@ -1,0 +1,740 @@
+"""PC 端本地游戏（明日方舟 / 终末地）与 MAA 资源版本只读自动探测与持久化缓存。
+
+严格遵循安全边界：
+- 只做只读探测，绝不启动模拟器、游戏或任何修改操作；
+- 仅在本机读取 MAA ConnectSettings 用于探测运行中的模拟器，绝不写入缓存或返回值；
+- 单项探测失败时静默降级并保留缓存，绝不阻断 Agent 心跳上报。
+"""
+
+from __future__ import annotations
+
+import configparser
+import ctypes
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from autogame.config import Config
+from autogame.runtime.process import find_processes
+from autogame.tasks.maa_config import resolve_maa_config_path
+from autogame.tasks.maaend_config import load_jsonc_file, resolve_maaend_config_path
+
+
+CACHE_FILENAME = "local-versions.json"
+_MAX_LOG_TAIL_BYTES = 512 * 1024
+_MAX_CONFIG_FILE_BYTES = 2 * 1024 * 1024
+
+_VERSION_NAME_PATTERN = re.compile(r"versionName=([0-9]+(?:\.[0-9]+)+[^\s]*)")
+_LOG_VERSION_PATTERNS = (
+    re.compile(r"versionName[=:\s]+([0-9]+(?:\.[0-9]+)+[^\s,;\"']*)"),
+    re.compile(r"clientVersion[\"'\s:=]+([0-9]+(?:\.[0-9]+)+[^\s,;\"']*)"),
+)
+_SEMVER_EXTRACT_PATTERN = re.compile(r"([0-9]+(?:\.[0-9]+){1,3})")
+_HOST_PORT_PATTERN = re.compile(r"^([A-Za-z0-9._-]+):(\d{1,5})$")
+_ENDFIELD_EXE_PATH_PATTERN = re.compile(
+    r"([A-Za-z]:[\\/][^\"'\r\n]*?Endfield\.exe)", re.IGNORECASE
+)
+
+
+def _utc_iso() -> str:
+    return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+
+
+def _load_cache(cache_path: Path) -> dict[str, Any]:
+    if not cache_path.is_file():
+        return {}
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_cache(cache_path: Path, data: dict[str, Any]) -> None:
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = cache_path.with_name(cache_path.name + ".tmp")
+        temp_path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temp_path, cache_path)
+    except OSError:
+        pass
+
+
+def _resolve_root_from_script(script_path: str | Path | None) -> Path | None:
+    if script_path is None:
+        return None
+    raw = str(script_path).strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    if path.is_dir():
+        return path
+    if path.suffix.lower() == ".json":
+        return path.parent.parent if path.parent.name.lower() == "config" else path.parent
+    return path.parent
+
+
+def _read_json_safe(path: Path) -> dict[str, Any] | None:
+    try:
+        if not path.is_file() or path.stat().st_size > _MAX_CONFIG_FILE_BYTES:
+            return None
+        parsed = json.loads(path.read_text(encoding="utf-8-sig"))
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def detect_maa_resource_version(maa_script_path: str | Path | None) -> dict[str, str]:
+    """从 MAA 本地 resource/version.json 等文件读取资源更新时间/版本号。"""
+
+    root = _resolve_root_from_script(maa_script_path)
+    if root is None:
+        return {}
+    candidates = (
+        root / "resource" / "version.json",
+        root / "cache" / "version.json",
+        root / "version.json",
+    )
+    for path in candidates:
+        data = _read_json_safe(path)
+        if not data:
+            continue
+        ver = str(
+            data.get("last_updated")
+            or data.get("resource_version")
+            or data.get("version")
+            or data.get("date")
+            or ""
+        ).strip()
+        if ver:
+            result = {"version": ver, "source": path.name}
+            activity = data.get("activity")
+            if isinstance(activity, dict) and activity.get("name"):
+                result["activity"] = str(activity["name"]).strip()
+            return result
+    return {}
+
+
+def _is_tcp_port_open(host: str, port: int, timeout: float = 0.25) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _default_adb_runner(
+    adb_path: str,
+    address: str,
+    package_name: str,
+    timeout: float = 3.0,
+) -> str:
+    cmd = [adb_path, "-s", address, "shell", "dumpsys", "package", package_name]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    completed = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        creationflags=creationflags,
+        check=False,
+    )
+    return completed.stdout or ""
+
+
+def _scan_maa_logs_for_arknights_version(root: Path) -> str:
+    log_paths = (
+        root / "debug" / "gui.log",
+        root / "debug" / "asst.log",
+    )
+    for path in log_paths:
+        try:
+            if not path.is_file():
+                continue
+            size = path.stat().st_size
+            with path.open("rb") as handle:
+                if size > _MAX_LOG_TAIL_BYTES:
+                    handle.seek(size - _MAX_LOG_TAIL_BYTES)
+                chunk = handle.read()
+        except OSError:
+            continue
+        text = chunk.decode("utf-8", errors="replace")
+        for line in reversed(text.splitlines()):
+            for pattern in _LOG_VERSION_PATTERNS:
+                match = pattern.search(line)
+                if match:
+                    return match.group(1).strip()
+    return ""
+
+
+def detect_arknights_local_version(
+    maa_script_path: str | Path | None,
+    *,
+    cached: Mapping[str, Any] | None = None,
+    allow_adb: bool = True,
+    adb_runner: Callable[[str, str, str], str] | None = None,
+    port_checker: Callable[[str, int], bool] | None = None,
+) -> dict[str, str]:
+    """探测明日方舟本地客户端版本（仅本机读取 ADB 配置且仅在模拟器端口监听时调用 ADB）。"""
+
+    cached_ak = cached.get("arknights") if isinstance(cached, Mapping) else None
+    fallback_ver = (
+        str(cached_ak.get("version") or "").strip()
+        if isinstance(cached_ak, Mapping)
+        else ""
+    )
+
+    config_path = resolve_maa_config_path(maa_script_path)
+    root = _resolve_root_from_script(maa_script_path)
+    client_type = "Official"
+    adb_path = ""
+    address = ""
+
+    if config_path is not None and config_path.is_file():
+        data = _read_json_safe(config_path)
+        if data:
+            current_name = str(data.get("Current") or "").strip()
+            configs = data.get("Configurations")
+            active_cfg = configs.get(current_name) if isinstance(configs, dict) else None
+            if not isinstance(active_cfg, dict) and isinstance(configs, dict) and configs:
+                active_cfg = next(iter(configs.values()))
+            if isinstance(active_cfg, dict):
+                gui_node = active_cfg.get("Gui")
+                if isinstance(gui_node, dict):
+                    runtime = gui_node.get("RuntimeSettings")
+                    if isinstance(runtime, dict):
+                        client_type = str(runtime.get("ClientType") or "Official").strip()
+                    connect = gui_node.get("ConnectSettings")
+                    if isinstance(connect, dict):
+                        adb_path = str(connect.get("AdbPath") or "").strip()
+                        address = str(connect.get("Address") or "").strip()
+
+    package_name = (
+        "com.hypergryph.arknights.bilibili"
+        if client_type.lower() == "bilibili"
+        else "com.hypergryph.arknights"
+    )
+
+    # 1. 模拟器当前在线时通过 ADB 只读查询 versionName（严禁把 adb_path/address 写入返回或缓存）
+    if allow_adb and address:
+        match_addr = _HOST_PORT_PATTERN.match(address)
+        if match_addr:
+            host, port_str = match_addr.groups()
+            port = int(port_str)
+            checker = port_checker or _is_tcp_port_open
+            if 1 <= port <= 65535 and checker(host, port):
+                effective_adb = adb_path or "adb"
+                if effective_adb == "adb" or Path(effective_adb).is_file():
+                    runner = adb_runner or _default_adb_runner
+                    try:
+                        output = runner(effective_adb, address, package_name)
+                        ver_match = _VERSION_NAME_PATTERN.search(output or "")
+                        if ver_match:
+                            return {"version": ver_match.group(1).strip(), "source": "adb"}
+                    except Exception:
+                        pass
+
+    # 2. 从 MAA 日志尾部匹配历史记录的版本号
+    if root is not None:
+        log_ver = _scan_maa_logs_for_arknights_version(root)
+        if log_ver:
+            return {"version": log_ver, "source": "maa_log"}
+
+    # 3. 回退到本地缓存（绝不包含 ADB 地址等敏感信息）
+    if fallback_ver:
+        return {"version": fallback_ver, "source": "cache"}
+    return {}
+
+
+def _extract_version_from_ini(path: Path) -> str:
+    try:
+        if not path.is_file() or path.stat().st_size > _MAX_CONFIG_FILE_BYTES:
+            return ""
+        text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
+    except OSError:
+        return ""
+    if not text:
+        return ""
+    # 部分新版本启动器 config.ini 实际内容为 JSON
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                for key in ("version", "game_version", "client_version", "pkg_version"):
+                    val = str(parsed.get(key) or "").strip()
+                    if val:
+                        return val
+        except ValueError:
+            pass
+    parser = configparser.ConfigParser()
+    try:
+        parser.read_string(text)
+        for section in parser.sections():
+            for key in ("game_version", "client_version", "version", "pkg_version"):
+                if parser.has_option(section, key):
+                    val = parser.get(section, key).strip().strip('"').strip("'")
+                    if val:
+                        return val
+    except configparser.Error:
+        pass
+    # 兜底正则逐行解析无 section header 的键值对
+    for line in text.splitlines():
+        clean = line.strip()
+        if not clean or clean.startswith(("#", ";", "[")):
+            continue
+        if "=" not in clean:
+            continue
+        k, v = clean.split("=", 1)
+        if k.strip().lower() in {"game_version", "client_version", "version", "pkg_version"}:
+            val = v.strip().strip('"').strip("'")
+            if val:
+                return val
+    return ""
+
+
+def _extract_version_from_json_file(path: Path) -> str:
+    data = _read_json_safe(path)
+    if not data:
+        return ""
+    for key in ("game_version", "client_version", "version", "pkg_version", "Version"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    pkg = data.get("pkg")
+    if isinstance(pkg, dict) and isinstance(pkg.get("version"), str) and pkg["version"].strip():
+        return pkg["version"].strip()
+    nested = data.get("data")
+    if isinstance(nested, dict):
+        for key in ("version", "game_version"):
+            val = nested.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ""
+
+
+def _extract_version_from_app_info(path: Path) -> str:
+    try:
+        if not path.is_file() or path.stat().st_size > 65536:
+            return ""
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+    match = _SEMVER_EXTRACT_PATTERN.search(text)
+    return match.group(1) if match else ""
+
+
+def _normalize_exe_version(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    parts = text.split(".")
+    if len(parts) == 4 and parts[3] == "0":
+        return ".".join(parts[:3])
+    return text
+
+
+def _get_windows_file_version(exe_path: Path) -> str:
+    if sys.platform != "win32" or not exe_path.is_file():
+        return ""
+    try:
+        version_dll = ctypes.windll.version
+        path_str = str(exe_path)
+        handle = ctypes.c_ulong(0)
+        size = version_dll.GetFileVersionInfoSizeW(path_str, ctypes.byref(handle))
+        if not size:
+            return ""
+        buf = ctypes.create_string_buffer(size)
+        if not version_dll.GetFileVersionInfoW(path_str, 0, size, buf):
+            return ""
+        lp_buf = ctypes.c_void_p()
+        u_len = ctypes.c_uint(0)
+        if not version_dll.VerQueryValueW(buf, "\\", ctypes.byref(lp_buf), ctypes.byref(u_len)):
+            return ""
+        if u_len.value < 16 or not lp_buf.value:
+            return ""
+        # VS_FIXEDFILEINFO: dwFileVersionMS at offset 8, dwFileVersionLS at offset 12
+        fixed = ctypes.string_at(lp_buf.value, 16)
+        ms = int.from_bytes(fixed[8:12], "little")
+        ls = int.from_bytes(fixed[12:16], "little")
+        ver = f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
+        return _normalize_exe_version(ver)
+    except Exception:
+        return ""
+
+
+def _probe_endfield_registry() -> tuple[list[Path], str]:
+    if sys.platform != "win32":
+        return [], ""
+    dirs: list[Path] = []
+    reg_version = ""
+    try:
+        import winreg
+    except ImportError:
+        return dirs, reg_version
+
+    direct_keys = (
+        (winreg.HKEY_CURRENT_USER, r"Software\Hypergryph\Endfield"),
+        (winreg.HKEY_CURRENT_USER, r"Software\Gryphline\Endfield"),
+    )
+    for hive, subkey in direct_keys:
+        try:
+            with winreg.OpenKey(hive, subkey) as key:
+                for val_name in ("InstallLocation", "InstallPath", "GameInstallPath", "Path"):
+                    try:
+                        val, _ = winreg.QueryValueEx(key, val_name)
+                        if isinstance(val, str) and val.strip():
+                            dirs.append(Path(val.strip()))
+                    except OSError:
+                        continue
+                if not reg_version:
+                    for val_name in ("DisplayVersion", "Version", "GameVersion"):
+                        try:
+                            val, _ = winreg.QueryValueEx(key, val_name)
+                            if isinstance(val, str) and val.strip():
+                                reg_version = val.strip()
+                                break
+                        except OSError:
+                            continue
+        except OSError:
+            continue
+
+    uninstall_roots = (
+        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+    )
+    for hive, root_key in uninstall_roots:
+        try:
+            with winreg.OpenKey(hive, root_key) as root_handle:
+                idx = 0
+                while True:
+                    try:
+                        child_name = winreg.EnumKey(root_handle, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    try:
+                        with winreg.OpenKey(root_handle, child_name) as child:
+                            display_name = ""
+                            try:
+                                raw_name, _ = winreg.QueryValueEx(child, "DisplayName")
+                                display_name = str(raw_name or "")
+                            except OSError:
+                                pass
+                            if not any(kw in display_name.lower() for kw in ("endfield", "终末地")):
+                                continue
+                            for loc_key in ("InstallLocation", "DisplayIcon"):
+                                try:
+                                    raw_loc, _ = winreg.QueryValueEx(child, loc_key)
+                                    loc_str = str(raw_loc or "").strip().strip('"').split(",", 1)[0]
+                                    if loc_str:
+                                        p = Path(loc_str)
+                                        dirs.append(p.parent if p.suffix.lower() == ".exe" else p)
+                                except OSError:
+                                    continue
+                            if not reg_version:
+                                try:
+                                    raw_ver, _ = winreg.QueryValueEx(child, "DisplayVersion")
+                                    if isinstance(raw_ver, str) and raw_ver.strip():
+                                        reg_version = raw_ver.strip()
+                                except OSError:
+                                    continue
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+    return dirs, reg_version
+
+
+def _extract_paths_from_maaend_config(maaend_script_path: str | Path | None) -> list[Path]:
+    config_path = resolve_maaend_config_path(maaend_script_path)
+    if config_path is None or not config_path.is_file():
+        return []
+    try:
+        data = load_jsonc_file(config_path)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+
+    found: list[Path] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, str):
+            for match in _ENDFIELD_EXE_PATH_PATTERN.finditer(node):
+                found.append(Path(match.group(1)).parent)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, dict):
+            for key, val in node.items():
+                if "mirrorchyan" in str(key).lower():
+                    continue
+                walk(val)
+
+    instances = data.get("instances")
+    if isinstance(instances, list):
+        walk(instances)
+    return found
+
+
+def _collect_launcher_appdata_versions() -> list[tuple[Path, str]]:
+    results: list[tuple[Path, str]] = []
+    for env_key in ("LOCALAPPDATA", "APPDATA"):
+        base_str = os.environ.get(env_key, "").strip()
+        if not base_str:
+            continue
+        hg_dir = Path(base_str) / "Hypergryph"
+        if not hg_dir.is_dir():
+            continue
+        for suffix in ("*.json", "*.ini"):
+            try:
+                files = list(hg_dir.rglob(suffix))[:20]
+            except OSError:
+                continue
+            for file_path in files:
+                try:
+                    if file_path.stat().st_size > _MAX_CONFIG_FILE_BYTES:
+                        continue
+                except OSError:
+                    continue
+                ver = (
+                    _extract_version_from_json_file(file_path)
+                    if file_path.suffix.lower() == ".json"
+                    else _extract_version_from_ini(file_path)
+                )
+                if ver and any(kw in str(file_path).lower() for kw in ("endfield", "6ll0kjuqhbvz33wk")):
+                    results.append((file_path.parent, ver))
+    return results
+
+
+def _default_endfield_process_paths() -> list[Path]:
+    paths: list[Path] = []
+    for proc in find_processes("Endfield.exe"):
+        try:
+            exe = proc.exe()
+            if exe:
+                paths.append(Path(exe))
+        except Exception:
+            continue
+    return paths
+
+
+def _extract_endfield_version_in_dir(install_dir: Path) -> tuple[str, str]:
+    # 1. 游戏目录 config.ini
+    ini_ver = _extract_version_from_ini(install_dir / "config.ini")
+    if ini_ver:
+        return ini_ver, "config.ini"
+
+    # 2. 常见版本 JSON 文件
+    for rel in (
+        Path("version.json"),
+        Path("Endfield_Data") / "StreamingAssets" / "version.json",
+    ):
+        ver = _extract_version_from_json_file(install_dir / rel)
+        if ver:
+            return ver, rel.as_posix()
+
+    # 3. 上级启动器目录 config.ini / launcher_config.json
+    parent = install_dir.parent
+    if parent != install_dir:
+        for name in ("config.ini", "launcher_config.json"):
+            candidate = parent / name
+            ver = (
+                _extract_version_from_ini(candidate)
+                if candidate.suffix.lower() == ".ini"
+                else _extract_version_from_json_file(candidate)
+            )
+            if ver:
+                return ver, f"launcher:{name}"
+
+    # 4. Endfield.exe PE FileVersion / ProductVersion
+    exe_ver = _get_windows_file_version(install_dir / "Endfield.exe")
+    if exe_ver:
+        return exe_ver, "exe_version"
+
+    # 5. app.info 兜底（仅当包含语义化版本号）
+    for rel in (Path("app.info"), Path("Endfield_Data") / "app.info"):
+        ver = _extract_version_from_app_info(install_dir / rel)
+        if ver:
+            return ver, rel.as_posix()
+
+    return "", ""
+
+
+def detect_endfield_local_version(
+    maaend_script_path: str | Path | None,
+    *,
+    cached: Mapping[str, Any] | None = None,
+    process_paths_fn: Callable[[], list[Path]] | None = None,
+    registry_probe_fn: Callable[[], tuple[list[Path], str]] | None = None,
+) -> dict[str, str]:
+    """只读探测终末地 PC 本地客户端版本（支持运行进程、缓存目录、配置、注册表与文件版本）。"""
+
+    cached_ef = cached.get("endfield") if isinstance(cached, Mapping) else None
+    cached_ver = (
+        str(cached_ef.get("version") or "").strip()
+        if isinstance(cached_ef, Mapping)
+        else ""
+    )
+    cached_dir = (
+        str(cached_ef.get("install_dir") or "").strip()
+        if isinstance(cached_ef, Mapping)
+        else ""
+    )
+
+    candidates: list[Path] = []
+    seen_dirs: set[str] = set()
+
+    def push_dir(path: Path) -> None:
+        raw = str(path).strip()
+        if not raw:
+            return
+        key = os.path.normcase(raw)
+        if key in seen_dirs:
+            return
+        seen_dirs.add(key)
+        candidates.append(path)
+
+    # 1. 运行中的 Endfield.exe 进程目录
+    proc_fn = process_paths_fn or _default_endfield_process_paths
+    try:
+        for exe_path in proc_fn():
+            push_dir(exe_path.parent if exe_path.suffix.lower() == ".exe" else exe_path)
+    except Exception:
+        pass
+
+    # 2. 缓存的安装目录
+    if cached_dir:
+        push_dir(Path(cached_dir))
+
+    # 3. mxu-MaaEnd.json 中记录的 Endfield.exe 路径
+    for cfg_dir in _extract_paths_from_maaend_config(maaend_script_path):
+        push_dir(cfg_dir)
+
+    # 4. Windows 注册表
+    reg_fn = registry_probe_fn or _probe_endfield_registry
+    reg_dirs, reg_version = reg_fn()
+    for reg_dir in reg_dirs:
+        push_dir(reg_dir)
+
+    for install_dir in candidates:
+        if not install_dir.is_dir():
+            continue
+        ver, source = _extract_endfield_version_in_dir(install_dir)
+        if ver:
+            return {"version": ver, "source": source, "install_dir": str(install_dir)}
+
+    # 5. 启动器 AppData 小型配置
+    for _dir, ver in _collect_launcher_appdata_versions():
+        if ver:
+            return {"version": ver, "source": "appdata"}
+
+    if reg_version:
+        return {"version": reg_version, "source": "registry"}
+
+    if cached_ver:
+        out = {"version": cached_ver, "source": "cache"}
+        if cached_dir:
+            out["install_dir"] = cached_dir
+        return out
+    return {}
+
+
+def collect_local_versions(
+    config: Config,
+    *,
+    allow_adb: bool = True,
+) -> dict[str, str]:
+    """统一收集并缓存明日方舟、终末地与 MAA 资源本地版本（仅返回脱敏版本号映射）。"""
+
+    cache_path = config.paths.data_dir / CACHE_FILENAME
+    cached = _load_cache(cache_path)
+    next_cache = dict(cached)
+    cache_dirty = False
+    now_iso = _utc_iso()
+
+    maa_task = config.tasks.get("maa")
+    maaend_task = config.tasks.get("maaend")
+    maa_path = maa_task.script_path if maa_task else ""
+    maaend_path = maaend_task.script_path if maaend_task else ""
+
+    result = {
+        "arknights": "",
+        "endfield": "",
+        "maa_resource": "",
+    }
+
+    try:
+        res_info = detect_maa_resource_version(maa_path)
+        if res_info.get("version"):
+            result["maa_resource"] = res_info["version"]
+            prev = cached.get("maa_resource") if isinstance(cached.get("maa_resource"), dict) else {}
+            if prev.get("version") != res_info["version"] or prev.get("source") != res_info.get("source"):
+                next_cache["maa_resource"] = {
+                    "version": res_info["version"],
+                    "source": res_info.get("source", ""),
+                    "updated_at": now_iso,
+                }
+                cache_dirty = True
+    except Exception:
+        pass
+
+    try:
+        ak_info = detect_arknights_local_version(
+            maa_path,
+            cached=cached,
+            allow_adb=allow_adb,
+        )
+        if ak_info.get("version"):
+            result["arknights"] = ak_info["version"]
+            prev = cached.get("arknights") if isinstance(cached.get("arknights"), dict) else {}
+            if prev.get("version") != ak_info["version"]:
+                next_cache["arknights"] = {
+                    "version": ak_info["version"],
+                    "source": ak_info.get("source", ""),
+                    "updated_at": now_iso,
+                }
+                cache_dirty = True
+    except Exception:
+        pass
+
+    try:
+        ef_info = detect_endfield_local_version(
+            maaend_path,
+            cached=cached,
+        )
+        if ef_info.get("version"):
+            result["endfield"] = ef_info["version"]
+            prev = cached.get("endfield") if isinstance(cached.get("endfield"), dict) else {}
+            new_dir = ef_info.get("install_dir", prev.get("install_dir", ""))
+            if prev.get("version") != ef_info["version"] or prev.get("install_dir") != new_dir:
+                entry: dict[str, Any] = {
+                    "version": ef_info["version"],
+                    "source": ef_info.get("source", ""),
+                    "updated_at": now_iso,
+                }
+                if new_dir:
+                    entry["install_dir"] = new_dir
+                next_cache["endfield"] = entry
+                cache_dirty = True
+    except Exception:
+        pass
+
+    if cache_dirty:
+        _save_cache(cache_path, next_cache)
+
+    return result

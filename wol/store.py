@@ -28,6 +28,7 @@ MAX_HISTORY_ITEMS = 30
 DEFAULT_LISTEN_PORT = 28864
 DEFAULT_WAKE_VERIFY_SECONDS = 90
 DEFAULT_SHUTDOWN_VERIFY_SECONDS = 60
+DEFAULT_PROBE_INTERVAL_SECONDS = 30
 DEFAULT_SCHEDULE_MODE = "nas"
 DEFAULT_COMPLETION_ACTION = "sleep"
 DEFAULT_RADAR_INTERVAL_MINUTES = 30
@@ -141,6 +142,22 @@ def parse_int(value: Any, label: str, minimum: int, maximum: int) -> int:
     return parsed
 
 
+def parse_probe_interval_seconds(value: Any) -> int:
+    """校验定时探测间隔秒数：0 表示关闭，启用时必须在 10 到 3600 秒之间。"""
+
+    if isinstance(value, bool):
+        raise ValueError("定时探测间隔必须是整数")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("定时探测间隔必须是整数") from exc
+    if parsed == 0:
+        return 0
+    if not 10 <= parsed <= 3600:
+        raise ValueError("定时探测间隔必须为 0（关闭）或 10 到 3600 秒")
+    return parsed
+
+
 def resolve_timezone(tz_name: str | None = None) -> tuple[str, tzinfo]:
     """解析时区名称，在缺少 tzdata 的极简环境中安全回退至 UTC+8。"""
 
@@ -217,6 +234,12 @@ class WolStateStore:
             10,
             600,
         )
+        probe_interval_seconds = parse_probe_interval_seconds(
+            overrides.get(
+                "probe_interval_seconds",
+                os.environ.get("WOL_PROBE_INTERVAL_SECONDS", DEFAULT_PROBE_INTERVAL_SECONDS),
+            )
+        )
         tz_name, _ = resolve_timezone(str(overrides.get("timezone", "")))
         schedule_mode = normalize_schedule_mode(
             overrides.get("schedule_mode", os.environ.get("WOL_SCHEDULE_MODE", DEFAULT_SCHEDULE_MODE))
@@ -280,6 +303,7 @@ class WolStateStore:
             "lead_minutes": lead_minutes,
             "shutdown_verify_seconds": shutdown_verify_seconds,
             "wake_verify_seconds": wake_verify_seconds,
+            "probe_interval_seconds": probe_interval_seconds,
             "schedule_mode": schedule_mode,
             "scheduled_completion_action": scheduled_completion_action,
             "schedule_times": [],
@@ -334,6 +358,9 @@ class WolStateStore:
                 "唤醒校验超时",
                 10,
                 600,
+            )
+            merged["probe_interval_seconds"] = parse_probe_interval_seconds(
+                merged.get("probe_interval_seconds", DEFAULT_PROBE_INTERVAL_SECONDS)
             )
             merged["schedule_mode"] = normalize_schedule_mode(merged.get("schedule_mode", DEFAULT_SCHEDULE_MODE))
             merged["scheduled_completion_action"] = normalize_completion_action(

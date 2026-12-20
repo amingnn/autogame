@@ -1,16 +1,20 @@
 "use strict";
 
-(function initAutoGameHubApp() {
+(function initYouBanHubApp() {
   const U = window.HubUtils;
   const TOKEN_STORAGE_KEY = "autogame_wol_token";
 
   const state = {
     activeTab: "tabControl",
+    activeLogsView: "tasks",
     activeConfigView: "autogame",
     selectedPowerAction: "sleep",
-    powerActionUserTouched: false,
+    selectedStopProcesses: true,
+    selectedServerChanEnabled: true,
+    postRunUserTouched: false,
     logSource: "all",
     logLevel: "ALL",
+    pinLogsToBottom: true,
     dashboard: null,
     config: null,
     logs: null,
@@ -18,8 +22,10 @@
     updates: U.normalizeUpdatesResponse({}),
     autogameDraft: null,
     autogameDirty: false,
+    expandedAgTasks: new Set(),
     scheduleTimesDraft: [],
-    scheduleHubDirty: false,
+    schedulePlanDirty: false,
+    networkProbeDirty: false,
     radarDirty: false,
     scriptEditors: {
       maa: { selectedTaskId: null, draft: null, dirty: false, controlExpanded: false },
@@ -30,6 +36,7 @@
 
   let toastTimer = null;
   let poller = null;
+  let lastFocusRefreshMs = 0;
 
   function escAttr(value) {
     const str = String(value ?? "");
@@ -102,10 +109,17 @@
 
   function getPollIntervalMs() {
     const info = getCurrentDeviceInfo();
+    const dash = state.dashboard || {};
+    const pendingSyncCount = Number(dash.shadow_status?.total_pending ?? 0);
+    const pendingCmdCount = Array.isArray(dash.pending_commands) ? dash.pending_commands.length : 0;
+
+    if (info.agentOnline && (pendingSyncCount > 0 || pendingCmdCount > 0)) {
+      return 1500;
+    }
     if (info.state === "waking" || info.state === "running" || info.state === "shutting_down" || info.hasCountdown) {
       return 2500;
     }
-    if (state.activeTab === "tabLogs") {
+    if (state.activeTab === "tabLogs" && state.activeLogsView === "tasks") {
       return info.agentOnline ? 3000 : 8000;
     }
     if (state.activeTab === "tabControl" && info.agentOnline) {
@@ -128,6 +142,22 @@
     });
     window.scrollTo({ top: 0, behavior: "instant" });
     void refreshCurrentTab(true);
+  }
+
+  function switchLogsView(viewKey) {
+    state.activeLogsView = viewKey;
+    document.querySelectorAll("#logsSegment .seg-btn").forEach((btn) => {
+      const active = btn.dataset.logsView === viewKey;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    $("logsViewTasks").classList.toggle("active", viewKey === "tasks");
+    $("logsViewDevice").classList.toggle("active", viewKey === "device");
+    if (viewKey === "device") {
+      renderHistory(state.dashboard?.wol?.history || state.config?.history);
+    } else {
+      void fetchLogs();
+    }
   }
 
   function switchConfigView(viewKey) {
@@ -155,8 +185,19 @@
     if (data.wol) {
       state.config = { ...(state.config || {}), ...data.wol };
     }
-    if (!state.powerActionUserTouched && data.wol?.scheduled_completion_action) {
-      state.selectedPowerAction = data.wol.scheduled_completion_action;
+    if (!state.postRunUserTouched) {
+      const defaults = data.autogame_defaults || {};
+      if (defaults.completion_action) {
+        state.selectedPowerAction = defaults.completion_action;
+      } else if (data.wol?.scheduled_completion_action) {
+        state.selectedPowerAction = data.wol.scheduled_completion_action;
+      }
+      if (typeof defaults.stop_processes_after_completion === "boolean") {
+        state.selectedStopProcesses = defaults.stop_processes_after_completion;
+      }
+      if (typeof defaults.server_chan_enabled === "boolean") {
+        state.selectedServerChanEnabled = defaults.server_chan_enabled;
+      }
     }
     if (data.update_radar) {
       state.updates = U.normalizeUpdatesResponse({
@@ -168,6 +209,9 @@
     renderControlTab();
     renderSyncBar();
     renderNavBadges();
+    if (state.activeTab === "tabLogs" && state.activeLogsView === "device") {
+      renderHistory(data.wol?.history || state.config?.history);
+    }
   }
 
   async function fetchLogs() {
@@ -191,11 +235,12 @@
     renderSyncBar();
     renderNavBadges();
     renderAutogameConfigForm(forceForms);
-    renderScheduleHubForm(forceForms);
+    renderSchedulePlanForm(forceForms);
+    renderNetworkProbeForm(forceForms);
     renderRadarConfigForm(forceForms);
     renderScriptEditor("maa", { preserveDetailDom: !forceForms });
     renderScriptEditor("maaend", { preserveDetailDom: !forceForms });
-    renderHistory(state.config.history);
+    renderHistory(state.config.history || state.dashboard?.wol?.history);
   }
 
   async function fetchUpdates() {
@@ -219,7 +264,11 @@
       await fetchDashboard();
       $("authCard").classList.add("hidden");
       if (state.activeTab === "tabLogs") {
-        await fetchLogs();
+        if (state.activeLogsView === "device") {
+          renderHistory(state.dashboard?.wol?.history || state.config?.history);
+        } else {
+          await fetchLogs();
+        }
       } else if (state.activeTab === "tabConfig") {
         await fetchShadowAndConfig({ forceForms: !silent });
       } else if (state.activeTab === "tabUpdates") {
@@ -247,7 +296,7 @@
   function renderNavBadges() {
     const dash = state.dashboard || {};
     const pendingSync = U.getPendingSyncSummary(dash.shadow_status, state.shadow);
-    $("navConfigBadge").classList.toggle("hidden", !pendingSync.hasPending);
+    $("navConfigBadge").classList.toggle("hidden", !(pendingSync.hasPending || pendingSync.hasError));
     const hasMajor = (state.updates?.pendingMajorUpdates || []).length > 0;
     $("navUpdatesBadge").classList.toggle("hidden", !hasMajor);
   }
@@ -268,12 +317,18 @@
     banner.classList.remove("hidden");
   }
 
-  function renderPowerActionPills() {
+  function renderPostRunControls() {
     document.querySelectorAll("#powerActionGroup .pill-btn").forEach((btn) => {
       const active = btn.dataset.powerAction === state.selectedPowerAction;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", active ? "true" : "false");
     });
+    const stopBtn = $("toggleStopProcessesBtn");
+    stopBtn.classList.toggle("active", state.selectedStopProcesses);
+    stopBtn.setAttribute("aria-pressed", state.selectedStopProcesses ? "true" : "false");
+    const scBtn = $("toggleServerChanBtn");
+    scBtn.classList.toggle("active", state.selectedServerChanEnabled);
+    scBtn.setAttribute("aria-pressed", state.selectedServerChanEnabled ? "true" : "false");
   }
 
   function renderControlTab() {
@@ -288,14 +343,28 @@
     $("deviceStateLabel").textContent = info.title;
     $("deviceStateDetail").textContent = info.detail;
 
-    $("statNextWake").textContent = U.formatShortDateTime(wol.next_wake_at);
-    const netParts = [];
-    if (wol.mac) netParts.push(wol.mac);
-    if (wol.ip) netParts.push(wol.ip);
-    $("heroNetHint").textContent = netParts.length ? netParts.join(" · ") : "未配置 MAC";
+    $("statNextWake").textContent = wol.next_wake_at ? U.formatShortDateTime(wol.next_wake_at) : "未启用";
+
+    const hostBtn = $("heroNetHint");
+    if (!wol.mac) {
+      hostBtn.textContent = "未配置 MAC";
+      hostBtn.classList.add("is-missing");
+    } else {
+      const hostLabel = dash.device?.hostname || wol.ip || "已绑定设备";
+      hostBtn.textContent = hostLabel;
+      hostBtn.classList.remove("is-missing");
+    }
 
     $("offlineActions").classList.toggle("hidden", info.agentOnline);
     $("onlineActions").classList.toggle("hidden", !info.agentOnline);
+
+    const wakeRunBtn = $("wakeAndRunBtn");
+    const wakeRunLabel = wakeRunBtn.querySelector(".btn-label");
+    if (info.state === "online" && !info.agentOnline) {
+      wakeRunLabel.textContent = "排队全部运行";
+    } else {
+      wakeRunLabel.textContent = "开机并全部启动";
+    }
 
     const runStopBtn = $("runOrStopAllBtn");
     const labelSpan = runStopBtn.querySelector(".btn-label");
@@ -308,7 +377,7 @@
     }
 
     $("cancelPowerBtn").classList.toggle("aux-btn-highlight", info.hasCountdown);
-    renderPowerActionPills();
+    renderPostRunControls();
 
     const pendingCmds = Array.isArray(dash.pending_commands) ? dash.pending_commands : [];
     const pendingBar = $("pendingCommandsBar");
@@ -334,26 +403,50 @@
       pendingBar.innerHTML = "";
     }
 
-    renderTaskCards(dash.tasks, info.agentOnline);
+    renderTaskCards(dash.tasks, info.agentOnline, dash.autogame_defaults);
   }
 
-  function renderTaskCards(tasksList, agentOnline) {
-    const rawTasks = Array.isArray(tasksList) && tasksList.length
-      ? tasksList
-      : [
-          { name: "skyland_sign", display_name: "森空岛", enabled: true, state: "pending", today_success_count: 0, daily_limit: 1 },
-          { name: "maa", display_name: "MAA", enabled: true, state: "pending", today_success_count: 0, daily_limit: 2 },
-          { name: "maaend", display_name: "MaaEnd", enabled: true, state: "pending", today_success_count: 0, daily_limit: 2 },
-        ];
+  function renderTaskCards(tasksList, agentOnline, autogameDefaults = null) {
+    let rawTasks;
+    if (Array.isArray(tasksList) && tasksList.length) {
+      rawTasks = tasksList;
+    } else {
+      const defaults = autogameDefaults || {};
+      const order = Array.isArray(defaults.task_order) && defaults.task_order.length
+        ? defaults.task_order
+        : ["skyland_sign", "maa", "maaend"];
+      const cfgMap = defaults.tasks && typeof defaults.tasks === "object" ? defaults.tasks : {};
+      rawTasks = order.map((name) => {
+        const cfg = cfgMap[name] || {};
+        return {
+          name,
+          display_name: U.DEFAULT_TASK_NAMES[name] || name,
+          enabled: cfg.enabled !== false,
+          state: cfg.enabled === false ? "disabled" : "pending",
+          today_success_count: 0,
+          daily_limit: name === "skyland_sign" ? 1 : (cfg.daily_success_limit ?? 2),
+        };
+      });
+    }
 
     const items = rawTasks.map((task) => U.getTaskPresentation(task));
-    const doneCount = items.filter((item) => item.badgeClass === "status-green").length;
-    $("tasksSummaryTag").textContent = `${doneCount}/${items.length} 完成`;
+    const enabledItems = items.filter((item) => item.enabled);
+    const doneCount = enabledItems.filter((item) => item.badgeClass === "status-green").length;
+    $("tasksSummaryTag").textContent = enabledItems.length
+      ? `${doneCount}/${enabledItems.length} 完成`
+      : "未启用任务";
 
     $("taskCardsList").innerHTML = items.map((item) => {
+      const metaParts = [item.quotaText];
+      if (item.lastSuccessAt) {
+        metaParts.push(`成功 ${U.formatShortDateTime(item.lastSuccessAt)}`);
+      }
       const btnText = item.isRunning ? "停止" : (agentOnline ? "运行" : "开机运行");
       const btnClass = item.isRunning ? "task-action-btn stop-btn" : "task-action-btn";
       const actionType = item.isRunning ? "stop" : "run";
+      const actionBtnHtml = item.enabled
+        ? `<button class="${btnClass}" type="button" data-task-action="${actionType}" data-task-name="${U.escapeHtml(item.name)}">${btnText}</button>`
+        : "";
 
       const summaryHtml = item.summary
         ? `<div class="task-summary">${U.escapeHtml(item.summary)}</div>`
@@ -365,14 +458,16 @@
         ? `<div class="task-attribution">${U.escapeHtml(item.attribution)}</div>`
         : "";
 
-      return `<article class="task-card">
+      return `<article class="hairline-row task-row${item.enabled ? "" : " is-disabled"}">
         <div class="task-card-top">
-          <div class="task-card-title">
-            <strong>${U.escapeHtml(item.displayName)}</strong>
-            <span class="status-badge ${U.escapeHtml(item.badgeClass)}">${U.escapeHtml(item.label)}</span>
-            <span class="task-quota">${U.escapeHtml(item.quotaText)}</span>
+          <div class="task-card-info">
+            <div class="task-card-title">
+              <strong>${U.escapeHtml(item.displayName)}</strong>
+              <span class="status-badge ${U.escapeHtml(item.badgeClass)}">${U.escapeHtml(item.label)}</span>
+            </div>
+            <div class="task-meta-line">${U.escapeHtml(metaParts.join(" · "))}</div>
           </div>
-          <button class="${btnClass}" type="button" data-task-action="${actionType}" data-task-name="${U.escapeHtml(item.name)}">${btnText}</button>
+          ${actionBtnHtml}
         </div>
         ${summaryHtml}
         ${errorHtml}
@@ -404,17 +499,20 @@
       showToast("请先在配置页填写目标 MAC 地址", true);
       switchTab("tabConfig");
       switchConfigView("autogame");
+      $("networkProbeDetails").open = true;
       return;
+    }
+    const payload = { task_name: taskName };
+    if (!taskName) {
+      payload.completion_action = state.selectedPowerAction;
+      payload.stop_processes = state.selectedStopProcesses;
+      payload.server_chan_enabled = state.selectedServerChanEnabled;
     }
     await withButtonBusy(btn, "发送中…", async () => {
       try {
         const res = await apiRequest("/api/wake-and-run", {
           method: "POST",
-          body: JSON.stringify({
-            task_name: taskName,
-            completion_action: state.selectedPowerAction,
-            stop_processes: true,
-          }),
+          body: JSON.stringify(payload),
         });
         showToast(res.message || "已发送开机并运行指令");
         await fetchDashboard();
@@ -430,6 +528,7 @@
       showToast("请先在配置页填写目标 MAC 地址", true);
       switchTab("tabConfig");
       switchConfigView("autogame");
+      $("networkProbeDetails").open = true;
       return;
     }
     await withButtonBusy($("wakeOnlyBtn"), "发送中…", async () => {
@@ -575,18 +674,19 @@
     body.appendChild(img);
   }
 
-  /* ==================== Tab 2: Logs ==================== */
+  /* ==================== Tab 2: Logs & Device History ==================== */
 
   function renderLogsTab() {
     const logsData = state.logs || { session_logs: [], task_logs: {}, last_report: null };
 
     const report = U.parseReportSections(logsData.last_report);
-    $("lastReportTime").textContent = report.generatedAt ? U.formatShortDateTime(report.generatedAt) : "—";
-    const reportBody = $("lastReportBody");
+    const reportCard = $("lastReportCard");
     if (!report.available) {
-      reportBody.innerHTML = '<div class="empty-state">暂无战报</div>';
+      reportCard.classList.add("hidden");
     } else {
-      reportBody.innerHTML = report.blocks.map((block) => {
+      reportCard.classList.remove("hidden");
+      $("lastReportTime").textContent = report.generatedAt ? U.formatShortDateTime(report.generatedAt) : "—";
+      $("lastReportBody").innerHTML = report.blocks.map((block) => {
         const cls = block.isAttribution ? "report-block is-attribution" : "report-block";
         return `<div class="${cls}">${U.escapeHtml(block.text)}</div>`;
       }).join("");
@@ -607,7 +707,6 @@
       maaend: "MaaEnd",
     };
 
-    const wasNearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 60;
     listEl.innerHTML = entries.map((entry) => {
       const srcLabel = sourceNames[entry.source] || entry.source;
       const timeLabel = entry.timestamp ? U.formatTimeOnly(entry.timestamp) : "";
@@ -621,19 +720,58 @@
       </div>`;
     }).join("");
 
-    if (wasNearBottom) {
+    if (state.pinLogsToBottom) {
       listEl.scrollTop = listEl.scrollHeight;
     }
   }
 
-  /* ==================== Tab 3: Config (Sync Bar + Autogame + Schedule + Radar) ==================== */
+  function renderHistory(history) {
+    const list = Array.isArray(history) ? history : [];
+    $("historyCount").textContent = `${list.length} 条`;
+    const el = $("historyList");
+    if (!list.length) {
+      el.innerHTML = '<div class="empty-state">暂无记录</div>';
+      return;
+    }
+    el.innerHTML = list.map((item) => {
+      const baseLabel = U.TRIGGER_LABELS[item.trigger] || item.trigger || "记录";
+      const triggerLabel = item.trigger === "scheduled" && item.scheduled_time
+        ? `定时 ${item.scheduled_time}`
+        : baseLabel;
+      const targets = Array.isArray(item.targets) ? item.targets.filter(Boolean).join(", ") : "";
+      let detail = item.detail || "";
+      if (!detail) {
+        detail = item.ok ? (targets ? `${targets}:${item.port || 9}` : "已执行") : (item.error || "发送失败");
+      }
+      const dotClass = item.ok ? "dot-ok" : "dot-err";
+      const detailClass = item.ok ? "history-detail-text" : "history-detail-text history-error";
+      return `<article class="hairline-row history-row">
+        <div class="history-top">
+          <div class="history-meta">
+            <span class="timeline-dot ${dotClass}" aria-hidden="true"></span>
+            <strong class="history-trigger-text">${U.escapeHtml(triggerLabel)}</strong>
+          </div>
+          <span class="muted-tag">${U.escapeHtml(U.formatShortDateTime(item.sent_at))}</span>
+        </div>
+        <div class="${detailClass}">${U.escapeHtml(detail)}</div>
+      </article>`;
+    }).join("");
+  }
+
+  /* ==================== Tab 3: Config (Sync Bar + Autogame + Schedule + Network + Radar) ==================== */
 
   function renderSyncBar() {
     const summary = U.getPendingSyncSummary(state.dashboard?.shadow_status, state.shadow);
     const bar = $("syncStatusBar");
-    bar.className = `sync-bar ${summary.hasPending ? "pending" : "synced"}`;
+    if (summary.hasError) {
+      bar.className = "sync-bar error";
+    } else if (summary.hasPending) {
+      bar.className = "sync-bar pending";
+    } else {
+      bar.className = "sync-bar synced";
+    }
     $("syncStatusText").textContent = summary.text;
-    $("discardPendingBtn").classList.toggle("hidden", !summary.hasPending);
+    $("discardPendingBtn").classList.toggle("hidden", !(summary.hasPending || summary.hasError));
   }
 
   async function handleDiscardPending() {
@@ -667,10 +805,15 @@
     for (const key of ordered) {
       const src = tasks[key] || {};
       const allowLimit = U.taskAllowsCustomDailyLimit(key, src);
+      const allowTimeout = U.taskAllowsFailureTimeout(key, src);
       normalizedTasks[key] = {
         enabled: src.enabled !== false,
         allow_custom_daily_limit: allowLimit,
         daily_success_limit: allowLimit ? (src.daily_success_limit ?? 2) : null,
+        start_delay_seconds: src.start_delay_seconds ?? 0,
+        allow_failure_timeout: allowTimeout,
+        failure_timeout_minutes: allowTimeout ? (src.failure_timeout_minutes ?? 15) : null,
+        script_path: typeof src.script_path === "string" ? src.script_path : "",
       };
     }
 
@@ -681,6 +824,12 @@
         task_execution_mode: merged.system?.task_execution_mode || "parallel",
         completion_action: merged.system?.completion_action || "sleep",
         stop_processes_after_completion: merged.system?.stop_processes_after_completion !== false,
+        server_chan_enabled: merged.system?.server_chan_enabled !== false,
+        mute_during_automation: merged.system?.mute_during_automation !== false,
+        completion_action_delay_seconds: merged.system?.completion_action_delay_seconds ?? 60,
+        automation_start_delay_seconds: merged.system?.automation_start_delay_seconds ?? 10,
+        automation_timeout_minutes: merged.system?.automation_timeout_minutes ?? 90,
+        log_level: merged.system?.log_level || "INFO",
       },
       hub: {
         skip_on_major_game_update: Boolean(merged.hub?.skip_on_major_game_update),
@@ -694,9 +843,10 @@
       rep && (rep.updated_at || rep.revision || (rep.data && Object.keys(rep.data).length > 0)),
     );
     const pendingCount = state.shadow?.autogame?.pendingCount || 0;
-    $("autogameSyncBadge").textContent = pendingCount > 0
-      ? `待同步 ${pendingCount} 项`
-      : (hasReported ? "已同步" : "等待 PC 上报");
+    const agError = String(state.shadow?.autogame?.desired?.last_error || "").trim();
+    $("autogameSyncBadge").textContent = agError
+      ? "同步异常"
+      : (pendingCount > 0 ? `待同步 ${pendingCount} 项` : (hasReported ? "已同步" : "等待上报"));
 
     if (force || !state.autogameDirty || !state.autogameDraft) {
       state.autogameDraft = buildAutogameDraftFromShadow();
@@ -704,7 +854,13 @@
       $("agExecutionMode").value = state.autogameDraft.system.task_execution_mode;
       $("agCompletionAction").value = state.autogameDraft.system.completion_action;
       $("agStopProcesses").checked = state.autogameDraft.system.stop_processes_after_completion;
+      $("agServerChanEnabled").checked = state.autogameDraft.system.server_chan_enabled;
       $("agSkipMajorUpdate").checked = state.autogameDraft.hub.skip_on_major_game_update;
+      $("agMuteDuringAutomation").checked = state.autogameDraft.system.mute_during_automation;
+      $("agCompletionDelay").value = state.autogameDraft.system.completion_action_delay_seconds;
+      $("agStartDelay").value = state.autogameDraft.system.automation_start_delay_seconds;
+      $("agTimeoutMinutes").value = state.autogameDraft.system.automation_timeout_minutes;
+      $("agLogLevel").value = state.autogameDraft.system.log_level;
       renderAutogameTasksEditor();
     }
   }
@@ -716,22 +872,54 @@
     $("autogameTasksEditor").innerHTML = list.map((name, idx) => {
       const cfg = draft.tasks[name] || { enabled: false, allow_custom_daily_limit: false, daily_success_limit: null };
       const label = U.DEFAULT_TASK_NAMES[name] || name;
+      const expanded = state.expandedAgTasks.has(name);
       const quotaHtml = U.taskAllowsCustomDailyLimit(name, cfg)
         ? `<label class="quota-mini-wrap">
             <span>次/日</span>
             <input class="quota-mini-input" type="number" inputmode="numeric" min="1" max="99" step="1" data-ag-limit="${U.escapeHtml(name)}" value="${U.escapeHtml(cfg.daily_success_limit ?? 2)}" />
           </label>`
-        : '<span class="muted-tag">固定 1 次/日</span>';
-      return `<div class="task-config-row" data-ag-task="${U.escapeHtml(name)}">
-        <div class="task-order-controls">
-          <button class="order-btn" type="button" data-move-task="${U.escapeHtml(name)}" data-move-dir="-1" ${idx === 0 ? "disabled" : ""} aria-label="上移">↑</button>
-          <button class="order-btn" type="button" data-move-task="${U.escapeHtml(name)}" data-move-dir="1" ${idx === list.length - 1 ? "disabled" : ""} aria-label="下移">↓</button>
-          <span class="task-config-name">${U.escapeHtml(label)}</span>
+        : '<span class="muted-tag">1 次/日</span>';
+
+      const extraFields = [
+        `<div class="field">
+          <label>启动延迟（秒）</label>
+          <input type="number" inputmode="numeric" min="0" max="86400" step="1" data-ag-delay="${U.escapeHtml(name)}" value="${U.escapeHtml(cfg.start_delay_seconds ?? 0)}" />
+        </div>`,
+      ];
+      if (U.taskAllowsFailureTimeout(name, cfg)) {
+        extraFields.push(`<div class="field">
+          <label>失败判定（分钟）</label>
+          <input type="number" inputmode="numeric" min="1" max="1440" step="1" data-ag-timeout="${U.escapeHtml(name)}" value="${U.escapeHtml(cfg.failure_timeout_minutes ?? 15)}" />
+        </div>`);
+      }
+      const scriptPathHtml = name !== "skyland_sign"
+        ? `<div class="field">
+            <label>脚本路径</label>
+            <input type="text" placeholder="PC 本地路径" data-ag-script-path="${U.escapeHtml(name)}" value="${U.escapeHtml(cfg.script_path || "")}" autocorrect="off" spellcheck="false" />
+          </div>`
+        : "";
+
+      const drawerHtml = expanded
+        ? `<div class="task-config-drawer">
+            <div class="field-row">${extraFields.join("")}</div>
+            ${scriptPathHtml}
+          </div>`
+        : "";
+
+      return `<div class="hairline-row task-config-item" data-ag-task="${U.escapeHtml(name)}">
+        <div class="task-config-main">
+          <div class="task-order-controls">
+            <button class="order-btn" type="button" data-move-task="${U.escapeHtml(name)}" data-move-dir="-1" ${idx === 0 ? "disabled" : ""} aria-label="上移">↑</button>
+            <button class="order-btn" type="button" data-move-task="${U.escapeHtml(name)}" data-move-dir="1" ${idx === list.length - 1 ? "disabled" : ""} aria-label="下移">↓</button>
+            <span class="task-config-name">${U.escapeHtml(label)}</span>
+          </div>
+          <div class="task-config-right">
+            ${quotaHtml}
+            <button class="expand-btn${expanded ? " open" : ""}" type="button" data-expand-ag-task="${U.escapeHtml(name)}" aria-expanded="${expanded ? "true" : "false"}" aria-label="展开参数">▾</button>
+            <input class="switch-input" type="checkbox" data-ag-enabled="${U.escapeHtml(name)}" ${cfg.enabled ? "checked" : ""} aria-label="启用 ${U.escapeHtml(label)}" />
+          </div>
         </div>
-        <div class="task-config-right">
-          ${quotaHtml}
-          <input class="switch-input" type="checkbox" data-ag-enabled="${U.escapeHtml(name)}" ${cfg.enabled ? "checked" : ""} aria-label="启用 ${U.escapeHtml(label)}" />
-        </div>
+        ${drawerHtml}
       </div>`;
     }).join("");
   }
@@ -748,6 +936,12 @@
           task_execution_mode: $("agExecutionMode").value,
           completion_action: $("agCompletionAction").value,
           stop_processes_after_completion: $("agStopProcesses").checked,
+          server_chan_enabled: $("agServerChanEnabled").checked,
+          mute_during_automation: $("agMuteDuringAutomation").checked,
+          completion_action_delay_seconds: Math.max(0, Number($("agCompletionDelay").value) || 0),
+          automation_start_delay_seconds: Math.max(0, Number($("agStartDelay").value) || 0),
+          automation_timeout_minutes: Math.max(1, Number($("agTimeoutMinutes").value) || 90),
+          log_level: $("agLogLevel").value,
         },
         hub: {
           skip_on_major_game_update: $("agSkipMajorUpdate").checked,
@@ -800,27 +994,22 @@
     }).join("");
   }
 
-  function renderScheduleHubForm(force = false) {
+  function renderSchedulePlanForm(force = false) {
     const cfg = state.config || {};
-    if (!force && state.scheduleHubDirty) return;
+    if (!force && state.schedulePlanDirty) return;
 
     $("cfgEnabled").checked = Boolean(cfg.enabled);
     $("cfgScheduleMode").value = cfg.schedule_mode || "nas";
     $("cfgScheduledAction").value = cfg.scheduled_completion_action || "sleep";
     $("cfgLeadMinutes").value = cfg.lead_minutes ?? 5;
-    $("cfgShutdownVerify").value = cfg.shutdown_verify_seconds ?? 60;
-    $("cfgMac").value = cfg.mac || "";
-    $("cfgIp").value = cfg.ip || "";
-    $("cfgBroadcast").value = cfg.broadcast || "255.255.255.255";
-    $("cfgPort").value = cfg.port ?? 9;
 
     const times = Array.isArray(cfg.schedule_times) ? cfg.schedule_times : [];
     state.scheduleTimesDraft = times.map(U.normalizeTimeEntry).filter(Boolean).sort();
-    state.scheduleHubDirty = false;
+    state.schedulePlanDirty = false;
     renderScheduleTimesChips();
   }
 
-  async function handleSaveScheduleHub(event) {
+  async function handleSaveSchedulePlan(event) {
     event.preventDefault();
     const payload = {
       enabled: $("cfgEnabled").checked,
@@ -828,24 +1017,61 @@
       scheduled_completion_action: $("cfgScheduledAction").value,
       schedule_times: [...state.scheduleTimesDraft],
       lead_minutes: Number($("cfgLeadMinutes").value),
-      shutdown_verify_seconds: Number($("cfgShutdownVerify").value),
-      mac: $("cfgMac").value.trim(),
-      ip: $("cfgIp").value.trim(),
-      broadcast: $("cfgBroadcast").value.trim(),
-      port: Number($("cfgPort").value),
       source: "web-ui",
     };
 
-    await withButtonBusy($("saveScheduleHubBtn"), "保存中…", async () => {
+    await withButtonBusy($("saveSchedulePlanBtn"), "保存中…", async () => {
       try {
         const res = await apiRequest("/api/config", {
           method: "PUT",
           body: JSON.stringify(payload),
         });
         state.config = res.data || state.config;
-        state.scheduleHubDirty = false;
-        renderScheduleHubForm(true);
-        showToast(res.message || "计划与网络配置已生效");
+        state.schedulePlanDirty = false;
+        renderSchedulePlanForm(true);
+        showToast(res.message || "定时计划已保存并同步");
+        await Promise.all([fetchDashboard(), fetchShadowAndConfig({ forceForms: false })]);
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    });
+  }
+
+  function renderNetworkProbeForm(force = false) {
+    const cfg = state.config || {};
+    if (!force && state.networkProbeDirty) return;
+
+    $("cfgMac").value = cfg.mac || "";
+    $("cfgIp").value = cfg.ip || "";
+    $("cfgBroadcast").value = cfg.broadcast || "255.255.255.255";
+    $("cfgPort").value = cfg.port ?? 9;
+    $("cfgProbeInterval").value = cfg.probe_interval_seconds ?? 30;
+    $("cfgShutdownVerify").value = cfg.shutdown_verify_seconds ?? 60;
+    state.networkProbeDirty = false;
+  }
+
+  async function handleSaveNetworkProbe(event) {
+    event.preventDefault();
+    const payload = {
+      mac: $("cfgMac").value.trim(),
+      ip: $("cfgIp").value.trim(),
+      broadcast: $("cfgBroadcast").value.trim(),
+      port: Number($("cfgPort").value),
+      probe_interval_seconds: Number($("cfgProbeInterval").value),
+      shutdown_verify_seconds: Number($("cfgShutdownVerify").value),
+      source: "web-ui",
+    };
+
+    await withButtonBusy($("saveNetworkProbeBtn"), "保存中…", async () => {
+      try {
+        const res = await apiRequest("/api/config", {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+        state.config = res.data || state.config;
+        state.networkProbeDirty = false;
+        renderNetworkProbeForm(true);
+        showToast(res.message || "网络与探测配置已保存");
         await fetchDashboard();
       } catch (error) {
         showToast(error.message, true);
@@ -896,7 +1122,7 @@
         state.config = res.data || state.config;
         state.radarDirty = false;
         renderRadarConfigForm(true);
-        showToast(res.message || "通知与雷达配置已保存");
+        showToast(res.message || "通知与监测配置已保存");
       } catch (error) {
         showToast(error.message, true);
       }
@@ -924,7 +1150,7 @@
           <h2>${label} 配置</h2>
           <span class="muted-tag">未上报</span>
         </div>
-        <div class="empty-state">等待 PC Agent 上报 ${label} 配置快照</div>
+        <div class="empty-state">等待 PC 端上报 ${label} 配置快照</div>
       </section>`;
       return;
     }
@@ -979,7 +1205,7 @@
     const pendingTag = task.hasPendingPatch
       ? '<span class="status-badge status-amber">待同步</span>'
       : "";
-    return `<div class="script-nav-row" data-script="${scriptKey}" data-open-task="${U.escapeHtml(task.id)}" role="button" tabindex="0">
+    return `<div class="hairline-row script-nav-row" data-script="${scriptKey}" data-open-task="${U.escapeHtml(task.id)}" role="button" tabindex="0">
       <div class="script-nav-main">
         <div class="script-nav-title-row">
           <span class="script-nav-title">${U.escapeHtml(title)}</span>
@@ -1025,7 +1251,7 @@
             <span>底层流程控制</span>
             <span class="muted-tag">${controlTasks.length} 项</span>
           </summary>
-          <div class="script-nav-list">
+          <div class="hairline-list script-nav-list">
             ${controlTasks.map((task) => renderScriptTaskRowHtml(scriptKey, task)).join("")}
           </div>
         </details>`
@@ -1042,12 +1268,12 @@
           </select>
         </div>
       </section>
-      <section class="card">
+      <section class="card list-card">
         <div class="card-title-row">
           <h2>任务列表</h2>
           <span class="muted-tag">${primaryTasks.length} 项</span>
         </div>
-        <div class="script-nav-list">${primaryHtml}</div>
+        <div class="hairline-list script-nav-list">${primaryHtml}</div>
       </section>
       ${controlHtml}`;
   }
@@ -1212,7 +1438,6 @@
       </div>`;
     }
 
-    // Default: text
     return `<div class="field">
       <label>${labelHtml}</label>
       <input type="text" data-sf-script="${scriptKey}" data-sf-key="${keyAttr}" data-sf-control="text" value="${U.escapeHtml(currentValue ?? "")}" />
@@ -1275,7 +1500,6 @@
     const shadowSlot = state.shadow?.[scriptKey] || {};
     const view = shadowSlot.merged || {};
 
-    // Quick toggle switch inside nav list
     const toggleInput = target.closest("[data-quick-toggle]");
     if (toggleInput) {
       event.stopPropagation();
@@ -1290,7 +1514,6 @@
       return;
     }
 
-    // Back button from detail page
     if (target.closest("[data-script-back]")) {
       editor.selectedTaskId = null;
       editor.draft = null;
@@ -1299,7 +1522,6 @@
       return;
     }
 
-    // Stage remove
     const stageRemoveBtn = target.closest("[data-stage-remove]");
     if (stageRemoveBtn && editor.draft) {
       const key = stageRemoveBtn.dataset.sfKey;
@@ -1310,7 +1532,6 @@
       return;
     }
 
-    // Stage add from text input
     const stageAddBtn = target.closest("[data-stage-add]");
     if (stageAddBtn && editor.draft) {
       const key = stageAddBtn.dataset.stageAdd;
@@ -1324,7 +1545,6 @@
       return;
     }
 
-    // Stage quick-fill from Update Radar activity candidate
     const candidateBtn = target.closest("[data-stage-candidate]");
     if (candidateBtn && editor.draft) {
       const key = candidateBtn.dataset.sfKey;
@@ -1336,7 +1556,6 @@
       return;
     }
 
-    // Plan add / delete
     const planAddBtn = target.closest("[data-plan-add]");
     if (planAddBtn && editor.draft) {
       const key = planAddBtn.dataset.planAdd;
@@ -1360,7 +1579,6 @@
       return;
     }
 
-    // Room move / delete / add
     const roomMoveBtn = target.closest("[data-room-move]");
     if (roomMoveBtn && editor.draft) {
       const key = roomMoveBtn.dataset.sfKey;
@@ -1405,7 +1623,6 @@
       return;
     }
 
-    // Open task detail row
     const navRow = target.closest("[data-open-task]");
     if (navRow) {
       const taskId = navRow.dataset.openTask;
@@ -1425,7 +1642,6 @@
     const shadowSlot = state.shadow?.[scriptKey] || {};
     const view = shadowSlot.merged || {};
 
-    // Profile dropdown switch
     if (target.matches("[data-script-profile]")) {
       const nextProfile = target.value;
       const body = {
@@ -1547,12 +1763,12 @@
     }
   }
 
-  /* ==================== Tab 4: Updates & History ==================== */
+  /* ==================== Tab 4: Updates (3 Targets + Grouped Notify Records) ==================== */
 
   function renderUpdatesTab() {
     const upd = state.updates || U.normalizeUpdatesResponse({});
     $("updatesCheckedAt").textContent = upd.checkedAt
-      ? `最近检测 ${U.formatShortDateTime(upd.checkedAt)}`
+      ? `检测于 ${U.formatShortDateTime(upd.checkedAt)}`
       : "未检测";
 
     $("updateCardsGrid").innerHTML = upd.cards.map((card) => {
@@ -1568,6 +1784,7 @@
       const noteHtml = card.note
         ? `<div class="update-card-note">${U.escapeHtml(card.note)}</div>`
         : "";
+      const localCls = card.localSynced ? "" : "is-pending";
 
       return `<article class="update-card ${card.pendingMajor ? "is-major" : ""}">
         <div class="update-card-top">
@@ -1581,62 +1798,42 @@
           </div>
           <div class="version-box">
             <span>PC 本地</span>
-            <strong>${U.escapeHtml(card.localVersion)}</strong>
+            <strong class="${localCls}">${U.escapeHtml(card.localVersion)}</strong>
           </div>
         </div>
         ${noteHtml}
         <div class="update-card-footer">
           <span class="muted-tag">${card.checkedAt ? U.formatShortDateTime(card.checkedAt) : "—"}</span>
-          ${linkHtml}
-          ${ackBtnHtml}
-        </div>
-      </article>`;
-    }).join("");
-
-    const notifyLines = Array.isArray(upd.notifyLogTail) ? [...upd.notifyLogTail].reverse() : [];
-    $("notifyLogCount").textContent = `${notifyLines.length} 条`;
-    $("notifyLogList").innerHTML = notifyLines.length
-      ? notifyLines.map((line) => `<div class="notify-log-line">${U.escapeHtml(line)}</div>`).join("")
-      : '<div class="empty-state">暂无通知记录</div>';
-
-    renderHistory(state.config?.history || state.dashboard?.wol?.history);
-  }
-
-  function renderHistory(history) {
-    const list = Array.isArray(history) ? history : [];
-    $("historyCount").textContent = `${list.length} 条`;
-    const el = $("historyList");
-    if (!list.length) {
-      el.innerHTML = '<div class="empty-state">暂无记录</div>';
-      return;
-    }
-    el.innerHTML = list.map((item) => {
-      const baseLabel = U.TRIGGER_LABELS[item.trigger] || item.trigger || "记录";
-      const triggerLabel = item.trigger === "scheduled" && item.scheduled_time
-        ? `定时 ${item.scheduled_time}`
-        : baseLabel;
-      const targets = Array.isArray(item.targets) ? item.targets.filter(Boolean).join(", ") : "";
-      let detail = item.detail || "";
-      if (!detail) {
-        detail = item.ok ? (targets ? `${targets}:${item.port || 9}` : "已执行") : (item.error || "发送失败");
-      }
-      const badgeClass = item.ok ? "status-green" : "status-red";
-      const badgeText = item.ok ? "正常" : "异常";
-      const detailClass = item.ok ? "" : "history-error";
-      return `<article class="history-item">
-        <div class="history-top">
-          <div class="history-meta">
-            <span class="history-time">${U.escapeHtml(U.formatShortDateTime(item.sent_at))}</span>
-            <span class="history-trigger">${U.escapeHtml(triggerLabel)}</span>
+          <div class="update-card-actions">
+            ${linkHtml}
+            ${ackBtnHtml}
           </div>
-          <span class="status-badge ${badgeClass}">${badgeText}</span>
-        </div>
-        <div class="history-detail">
-          <span class="history-mac">${U.escapeHtml(item.mac || "—")}</span>
-          <span class="${detailClass}">${U.escapeHtml(detail)}</span>
         </div>
       </article>`;
     }).join("");
+
+    const notifyEntries = U.parseNotifyLogEntries(upd.notifyLogTail);
+    $("notifyLogCount").textContent = `${notifyEntries.length} 条`;
+    $("notifyLogList").innerHTML = notifyEntries.length
+      ? notifyEntries.map((entry) => {
+          const catHtml = entry.category
+            ? `<span class="log-source-tag">${U.escapeHtml(entry.category)}</span>`
+            : "";
+          const timeHtml = entry.timestamp
+            ? `<span class="muted-tag">${U.escapeHtml(U.formatShortDateTime(entry.timestamp))}</span>`
+            : "";
+          const detailsHtml = entry.details.length
+            ? `<div class="notify-entry-details">${entry.details.map((line) => `<div>${U.escapeHtml(line)}</div>`).join("")}</div>`
+            : "";
+          return `<article class="hairline-row notify-entry">
+            <div class="notify-entry-head">
+              <div class="notify-entry-meta">${catHtml}${timeHtml}</div>
+              <strong class="notify-entry-title">${U.escapeHtml(entry.title)}</strong>
+            </div>
+            ${detailsHtml}
+          </article>`;
+        }).join("")
+      : '<div class="empty-state">暂无记录</div>';
   }
 
   async function handleCheckUpdates() {
@@ -1652,7 +1849,7 @@
           renderControlMajorBanner();
           renderNavBadges();
         }
-        showToast(res.message || "更新检查完成");
+        showToast(res.message || "版本检查完成");
         await fetchUpdates();
       } catch (error) {
         showToast(error.message, true);
@@ -1677,19 +1874,25 @@
 
   /* ==================== Event Bindings ==================== */
 
+  function triggerForegroundRefresh() {
+    const now = Date.now();
+    if (now - lastFocusRefreshMs < 800) return;
+    lastFocusRefreshMs = now;
+    if (poller && poller.isActive()) {
+      void poller.triggerNow(true);
+    }
+  }
+
   function bindEvents() {
-    // Bottom nav tabs
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
 
-    // Top refresh
     $("refreshBtn").addEventListener("click", () => {
       if (poller) void poller.triggerNow(false);
       else void refreshCurrentTab(false);
     });
 
-    // Auth form
     $("authForm").addEventListener("submit", (event) => {
       event.preventDefault();
       setStoredToken($("tokenInput").value.trim());
@@ -1699,6 +1902,14 @@
 
     // Control tab
     $("jumpUpdatesBtn").addEventListener("click", () => switchTab("tabUpdates"));
+    $("heroNetHint").addEventListener("click", () => {
+      const wol = state.dashboard?.wol || state.config || {};
+      if (!wol.mac) {
+        switchTab("tabConfig");
+        switchConfigView("autogame");
+        $("networkProbeDetails").open = true;
+      }
+    });
     $("probeNowBtn").addEventListener("click", handleProbeNow);
     $("wakeAndRunBtn").addEventListener("click", () => handleWakeAndRun(null, $("wakeAndRunBtn")));
     $("wakeOnlyBtn").addEventListener("click", handleWakeOnly);
@@ -1713,7 +1924,8 @@
             action: "run_all",
             completion_action: state.selectedPowerAction,
             completion_action_once: true,
-            stop_processes: true,
+            stop_processes: state.selectedStopProcesses,
+            server_chan_enabled: state.selectedServerChanEnabled,
           },
           $("runOrStopAllBtn"),
           "启动中…",
@@ -1740,8 +1952,20 @@
       const btn = event.target.closest("[data-power-action]");
       if (!btn) return;
       state.selectedPowerAction = btn.dataset.powerAction;
-      state.powerActionUserTouched = true;
-      renderPowerActionPills();
+      state.postRunUserTouched = true;
+      renderPostRunControls();
+    });
+
+    $("toggleStopProcessesBtn").addEventListener("click", () => {
+      state.selectedStopProcesses = !state.selectedStopProcesses;
+      state.postRunUserTouched = true;
+      renderPostRunControls();
+    });
+
+    $("toggleServerChanBtn").addEventListener("click", () => {
+      state.selectedServerChanEnabled = !state.selectedServerChanEnabled;
+      state.postRunUserTouched = true;
+      renderPostRunControls();
     });
 
     $("taskCardsList").addEventListener("click", (event) => {
@@ -1759,7 +1983,13 @@
       }
     });
 
-    // Logs tab filters
+    // Logs tab
+    $("logsSegment").addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-logs-view]");
+      if (!btn) return;
+      switchLogsView(btn.dataset.logsView);
+    });
+
     $("logSourceFilter").addEventListener("click", (event) => {
       const btn = event.target.closest("[data-log-source]");
       if (!btn) return;
@@ -1780,6 +2010,17 @@
       void fetchLogs();
     });
 
+    $("pinLogsBtn").addEventListener("click", () => {
+      state.pinLogsToBottom = !state.pinLogsToBottom;
+      const btn = $("pinLogsBtn");
+      btn.classList.toggle("active", state.pinLogsToBottom);
+      btn.setAttribute("aria-pressed", state.pinLogsToBottom ? "true" : "false");
+      if (state.pinLogsToBottom) {
+        const listEl = $("logsList");
+        listEl.scrollTop = listEl.scrollHeight;
+      }
+    });
+
     // Config tab segmented nav & sync discard
     $("discardPendingBtn").addEventListener("click", handleDiscardPending);
     $("configSegment").addEventListener("click", (event) => {
@@ -1790,6 +2031,14 @@
 
     // Autogame form
     $("autogameTasksEditor").addEventListener("click", (event) => {
+      const expandBtn = event.target.closest("[data-expand-ag-task]");
+      if (expandBtn) {
+        const taskName = expandBtn.dataset.expandAgTask;
+        if (state.expandedAgTasks.has(taskName)) state.expandedAgTasks.delete(taskName);
+        else state.expandedAgTasks.add(taskName);
+        renderAutogameTasksEditor();
+        return;
+      }
       const moveBtn = event.target.closest("[data-move-task]");
       if (!moveBtn || !state.autogameDraft) return;
       state.autogameDraft.task_order = U.moveItemInOrder(
@@ -1803,7 +2052,8 @@
 
     const handleAutogameTaskEdit = (event) => {
       if (!state.autogameDraft) return;
-      const enabledInput = event.target.closest("[data-ag-enabled]");
+      const el = event.target;
+      const enabledInput = el.closest("[data-ag-enabled]");
       if (enabledInput) {
         const name = enabledInput.dataset.agEnabled;
         if (state.autogameDraft.tasks[name]) {
@@ -1811,11 +2061,35 @@
           state.autogameDirty = true;
         }
       }
-      const limitInput = event.target.closest("[data-ag-limit]");
+      const limitInput = el.closest("[data-ag-limit]");
       if (limitInput) {
         const name = limitInput.dataset.agLimit;
         if (state.autogameDraft.tasks[name]) {
           state.autogameDraft.tasks[name].daily_success_limit = Number(limitInput.value) || 1;
+          state.autogameDirty = true;
+        }
+      }
+      const delayInput = el.closest("[data-ag-delay]");
+      if (delayInput) {
+        const name = delayInput.dataset.agDelay;
+        if (state.autogameDraft.tasks[name]) {
+          state.autogameDraft.tasks[name].start_delay_seconds = Math.max(0, Number(delayInput.value) || 0);
+          state.autogameDirty = true;
+        }
+      }
+      const timeoutInput = el.closest("[data-ag-timeout]");
+      if (timeoutInput) {
+        const name = timeoutInput.dataset.agTimeout;
+        if (state.autogameDraft.tasks[name]) {
+          state.autogameDraft.tasks[name].failure_timeout_minutes = Math.max(1, Number(timeoutInput.value) || 15);
+          state.autogameDirty = true;
+        }
+      }
+      const pathInput = el.closest("[data-ag-script-path]");
+      if (pathInput) {
+        const name = pathInput.dataset.agScriptPath;
+        if (state.autogameDraft.tasks[name]) {
+          state.autogameDraft.tasks[name].script_path = pathInput.value;
           state.autogameDirty = true;
         }
       }
@@ -1827,7 +2101,7 @@
     $("autogameForm").addEventListener("change", () => { state.autogameDirty = true; });
     $("autogameForm").addEventListener("submit", handleSaveAutogameConfig);
 
-    // Schedule & Network form
+    // Schedule plan form
     $("addScheduleTimeBtn").addEventListener("click", () => {
       const val = $("newScheduleTimeInput").value;
       const normalized = U.normalizeTimeEntry(val);
@@ -1836,7 +2110,7 @@
         return;
       }
       state.scheduleTimesDraft = U.addUniqueTime(state.scheduleTimesDraft, normalized);
-      state.scheduleHubDirty = true;
+      state.schedulePlanDirty = true;
       renderScheduleTimesChips();
     });
 
@@ -1851,14 +2125,19 @@
       const btn = event.target.closest("[data-remove-time]");
       if (!btn) return;
       state.scheduleTimesDraft = U.removeTime(state.scheduleTimesDraft, btn.dataset.removeTime);
-      state.scheduleHubDirty = true;
+      state.schedulePlanDirty = true;
       renderScheduleTimesChips();
     });
 
     $("cfgLeadMinutes").addEventListener("input", renderScheduleTimesChips);
-    $("scheduleHubForm").addEventListener("input", () => { state.scheduleHubDirty = true; });
-    $("scheduleHubForm").addEventListener("change", () => { state.scheduleHubDirty = true; });
-    $("scheduleHubForm").addEventListener("submit", handleSaveScheduleHub);
+    $("schedulePlanForm").addEventListener("input", () => { state.schedulePlanDirty = true; });
+    $("schedulePlanForm").addEventListener("change", () => { state.schedulePlanDirty = true; });
+    $("schedulePlanForm").addEventListener("submit", handleSaveSchedulePlan);
+
+    // Network & probe form
+    $("networkProbeForm").addEventListener("input", () => { state.networkProbeDirty = true; });
+    $("networkProbeForm").addEventListener("change", () => { state.networkProbeDirty = true; });
+    $("networkProbeForm").addEventListener("submit", handleSaveNetworkProbe);
 
     // Radar config form
     $("radarConfigForm").addEventListener("input", () => { state.radarDirty = true; });
@@ -1912,19 +2191,17 @@
       void handleAckUpdate(ackBtn.dataset.ackTarget, ackBtn);
     });
 
-    // Keyboard escape closes modal
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && state.screenshot.open) {
         closeScreenshotModal();
       }
     });
 
-    // Resume fast refresh when returning to PWA foreground
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && poller && poller.isActive()) {
-        void poller.triggerNow(true);
-      }
+      if (!document.hidden) triggerForegroundRefresh();
     });
+    window.addEventListener("focus", triggerForegroundRefresh);
+    window.addEventListener("pageshow", triggerForegroundRefresh);
   }
 
   /* ==================== Bootstrap ==================== */

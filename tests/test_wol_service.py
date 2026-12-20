@@ -22,6 +22,7 @@ from autogame.automation import scheduler
 from autogame.automation.wol_sync import compute_wol_times, select_wol_adapter, shift_time
 from autogame.desktop.bridge import DesktopBridge
 from wol.server import DEFAULT_LISTEN_PORT, WolService, WolStateStore, create_http_server
+from wol.store import DEFAULT_PROBE_INTERVAL_SECONDS, parse_probe_interval_seconds
 from wol.wake import build_magic_packet, normalize_mac, parse_broadcast_targets, send_magic_packet
 
 try:
@@ -220,7 +221,8 @@ class WolEndToEndTests(unittest.TestCase):
     def test_web_frontend_static_and_auth_guard(self) -> None:
         with urlopen(f"{self.base_url}/", timeout=5) as resp:
             html = resp.read().decode("utf-8")
-        self.assertIn("AutoGame 游伴中枢", html)
+        self.assertIn("<title>游伴</title>", html)
+        self.assertNotIn("AutoGame 游伴中枢", html)
         self.assertIn("favicon.ico", html)
         self.assertIn('src="icon.png"', html)
 
@@ -598,6 +600,107 @@ class WolEndToEndTests(unittest.TestCase):
         self.assertEqual(sent_count["n"], 2)
         self.assertNotIn("scheduled_command", fired_local[0])
         self.assertEqual(svc.shadow_store.list_pending_commands(now_box[0]), [])
+
+    def test_background_probe_double_confirm_zero_write_and_interval_validation(self) -> None:
+        # 1. probe_interval_seconds 参数校验
+        self.assertEqual(DEFAULT_PROBE_INTERVAL_SECONDS, 30)
+        self.assertEqual(parse_probe_interval_seconds(0), 0)
+        self.assertEqual(parse_probe_interval_seconds(10), 10)
+        self.assertEqual(parse_probe_interval_seconds(3600), 3600)
+        for bad in (True, False, -1, 1, 9, 3601, "abc"):
+            with self.assertRaises(ValueError, msg=f"应拒绝非法探测间隔：{bad!r}"):
+                parse_probe_interval_seconds(bad)
+
+        # 2. 后台探测：稳态零写盘、Agent 在线跳过 ARP、在线->离线二次确认、Agent 超时回落离线
+        probe_calls: list[str] = []
+        probe_seq: list[bool] = [True]
+
+        def fake_prober(ip: str, *, mac: str = "") -> dict[str, object]:
+            probe_calls.append(ip)
+            online = probe_seq.pop(0) if len(probe_seq) > 1 else probe_seq[0]
+            return {
+                "online": online,
+                "method": "ARP" if online else "",
+                "ip": ip,
+                "mac": mac,
+                "checkable": True,
+            }
+
+        now_box = [datetime(2026, 12, 20, 10, 0, 0, tzinfo=BEIJING_TZ)]
+        store = WolStateStore(
+            self.root / "bg-probe.json",
+            defaults={
+                "mac": "AA:BB:CC:DD:EE:FF",
+                "ip": "192.168.31.120",
+                "device_state": "offline",
+                "probe_interval_seconds": 30,
+            },
+        )
+        write_count = {"n": 0}
+        orig_update = store.update
+
+        def counted_update(mutator):  # type: ignore[no-untyped-def]
+            write_count["n"] += 1
+            return orig_update(mutator)
+
+        store.update = counted_update  # type: ignore[method-assign]
+        svc = WolService(
+            store,
+            token="",
+            prober=fake_prober,
+            now_fn=lambda: now_box[0],
+            tz_name="Asia/Shanghai",
+            agent_timeout_seconds=30.0,
+            probe_confirm_delay=0.0,
+        )
+
+        # 离线 -> 在线：写盘 1 次
+        res_on = svc.probe_background_once()
+        self.assertTrue(res_on["online"])
+        self.assertEqual(svc.get_snapshot()["device_state"], "online")
+        self.assertEqual(write_count["n"], 1)
+
+        # 稳态仍在线：不重复写盘
+        res_steady = svc.probe_background_once()
+        self.assertTrue(res_steady["online"])
+        self.assertEqual(write_count["n"], 1)
+
+        # 在线 -> 首次探测离线但二次确认在线：防抖不翻转、不写盘
+        probe_seq[:] = [False, True]
+        res_flap = svc.probe_background_once()
+        self.assertTrue(res_flap["online"])
+        self.assertEqual(svc.get_snapshot()["device_state"], "online")
+        self.assertEqual(write_count["n"], 1)
+
+        # 在线 -> 两次探测均离线：确认离线并写盘
+        probe_seq[:] = [False, False]
+        res_off = svc.probe_background_once()
+        self.assertFalse(res_off["online"])
+        self.assertEqual(svc.get_snapshot()["device_state"], "offline")
+        self.assertEqual(write_count["n"], 2)
+
+        # 稳态仍离线：不再写盘
+        res_steady_off = svc.probe_background_once()
+        self.assertFalse(res_steady_off["online"])
+        self.assertEqual(write_count["n"], 2)
+
+        # Agent 在线时跳过底层 ARP 探测
+        probe_calls.clear()
+        svc.handle_agent_heartbeat({"agent_id": "pc-probe", "hostname": "WIN-PC"})
+        self.assertTrue(svc.is_agent_connected(now_box[0]))
+        res_agent = svc.probe_background_once()
+        self.assertTrue(res_agent["online"])
+        self.assertEqual(res_agent["method"], "Agent")
+        self.assertEqual(probe_calls, [])
+
+        # Agent 超时后清理内存在线态并探测为 offline
+        now_box[0] = now_box[0] + timedelta(seconds=60)
+        probe_seq[:] = [False, False]
+        res_timeout = svc.probe_background_once()
+        self.assertFalse(res_timeout["online"])
+        self.assertFalse(svc.is_agent_connected(now_box[0]))
+        self.assertEqual(svc.get_snapshot()["device_state"], "offline")
+        self.assertGreaterEqual(len(probe_calls), 1)
 
 
 if __name__ == "__main__":

@@ -141,6 +141,7 @@ def create_http_server(
                 "/api/probe",
                 "/api/wake-and-run",
                 "/api/control",
+                "/api/shadow/report",
                 "/api/updates/check",
                 "/api/updates/ack",
                 "/api/agent/heartbeat",
@@ -192,6 +193,9 @@ def create_http_server(
                 elif path == "/api/control":
                     data = service.enqueue_control(payload)
                     self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "控制指令已入队"})
+                elif path == "/api/shadow/report":
+                    data = service.handle_shadow_report(payload)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data, "message": "配置与版本已上报"})
                 elif path == "/api/shadow/autogame":
                     data = service.update_shadow_autogame(payload)
                     msg = "游伴配置已下发至 PC" if data.get("dispatched_immediately") else "游伴配置已暂存，待 PC 上线自动同步"

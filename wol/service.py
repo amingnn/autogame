@@ -21,6 +21,7 @@ from wol.store import (
     DEFAULT_COMPLETION_ACTION,
     DEFAULT_ENDFIELD_CHANNEL,
     DEFAULT_ENDFIELD_SUB_CHANNEL,
+    DEFAULT_PROBE_INTERVAL_SECONDS,
     DEFAULT_RADAR_INTERVAL_MINUTES,
     DEFAULT_SCHEDULE_MODE,
     DEFAULT_SHUTDOWN_VERIFY_SECONDS,
@@ -37,6 +38,7 @@ from wol.store import (
     normalize_schedule_mode,
     parse_bool,
     parse_int,
+    parse_probe_interval_seconds,
     resolve_timezone,
 )
 from wol.update_radar import UpdateRadar
@@ -175,6 +177,8 @@ class WolService:
         radar: UpdateRadar | None = None,
         agent_timeout_seconds: float = DEFAULT_AGENT_TIMEOUT_SECONDS,
         auto_radar: bool = False,
+        auto_probe: bool = False,
+        probe_confirm_delay: float = 1.5,
     ) -> None:
         self.store = store
         self.token = str(token or "").strip()
@@ -185,6 +189,8 @@ class WolService:
         self._shutdown_confirm_attempts = max(1, int(shutdown_confirm_attempts))
         self._agent_timeout_seconds = max(5.0, float(agent_timeout_seconds))
         self._auto_radar = bool(auto_radar)
+        self._auto_probe = bool(auto_probe)
+        self._probe_confirm_delay = max(0.0, float(probe_confirm_delay))
 
         resolved_name, self._tz = resolve_timezone(tz_name or store.read().get("timezone"))
         self.tz_name = resolved_name
@@ -206,8 +212,6 @@ class WolService:
         )
         if radar is not None and not getattr(radar, "_has_custom_task_counts_provider", True):
             radar.set_task_counts_provider(self.get_task_success_counts)
-        # 启动时把已持久化的 PC 本地版本同步到雷达摘要中
-        self.radar.sync_local_tool_versions(self.shadow_store.get_tool_versions())
 
         self._fired_lock = threading.Lock()
         self._fired_keys: set[tuple[str, str]] = set()
@@ -217,10 +221,14 @@ class WolService:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._radar_thread: threading.Thread | None = None
+        self._probe_thread: threading.Thread | None = None
 
-        # 运行态（Agent 存活、任务状态、日志、按需单张截图与长轮询条件变量）
+        # 运行态（Agent 存活、任务状态、日志、按需单张截图、探测时间戳与长轮询条件变量）
         self._runtime_lock = threading.RLock()
         self._poll_cond = threading.Condition(self._runtime_lock)
+        self._last_probe_at: datetime | None = None
+        self._last_probe_method: str = ""
+        self._probe_in_flight = False
         self._agent_connected = False
         self._agent_id = ""
         self._agent_hostname = ""
@@ -235,6 +243,12 @@ class WolService:
         self._task_logs: dict[str, deque[str]] = {}
         self._last_report: dict[str, Any] | None = None
         self._screenshot: dict[str, Any] = _empty_screenshot()
+
+        # 启动时把已持久化的 PC 本地版本同步到雷达摘要中（必须在运行态锁初始化之后）
+        self.radar.sync_local_versions(
+            self.shadow_store.get_local_versions(),
+            tool_versions=self.shadow_store.get_tool_versions(),
+        )
 
     def now(self) -> datetime:
         """返回服务当前时区时间。"""
@@ -355,6 +369,8 @@ class WolService:
                 state["wake_verify_seconds"] = parse_int(
                     payload["wake_verify_seconds"], "唤醒校验超时", 10, 600
                 )
+            if "probe_interval_seconds" in payload and payload["probe_interval_seconds"] is not None:
+                state["probe_interval_seconds"] = parse_probe_interval_seconds(payload["probe_interval_seconds"])
             if "schedule_mode" in payload and payload["schedule_mode"] is not None:
                 state["schedule_mode"] = normalize_schedule_mode(payload["schedule_mode"])
             if "scheduled_completion_action" in payload and payload["scheduled_completion_action"] is not None:
@@ -416,9 +432,109 @@ class WolService:
             state["timezone"] = self.tz_name
             return state
 
-        self.store.update(mutate)
+        updated_state = self.store.update(mutate)
+        source_name = str(updated_state.get("source") or "")
+        schedule_keys = {
+            "enabled",
+            "schedule_times",
+            "lead_minutes",
+            "schedule_mode",
+            "scheduled_completion_action",
+        }
+        if source_name not in {"autogame-desktop", "autogame-agent"} and schedule_keys.intersection(payload):
+            self._queue_hub_schedule_patch_to_pc(updated_state)
         logger.info("中枢配置已更新")
         return self.get_snapshot()
+
+    def _queue_hub_schedule_patch_to_pc(self, state: dict[str, Any]) -> None:
+        """将 PWA 修改后的定时计划同步写入影子补丁，在线立即下发、离线暂存待上线应用。"""
+
+        enabled = bool(state.get("enabled", False))
+        hub_patch: dict[str, Any] = {
+            "schedule_mode": str(state.get("schedule_mode") or DEFAULT_SCHEDULE_MODE),
+            "lead_minutes": int(state.get("lead_minutes", DEFAULT_LEAD_MINUTES)),
+            "scheduled_times": list(state.get("schedule_times") or []) if enabled else [],
+            "scheduled_completion_action": str(state.get("scheduled_completion_action") or DEFAULT_COMPLETION_ACTION),
+        }
+        current = self.now()
+        now_iso = current.isoformat(timespec="seconds")
+        try:
+            entry = self.shadow_store.set_autogame_desired({"patch": {"hub": hub_patch}}, now_iso=now_iso)
+            if self.is_agent_connected(current):
+                self.shadow_store.enqueue_command(
+                    action="apply_config",
+                    now=current,
+                    request_id=entry["request_id"],
+                    payload={"scope": "autogame", "autogame": entry},
+                    ttl_seconds=600,
+                    source="hub_schedule_sync",
+                )
+            self._wake_pollers()
+        except Exception as exc:
+            logger.warning("将中枢计划同步至 PC 影子队列失败：%s", exc)
+
+    @staticmethod
+    def _extract_hub_schedule_tuple(reported_ag: dict[str, Any] | None) -> tuple[str, int, tuple[str, ...], str] | None:
+        if not isinstance(reported_ag, dict):
+            return None
+        data = reported_ag.get("data") if isinstance(reported_ag.get("data"), dict) else reported_ag
+        hub = data.get("hub") if isinstance(data, dict) else None
+        if not isinstance(hub, dict):
+            return None
+        mode = str(hub.get("schedule_mode") or DEFAULT_SCHEDULE_MODE).strip().lower()
+        try:
+            lead = int(hub.get("lead_minutes", DEFAULT_LEAD_MINUTES))
+        except (TypeError, ValueError):
+            lead = DEFAULT_LEAD_MINUTES
+        raw_times = hub.get("scheduled_times")
+        times = tuple(sorted({str(t).strip() for t in (raw_times or ()) if str(t).strip()}))
+        action = str(hub.get("scheduled_completion_action") or DEFAULT_COMPLETION_ACTION).strip().lower()
+        return (mode, lead, times, action)
+
+    def _maybe_sync_wol_schedule_from_reported_hub(
+        self,
+        prev_reported_ag: dict[str, Any] | None,
+        new_reported_ag: dict[str, Any] | None,
+    ) -> None:
+        """当 PC 上报的 hub 计划确实发生变更（或中枢尚未初始化）且无待下发补丁时，反向同步到 wol-config.json。"""
+
+        if self.shadow_store.get_shadow_status().get("autogame_pending"):
+            return
+        new_tuple = self._extract_hub_schedule_tuple(new_reported_ag)
+        if new_tuple is None:
+            return
+        prev_tuple = self._extract_hub_schedule_tuple(prev_reported_ag)
+        current_state = self.store.read()
+        is_init_seed = current_state.get("source") == "init" and bool(new_tuple[2])
+        if not is_init_seed and (prev_tuple is None or prev_tuple == new_tuple):
+            return
+
+        mode, lead, times_tuple, action = new_tuple
+        try:
+            norm_mode = normalize_schedule_mode(mode)
+            norm_action = normalize_completion_action(action)
+            norm_times = normalize_times(list(times_tuple))
+            norm_lead = parse_int(lead, "提前时间", 0, 1440)
+        except ValueError:
+            return
+
+        now_iso = self.now().isoformat(timespec="seconds")
+
+        def apply_hub_schedule(draft: dict[str, Any]) -> dict[str, Any]:
+            draft["schedule_mode"] = norm_mode
+            draft["lead_minutes"] = norm_lead
+            draft["scheduled_completion_action"] = norm_action
+            draft["schedule_times"] = norm_times
+            draft["wol_times"] = compute_wol_times(norm_times, norm_lead)
+            draft["enabled"] = bool(norm_times)
+            draft["source"] = "autogame-agent"
+            draft["updated_at"] = now_iso
+            draft["last_sync_at"] = now_iso
+            draft["timezone"] = self.tz_name
+            return draft
+
+        self.store.update(apply_hub_schedule)
+        logger.info("已根据 PC 上报变更同步中枢计划：mode=%s times=%s lead=%smin", norm_mode, norm_times, norm_lead)
 
     def sync_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
         """接收 PC 同步的计划时间、调度模式、默认完成动作、物理网卡与可选 Server 酱 Key。"""
@@ -582,6 +698,40 @@ class WolService:
         with self._poll_cond:
             self._poll_cond.notify_all()
 
+    def _extract_autogame_defaults(self) -> dict[str, Any]:
+        """从 Reported + Desired 合并计算移动端首页默认完成动作与任务顺序。"""
+
+        snap = self.shadow_store.get_shadow_snapshot()
+        ag = snap.get("autogame") if isinstance(snap.get("autogame"), dict) else {}
+        rep = ag.get("reported") if isinstance(ag.get("reported"), dict) else {}
+        rep_data = rep.get("data") if isinstance(rep.get("data"), dict) else {}
+        des = ag.get("desired") if isinstance(ag.get("desired"), dict) else {}
+        des_patch = des.get("patch") if isinstance(des.get("patch"), dict) else {}
+
+        system = dict(rep_data.get("system") or {}) if isinstance(rep_data.get("system"), dict) else {}
+        if isinstance(des_patch.get("system"), dict):
+            system.update(des_patch["system"])
+
+        task_order = list(rep_data.get("task_order") or []) if isinstance(rep_data.get("task_order"), list) else []
+        if isinstance(des_patch.get("task_order"), list) and des_patch["task_order"]:
+            task_order = list(des_patch["task_order"])
+
+        tasks_map: dict[str, Any] = {}
+        if isinstance(rep_data.get("tasks"), dict):
+            tasks_map = copy.deepcopy(rep_data["tasks"])
+        if isinstance(des_patch.get("tasks"), dict):
+            for name, patch_val in des_patch["tasks"].items():
+                if isinstance(patch_val, dict):
+                    tasks_map[name] = {**(tasks_map.get(name) or {}), **patch_val}
+
+        return {
+            "completion_action": str(system.get("completion_action") or DEFAULT_COMPLETION_ACTION),
+            "stop_processes_after_completion": bool(system.get("stop_processes_after_completion", True)),
+            "server_chan_enabled": bool(system.get("server_chan_enabled", True)),
+            "task_order": task_order,
+            "tasks": tasks_map,
+        }
+
     def get_dashboard(self, now: datetime | None = None) -> dict[str, Any]:
         """返回手机端聚合仪表盘快照（GET /api/dashboard）。"""
 
@@ -594,6 +744,8 @@ class WolService:
             hostname = self._agent_hostname
             agent_version = self._agent_version
             agent_last_seen = self._agent_last_seen.isoformat(timespec="seconds") if self._agent_last_seen else None
+            last_probe_dt = self._last_probe_at
+            last_probe_at = last_probe_dt.isoformat(timespec="seconds") if last_probe_dt else None
             batch_running = bool(agent_online and self._batch_running)
             batch_started_at = self._batch_started_at if batch_running else None
             raw_countdown = copy.deepcopy(self._power_countdown) if agent_online else None
@@ -648,6 +800,20 @@ class WolService:
             effective_state = "offline"
             effective_detail = persisted_detail or "设备离线"
 
+        probe_interval = int(wol_snap.get("probe_interval_seconds", DEFAULT_PROBE_INTERVAL_SECONDS))
+        if (
+            self._auto_probe
+            and probe_interval > 0
+            and not agent_online
+            and persisted_state not in {"waking", "shutting_down"}
+        ):
+            stale = (
+                last_probe_dt is None
+                or (current - last_probe_dt).total_seconds() >= probe_interval
+            )
+            if stale:
+                self.trigger_background_probe_async()
+
         return {
             "wol": wol_snap,
             "device": {
@@ -660,6 +826,8 @@ class WolService:
                 "hostname": hostname,
                 "agent_version": agent_version,
                 "agent_last_seen": agent_last_seen,
+                "last_probe_at": last_probe_at,
+                "probe_interval_seconds": probe_interval,
             },
             "batch": {
                 "running": batch_running,
@@ -667,6 +835,7 @@ class WolService:
                 "power_countdown": power_countdown,
             },
             "tasks": tasks,
+            "autogame_defaults": self._extract_autogame_defaults(),
             "pending_commands": self.shadow_store.list_pending_commands(current),
             "shadow_status": self.shadow_store.get_shadow_status(),
             "update_radar": self.radar.get_summary(),
@@ -686,6 +855,11 @@ class WolService:
             else None
         )
         stop_processes = bool(data["stop_processes"]) if "stop_processes" in data and data["stop_processes"] is not None else None
+        server_chan_enabled = (
+            bool(data["server_chan_enabled"])
+            if "server_chan_enabled" in data and data["server_chan_enabled"] is not None
+            else None
+        )
         ttl_seconds = parse_int(data.get("ttl_seconds", 600), "指令有效期", 10, 86400)
 
         current = self.now()
@@ -696,9 +870,12 @@ class WolService:
                 raise ValueError("尚未配置目标 MAC 地址，请先在配置中填写 MAC 地址")
 
         action = "run_task" if task_name else "run_all"
+        extra_payload: dict[str, Any] = {}
         if action == "run_task":
             completion_action = None
             stop_processes = None
+        elif server_chan_enabled is not None:
+            extra_payload["server_chan_enabled"] = server_chan_enabled
         command = self.shadow_store.enqueue_command(
             action=action,
             now=current,
@@ -706,6 +883,7 @@ class WolService:
             completion_action=completion_action,
             completion_action_once=True if completion_action else None,
             stop_processes=stop_processes,
+            payload=extra_payload,
             ttl_seconds=ttl_seconds,
             source="wake_and_run",
         )
@@ -752,14 +930,22 @@ class WolService:
             if "stop_processes" in payload and payload["stop_processes"] is not None
             else None
         )
+        server_chan_enabled = (
+            bool(payload["server_chan_enabled"])
+            if "server_chan_enabled" in payload and payload["server_chan_enabled"] is not None
+            else None
+        )
         default_ttl = 60 if action == "capture_screenshot" else 300
         ttl_seconds = parse_int(payload.get("ttl_seconds", default_ttl), "指令有效期", 5, 86400)
 
+        extra_payload = dict(payload["payload"]) if isinstance(payload.get("payload"), dict) else {}
         if action == "run_task":
             completion_action = None
             completion_action_once = None
             stop_processes = None
-        extra_payload = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
+            extra_payload.pop("server_chan_enabled", None)
+        elif server_chan_enabled is not None:
+            extra_payload["server_chan_enabled"] = server_chan_enabled
         current = self.now()
         command = self.shadow_store.enqueue_command(
             action=action,
@@ -1040,17 +1226,25 @@ class WolService:
 
             self.store.update(apply_hb_state)
 
-        # 同步配置影子 Reported 与工具版本
+        # 同步配置影子 Reported、工具版本与本地游戏/资源版本
+        prev_ag_reported = self.shadow_store.get_shadow_snapshot()["autogame"]["reported"]
         ag_cfg = payload.get("autogame_config") if isinstance(payload.get("autogame_config"), dict) else None
         script_cfgs = payload.get("script_configs") if isinstance(payload.get("script_configs"), dict) else None
         tool_versions = payload.get("tool_versions") if isinstance(payload.get("tool_versions"), dict) else None
+        local_versions = payload.get("local_versions") if isinstance(payload.get("local_versions"), dict) else None
         self.shadow_store.update_reported(
             autogame_config=ag_cfg,
             script_configs=script_cfgs,
             tool_versions=tool_versions,
+            local_versions=local_versions,
             now_iso=now_iso,
         )
-        self.radar.sync_local_tool_versions(self.shadow_store.get_tool_versions())
+        self.radar.sync_local_versions(
+            self.shadow_store.get_local_versions(),
+            tool_versions=self.shadow_store.get_tool_versions(),
+        )
+        if ag_cfg is not None:
+            self._maybe_sync_wol_schedule_from_reported_hub(prev_ag_reported, ag_cfg)
 
         # 检查任务新成功记录并自动清除大版本更新提醒
         if isinstance(payload.get("tasks"), list):
@@ -1061,6 +1255,48 @@ class WolService:
             "server_now": now_iso,
             "shadow_status": self.shadow_store.get_shadow_status(),
             "pending_commands_count": len(self.shadow_store.list_pending_commands(current)),
+        }
+
+    def handle_shadow_report(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """接收桌面端（非 Agent 常驻模式）上报的配置快照与本地版本，不改变 Agent 在线态。"""
+
+        if not isinstance(payload, dict):
+            raise ValueError("上报请求体必须是 JSON 对象")
+        current = self.now()
+        now_iso = current.isoformat(timespec="seconds")
+
+        prev_ag_reported = self.shadow_store.get_shadow_snapshot()["autogame"]["reported"]
+        ag_cfg = payload.get("autogame_config") if isinstance(payload.get("autogame_config"), dict) else None
+        script_cfgs = payload.get("script_configs") if isinstance(payload.get("script_configs"), dict) else None
+        tool_versions = payload.get("tool_versions") if isinstance(payload.get("tool_versions"), dict) else None
+        local_versions = payload.get("local_versions") if isinstance(payload.get("local_versions"), dict) else None
+
+        changed = self.shadow_store.update_reported(
+            autogame_config=ag_cfg,
+            script_configs=script_cfgs,
+            tool_versions=tool_versions,
+            local_versions=local_versions,
+            now_iso=now_iso,
+        )
+        self.radar.sync_local_versions(
+            self.shadow_store.get_local_versions(),
+            tool_versions=self.shadow_store.get_tool_versions(),
+        )
+        network_payload = self._extract_network_payload(payload)
+        if network_payload:
+            def apply_net(draft: dict[str, Any]) -> dict[str, Any]:
+                self._apply_network_fields(draft, network_payload)
+                draft["updated_at"] = now_iso
+                return draft
+
+            self.store.update(apply_net)
+        if ag_cfg is not None:
+            self._maybe_sync_wol_schedule_from_reported_hub(prev_ag_reported, ag_cfg)
+
+        return {
+            "updated": changed,
+            "server_now": now_iso,
+            "shadow_status": self.shadow_store.get_shadow_status(),
         }
 
     def poll_agent(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1483,11 +1719,131 @@ class WolService:
 
         threading.Thread(target=worker, name=f"wol-shutdown-monitor-{gen}", daemon=True).start()
 
+    def probe_background_once(self) -> dict[str, Any]:
+        """执行一次轻量后台定时探测：稳态零写盘，在线→离线需二次确认防抖。"""
+
+        with self._runtime_lock:
+            if self._probe_in_flight:
+                return {"skipped": True, "reason": "in_flight"}
+            self._probe_in_flight = True
+
+        try:
+            state = self.store.read()
+            persisted_state = str(state.get("device_state") or "offline")
+            if persisted_state in {"waking", "shutting_down"}:
+                return {"skipped": True, "reason": persisted_state}
+
+            now = self.now()
+            agent_online = self.is_agent_connected(now)
+            if agent_online:
+                with self._runtime_lock:
+                    self._last_probe_at = now
+                    self._last_probe_method = "Agent"
+                if persisted_state != "online":
+                    self._set_device_state(
+                        "online",
+                        f"PC Agent 在线（{self._agent_hostname or self._agent_id or 'PC'}）",
+                        warning=False,
+                        pending_power_action="",
+                    )
+                return {"online": True, "method": "Agent", "checkable": True}
+
+            # Agent 心跳已超时，清理残留内存连接态
+            with self._runtime_lock:
+                if self._agent_connected:
+                    self._agent_connected = False
+                    self._batch_running = False
+                    self._batch_started_at = None
+                    self._power_countdown = None
+
+            target_ip = str(state.get("ip") or "")
+            target_mac = str(state.get("mac") or "")
+            probe = self._prober(target_ip, mac=target_mac)
+            probed_now = self.now()
+            with self._runtime_lock:
+                self._last_probe_at = probed_now
+                self._last_probe_method = str(probe.get("method") or "")
+
+            latest = self.store.read()
+            latest_state = str(latest.get("device_state") or "offline")
+            if self.is_agent_connected(probed_now) or latest_state in {"waking", "shutting_down"}:
+                return {"skipped": True, "reason": "state_changed"}
+
+            if not probe.get("checkable"):
+                if latest_state == "online":
+                    self._set_device_state(
+                        "offline",
+                        "Agent 连接已断开（未配置 IP，无法探测）",
+                        warning=False,
+                        pending_power_action="",
+                    )
+                return dict(probe)
+
+            if probe.get("online"):
+                if latest_state != "online":
+                    method = str(probe.get("method") or "探测")
+                    self._set_device_state(
+                        "online",
+                        f"自动探测在线（{method} · {probe.get('ip')}）",
+                        warning=False,
+                        pending_power_action="",
+                    )
+                return dict(probe)
+
+            if latest_state == "online":
+                if self._probe_confirm_delay > 0 and self._stop_event.wait(self._probe_confirm_delay):
+                    return {"skipped": True, "reason": "stopping"}
+                confirm_state = self.store.read()
+                confirm_probe = self._prober(str(confirm_state.get("ip") or ""), mac=str(confirm_state.get("mac") or ""))
+                confirm_now = self.now()
+                with self._runtime_lock:
+                    self._last_probe_at = confirm_now
+                    self._last_probe_method = str(confirm_probe.get("method") or "")
+                latest_after = self.store.read()
+                if (
+                    self.is_agent_connected(confirm_now)
+                    or latest_after.get("device_state") != "online"
+                ):
+                    return {"skipped": True, "reason": "state_changed"}
+                if confirm_probe.get("online"):
+                    return dict(confirm_probe)
+                self._set_device_state(
+                    "offline",
+                    f"自动探测离线（{confirm_probe.get('ip') or probe.get('ip')} 无响应）",
+                    warning=False,
+                    pending_power_action="",
+                )
+                return dict(confirm_probe)
+            return dict(probe)
+        finally:
+            with self._runtime_lock:
+                self._probe_in_flight = False
+
+    def trigger_background_probe_async(self) -> bool:
+        """非阻塞触发一次后台探测；已有探测执行中时忽略。"""
+
+        with self._runtime_lock:
+            if self._probe_in_flight:
+                return False
+
+        def worker() -> None:
+            try:
+                self.probe_background_once()
+            except Exception:
+                logger.exception("异步后台探测异常")
+
+        threading.Thread(target=worker, name="wol-async-probe", daemon=True).start()
+        return True
+
     def probe_now(self) -> dict[str, Any]:
         """立即主动探测目标主机当前在线状态。"""
 
         state = self.store.read()
         probe = self._prober(str(state.get("ip") or ""), mac=str(state.get("mac") or ""))
+        now = self.now()
+        with self._runtime_lock:
+            self._last_probe_at = now
+            self._last_probe_method = str(probe.get("method") or "")
         if not probe.get("checkable"):
             return {"probe": probe, "snapshot": self.get_snapshot()}
         if probe.get("online"):
@@ -1500,7 +1856,7 @@ class WolService:
                     warning=False,
                     pending_power_action="",
                 )
-        elif state.get("device_state") not in {"waking", "shutting_down"}:
+        elif not self.is_agent_connected(now) and state.get("device_state") not in {"waking", "shutting_down"}:
             self._set_device_state(
                 "offline",
                 f"实时探测离线（{probe.get('ip')} 无响应）",
@@ -1925,8 +2281,32 @@ class WolService:
             self._radar_thread = threading.Thread(target=radar_loop, name="wol-update-radar", daemon=True)
             self._radar_thread.start()
 
+        if self._auto_probe and not (self._probe_thread and self._probe_thread.is_alive()):
+
+            def probe_loop() -> None:
+                if self._stop_event.wait(2.0):
+                    return
+                while not self._stop_event.is_set():
+                    try:
+                        interval_sec = int(
+                            self.store.read().get("probe_interval_seconds", DEFAULT_PROBE_INTERVAL_SECONDS)
+                        )
+                        if interval_sec > 0:
+                            self.probe_background_once()
+                    except Exception:
+                        logger.exception("后台定时探测异常")
+                        interval_sec = DEFAULT_PROBE_INTERVAL_SECONDS
+                    if interval_sec <= 0:
+                        wait_seconds = 10.0
+                    else:
+                        wait_seconds = float(interval_sec)
+                    self._stop_event.wait(wait_seconds)
+
+            self._probe_thread = threading.Thread(target=probe_loop, name="wol-auto-probe", daemon=True)
+            self._probe_thread.start()
+
     def stop_scheduler(self) -> None:
-        """停止后台定时调度线程、更新雷达线程、状态校验线程，并唤醒挂起的长轮询。"""
+        """停止后台定时调度线程、更新雷达线程、定时探测线程、状态校验线程，并唤醒挂起的长轮询。"""
 
         self._stop_event.set()
         self._cancel_active_monitor()
@@ -1937,3 +2317,6 @@ class WolService:
         if self._radar_thread and self._radar_thread.is_alive():
             self._radar_thread.join(timeout=3.0)
         self._radar_thread = None
+        if self._probe_thread and self._probe_thread.is_alive():
+            self._probe_thread.join(timeout=3.0)
+        self._probe_thread = None

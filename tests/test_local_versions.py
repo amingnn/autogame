@@ -1,0 +1,310 @@
+"""测试 PC 端只读本地版本探测、缓存脱敏与 ConfigSyncManager 磁盘重载/计划同步。"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from autogame.agent.config_sync import ConfigSyncManager
+from autogame.agent.local_versions import (
+    CACHE_FILENAME,
+    collect_local_versions,
+    detect_arknights_local_version,
+    detect_endfield_local_version,
+    detect_maa_resource_version,
+)
+from autogame.config_store import ConfigStore
+from autogame.task_manager import TaskManager
+
+try:
+    from rich.console import Console
+    from rich.panel import Panel
+except ImportError:  # pragma: no cover
+    Console = None  # type: ignore[assignment]
+    Panel = None  # type: ignore[assignment]
+
+
+def _print_preview(title: str, lines: list[str]) -> None:
+    content = "\n".join(lines)
+    if Console is not None and Panel is not None:
+        Console(force_terminal=False, width=108).print(Panel(content, title=title, expand=False))
+    else:
+        print(f"=== {title} ===\n{content}\n")
+
+
+class LocalVersionsAndSyncTests(unittest.TestCase):
+    """覆盖本地版本探测、敏感信息零泄露、外部改盘自动重载与计划回写。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    def _create_maa_dir(
+        self,
+        *,
+        client_type: str = "Official",
+        adb_path: str = "adb",
+        address: str = "127.0.0.1:16384",
+        resource_version: str = "2026-12-19 18:30:00",
+        activity_name: str = "辞岁行",
+    ) -> Path:
+        maa_dir = self.root / "MAA"
+        (maa_dir / "config").mkdir(parents=True, exist_ok=True)
+        (maa_dir / "resource").mkdir(parents=True, exist_ok=True)
+        (maa_dir / "debug").mkdir(parents=True, exist_ok=True)
+        (maa_dir / "config" / "gui.new.json").write_text(
+            json.dumps(
+                {
+                    "Current": "Default",
+                    "Configurations": {
+                        "Default": {
+                            "Gui": {
+                                "RuntimeSettings": {"ClientType": client_type},
+                                "ConnectSettings": {
+                                    "AdbPath": adb_path,
+                                    "Address": address,
+                                },
+                            }
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        if resource_version:
+            (maa_dir / "resource" / "version.json").write_text(
+                json.dumps(
+                    {
+                        "last_updated": resource_version,
+                        "activity": {"name": activity_name},
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+        return maa_dir
+
+    def test_detect_maa_resource_version(self) -> None:
+        maa_dir = self._create_maa_dir()
+        info = detect_maa_resource_version(maa_dir / "MAA.exe")
+        self.assertEqual(info["version"], "2026-12-19 18:30:00")
+        self.assertEqual(info["activity"], "辞岁行")
+        self.assertEqual(info["source"], "version.json")
+
+    def test_detect_arknights_adb_port_gate_fallback_and_no_leak(self) -> None:
+        secret_adb_addr = "127.0.0.1:55599"
+        secret_adb_path = "adb"
+        maa_dir = self._create_maa_dir(
+            client_type="Bilibili",
+            adb_path=secret_adb_path,
+            address=secret_adb_addr,
+        )
+        adb_calls: list[tuple[str, str, str]] = []
+
+        def fake_adb(adb_path: str, address: str, package_name: str) -> str:
+            adb_calls.append((adb_path, address, package_name))
+            return "Packages:\n  Package [com.hypergryph.arknights.bilibili]\n    versionName=2.4.81\n"
+
+        # 1. 端口监听时调用 ADB，返回脱敏结果（不含 ConnectSettings / 地址）
+        ak_adb = detect_arknights_local_version(
+            maa_dir / "MAA.exe",
+            adb_runner=fake_adb,
+            port_checker=lambda host, port: True,
+        )
+        self.assertEqual(ak_adb, {"version": "2.4.81", "source": "adb"})
+        self.assertEqual(adb_calls, [(secret_adb_path, secret_adb_addr, "com.hypergryph.arknights.bilibili")])
+        self.assertNotIn(secret_adb_addr, json.dumps(ak_adb))
+
+        # 2. 端口关闭时跳过 ADB，降级读取 debug/gui.log 尾部
+        adb_calls.clear()
+        (maa_dir / "debug" / "gui.log").write_text(
+            "2026-12-19 12:00:00 | INFO | started clientVersion=2.4.80\n",
+            encoding="utf-8",
+        )
+        ak_log = detect_arknights_local_version(
+            maa_dir / "MAA.exe",
+            adb_runner=fake_adb,
+            port_checker=lambda host, port: False,
+        )
+        self.assertEqual(adb_calls, [])
+        self.assertEqual(ak_log, {"version": "2.4.80", "source": "maa_log"})
+
+        # 3. 无日志时回退本地缓存
+        (maa_dir / "debug" / "gui.log").unlink()
+        ak_cache = detect_arknights_local_version(
+            maa_dir / "MAA.exe",
+            cached={"arknights": {"version": "2.4.79"}},
+            adb_runner=fake_adb,
+            port_checker=lambda host, port: False,
+        )
+        self.assertEqual(ak_cache, {"version": "2.4.79", "source": "cache"})
+
+    def test_detect_endfield_ini_json_and_process_path(self) -> None:
+        game_dir = self.root / "Endfield"
+        game_dir.mkdir(parents=True, exist_ok=True)
+        maaend_exe = self.root / "MaaEnd" / "MaaEnd.exe"
+        maaend_exe.parent.mkdir(parents=True, exist_ok=True)
+
+        # 1. 标准 INI 格式 config.ini
+        (game_dir / "config.ini").write_text("[General]\ngame_version=1.1.0\n", encoding="utf-8")
+        ef_ini = detect_endfield_local_version(
+            maaend_exe,
+            process_paths_fn=lambda: [game_dir / "Endfield.exe"],
+            registry_probe_fn=lambda: ([], ""),
+        )
+        self.assertEqual(ef_ini["version"], "1.1.0")
+        self.assertEqual(ef_ini["source"], "config.ini")
+
+        # 2. JSON 格式 config.ini
+        (game_dir / "config.ini").write_text(json.dumps({"game_version": "1.1.2"}), encoding="utf-8")
+        ef_ini_json = detect_endfield_local_version(
+            maaend_exe,
+            process_paths_fn=lambda: [game_dir / "Endfield.exe"],
+            registry_probe_fn=lambda: ([], ""),
+        )
+        self.assertEqual(ef_ini_json["version"], "1.1.2")
+        self.assertEqual(ef_ini_json["source"], "config.ini")
+
+        # 3. 无 config.ini 时回退 version.json
+        (game_dir / "config.ini").unlink()
+        (game_dir / "version.json").write_text(json.dumps({"version": "1.1.5"}), encoding="utf-8")
+        ef_json = detect_endfield_local_version(
+            maaend_exe,
+            process_paths_fn=lambda: [game_dir / "Endfield.exe"],
+            registry_probe_fn=lambda: ([], ""),
+        )
+        self.assertEqual(ef_json["version"], "1.1.5")
+        self.assertEqual(ef_json["source"], "version.json")
+
+    def test_collect_local_versions_caches_and_config_sync_reloads_and_writes_schedule(self) -> None:
+        secret_adb_addr = "127.0.0.1:44455"
+        maa_dir = self._create_maa_dir(address=secret_adb_addr)
+        game_dir = self.root / "Endfield"
+        game_dir.mkdir(parents=True, exist_ok=True)
+        (game_dir / "version.json").write_text(json.dumps({"version": "1.2.0"}), encoding="utf-8")
+
+        config_path = self.root / "config.yaml"
+        data_dir = self.root / "data"
+        logs_dir = self.root / "logs"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            "\n".join(
+                [
+                    "paths:",
+                    f"  root: {self.root.as_posix()}",
+                    "system:",
+                    "  completion_action: none",
+                    "tasks:",
+                    "  maa:",
+                    "    enabled: true",
+                    f"    script_path: {(maa_dir / 'MAA.exe').as_posix()}",
+                    "  maaend:",
+                    "    enabled: true",
+                    f"    script_path: {(self.root / 'MaaEnd' / 'MaaEnd.exe').as_posix()}",
+                    "hub:",
+                    "  enabled: true",
+                    "  url: http://127.0.0.1:28864",
+                    "  schedule_mode: nas",
+                    "  lead_minutes: 5",
+                    "  scheduled_times:",
+                    "    - '07:00'",
+                    "  scheduled_completion_action: sleep",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        store = ConfigStore(config_path)
+        manager = TaskManager(store.load())
+
+        with (
+            patch(
+                "autogame.agent.local_versions.detect_arknights_local_version",
+                return_value={"version": "2.4.81", "source": "adb"},
+            ),
+            patch(
+                "autogame.agent.local_versions.detect_endfield_local_version",
+                return_value={"version": "1.2.0", "source": "version.json", "install_dir": str(game_dir)},
+            ),
+        ):
+            versions = collect_local_versions(manager.config, allow_adb=True)
+
+        self.assertEqual(
+            versions,
+            {
+                "arknights": "2.4.81",
+                "endfield": "1.2.0",
+                "maa_resource": "2026-12-19 18:30:00",
+            },
+        )
+        cache_file = data_dir / CACHE_FILENAME
+        self.assertTrue(cache_file.is_file())
+        cache_raw = cache_file.read_text(encoding="utf-8")
+        self.assertNotIn(secret_adb_addr, cache_raw)
+        self.assertNotIn("ConnectSettings", cache_raw)
+
+        # 外部直接修改 config.yaml 后，collect_reported_state 在空闲时自动 reload
+        updated_yaml = config_path.read_text(encoding="utf-8").replace(
+            "completion_action: none", "completion_action: hibernate"
+        )
+        config_path.write_text(updated_yaml, encoding="utf-8")
+
+        syncer = ConfigSyncManager(local_versions_fn=lambda _cfg: versions)
+        reported = syncer.collect_reported_state(manager)
+        self.assertEqual(
+            reported["autogame_config"]["data"]["system"]["completion_action"],
+            "hibernate",
+        )
+        self.assertEqual(reported["local_versions"], versions)
+
+        # apply_autogame_patch 携带 hub 计划字段时应同步写入 data/schedule.json
+        schedule_file = data_dir / "schedule.json"
+        res = syncer.apply_autogame_patch(
+            manager,
+            {
+                "patch": {
+                    "hub": {
+                        "schedule_mode": "nas",
+                        "lead_minutes": 8,
+                        "scheduled_times": ["20:30", "08:00"],
+                        "scheduled_completion_action": "shutdown",
+                    }
+                }
+            },
+        )
+        self.assertTrue(res["applied"])
+        self.assertTrue(schedule_file.is_file())
+        sched_data = json.loads(schedule_file.read_text(encoding="utf-8"))
+        self.assertEqual(sched_data["times"], ["08:00", "20:30"])
+        self.assertEqual(sched_data["lead_minutes"], 8)
+        self.assertEqual(sched_data["scheduled_completion_action"], "shutdown")
+        self.assertTrue(sched_data["enabled"])
+
+        _print_preview(
+            "PC 本地版本探测与配置同步预览",
+            [
+                f"明日方舟本地版本：{versions['arknights']}（已校验零 ADB 地址泄露）",
+                f"终末地本地版本：{versions['endfield']}",
+                f"MAA 资源版本：{versions['maa_resource']}",
+                f"外部改盘重载：{reported['autogame_config']['data']['system']['completion_action']}",
+                f"计划同步回写：{sched_data['times']} · 提前 {sched_data['lead_minutes']} 分钟 · {sched_data['scheduled_completion_action']}",
+            ],
+        )
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    unittest.main(verbosity=2)

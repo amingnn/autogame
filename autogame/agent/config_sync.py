@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+import json
+import os
+from pathlib import Path
 from typing import Any
 
 from autogame.agent.client import resolve_hub_settings
+from autogame.agent.local_versions import collect_local_versions
 from autogame.config import Config
 from autogame.logger import mlog
 from autogame.registry import get_task_definition
@@ -133,12 +137,66 @@ class ConfigSyncManager:
         *,
         maa_is_running_fn: Callable[[], bool] | None = None,
         maaend_is_running_fn: Callable[[], bool] | None = None,
+        local_versions_fn: Callable[[Config], dict[str, str]] | None = None,
     ) -> None:
         self._maa_is_running_fn = maa_is_running_fn
         self._maaend_is_running_fn = maaend_is_running_fn
+        self._local_versions_fn = local_versions_fn or collect_local_versions
+
+    @staticmethod
+    def _sync_hub_schedule_to_schedule_file(
+        schedule_file: Path,
+        cleaned_hub: Mapping[str, Any],
+    ) -> None:
+        schedule_keys = {
+            "schedule_mode",
+            "lead_minutes",
+            "scheduled_times",
+            "scheduled_completion_action",
+        }
+        if not schedule_keys.intersection(cleaned_hub):
+            return
+        try:
+            existing: dict[str, Any] = {}
+            if schedule_file.is_file():
+                parsed = json.loads(schedule_file.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    existing = parsed
+            if "schedule_mode" in cleaned_hub:
+                existing["schedule_mode"] = str(cleaned_hub["schedule_mode"])
+            if "lead_minutes" in cleaned_hub:
+                existing["lead_minutes"] = int(cleaned_hub["lead_minutes"])
+            if "scheduled_completion_action" in cleaned_hub:
+                existing["scheduled_completion_action"] = str(cleaned_hub["scheduled_completion_action"])
+            if "scheduled_times" in cleaned_hub and isinstance(cleaned_hub["scheduled_times"], list):
+                times = [str(item).strip() for item in cleaned_hub["scheduled_times"] if str(item).strip()]
+                existing["times"] = sorted(set(times))
+                existing["enabled"] = bool(existing["times"])
+            schedule_file.parent.mkdir(parents=True, exist_ok=True)
+            temp_path = schedule_file.with_name(schedule_file.name + ".tmp")
+            temp_path.write_text(
+                json.dumps(existing, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(temp_path, schedule_file)
+        except Exception as exc:
+            mlog.warning("同步计划到 data/schedule.json 失败：{}", exc)
 
     def collect_reported_state(self, manager: TaskManager) -> dict[str, Any]:
         """收集游伴脱敏配置、MAA/MaaEnd 脱敏配置视图与本地版本。"""
+
+        disk_revision = manager._config_store.revision()
+        loaded_revision = getattr(manager, "_loaded_config_revision", None)
+        if (
+            disk_revision
+            and loaded_revision is not None
+            and disk_revision != loaded_revision
+            and not getattr(manager, "active_task_names", ())
+        ):
+            try:
+                manager.reload_config()
+            except Exception as exc:
+                mlog.warning("检测到 config.yaml 外部变更但重载失败：{}", exc)
 
         config = manager.config
         revision = manager._config_store.revision()
@@ -149,6 +207,16 @@ class ConfigSyncManager:
         maaend_view = load_maaend_config_view(
             maaend_task.script_path if maaend_task else None
         )
+        try:
+            raw_local = self._local_versions_fn(config) or {}
+        except Exception as exc:
+            mlog.debug("收集本地游戏/资源版本失败：{}", exc)
+            raw_local = {}
+        local_versions = {
+            "arknights": str(raw_local.get("arknights") or "").strip(),
+            "endfield": str(raw_local.get("endfield") or "").strip(),
+            "maa_resource": str(raw_local.get("maa_resource") or "").strip(),
+        }
 
         return {
             "autogame_config": {
@@ -163,6 +231,7 @@ class ConfigSyncManager:
                 "maa": str(maa_view.get("version") or ""),
                 "maaend": str(maaend_view.get("version") or ""),
             },
+            "local_versions": local_versions,
         }
 
     def apply_autogame_patch(
@@ -216,6 +285,10 @@ class ConfigSyncManager:
                 if callable(update_hub):
                     update_hub(cleaned_hub)
                     manager.reload_config()
+                    self._sync_hub_schedule_to_schedule_file(
+                        manager.config.paths.schedule_file,
+                        cleaned_hub,
+                    )
                     changed = True
                 else:
                     mlog.debug("当前 ConfigStore 尚未提供 update_hub，跳过 hub 字段写入")

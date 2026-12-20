@@ -217,7 +217,7 @@ class AgentRunner:
         self._last_report_sent_at: str = ""
         self._task_last_messages: dict[str, str] = {}
         self._task_attributions: dict[str, dict[str, Any]] = {}
-        self._last_config_signature: tuple[str, str, str] = ("", "", "")
+        self._last_config_signature: tuple[str, str, str, str, str, str] = ("", "", "", "", "", "")
         self._force_full_heartbeat = True
 
         self._processed_requests: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -408,15 +408,20 @@ class AgentRunner:
                 self._last_report_sent_at = report_ts
 
         reported = self._config_sync.collect_reported_state(self.manager)
+        local_versions = reported.get("local_versions") if isinstance(reported.get("local_versions"), Mapping) else {}
         cfg_sig = (
             str(reported["autogame_config"].get("revision") or ""),
             str(reported["script_configs"]["maa"].get("revision") or ""),
             str(reported["script_configs"]["maaend"].get("revision") or ""),
+            str(local_versions.get("arknights") or ""),
+            str(local_versions.get("endfield") or ""),
+            str(local_versions.get("maa_resource") or ""),
         )
         if force_full or self._force_full_heartbeat or cfg_sig != self._last_config_signature:
             payload["autogame_config"] = reported["autogame_config"]
             payload["script_configs"] = reported["script_configs"]
             payload["tool_versions"] = reported["tool_versions"]
+            payload["local_versions"] = dict(local_versions)
             self._last_config_signature = cfg_sig
             self._force_full_heartbeat = False
 
@@ -1156,6 +1161,13 @@ class AgentRunner:
             if request_id:
                 await self._ack_safely(request_id, "completed", message="任务已手动停止")
             return
+
+        # 在停止模拟器/游戏进程前刷新一次本地游戏与 MAA 资源版本缓存，确保能抓到运行态版本号
+        try:
+            await asyncio.to_thread(self._config_sync.collect_reported_state, self.manager)
+            self._force_full_heartbeat = True
+        except Exception:
+            pass
 
         if should_stop_processes:
             await asyncio.to_thread(stop_completion_processes)

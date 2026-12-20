@@ -793,6 +793,117 @@ class HubApiTests(unittest.TestCase):
         self.assertFalse(shadow_done["data"]["maa"]["pending"])  # type: ignore[index]
         self.assertEqual(shadow_done["data"]["maa"]["reported"]["revision"], "maa-rev-2")  # type: ignore[index]
 
+    def test_shadow_report_schedule_sync_and_server_chan_forwarding(self) -> None:
+        # 1. POST /api/shadow/report 独立上报：更新 reported 与 local_versions，但不将 Agent 置为在线
+        code, rep = self._request(
+            "/api/shadow/report",
+            method="POST",
+            payload={
+                "autogame_config": {
+                    "revision": "desk-rev-1",
+                    "data": {
+                        "system": {"completion_action": "hibernate", "server_chan_enabled": False},
+                        "task_order": ["skyland_sign", "maa"],
+                        "hub": {
+                            "enabled": True,
+                            "schedule_mode": "nas",
+                            "lead_minutes": 5,
+                            "scheduled_times": ["07:30"],
+                            "scheduled_completion_action": "sleep",
+                        },
+                    },
+                },
+                "local_versions": {
+                    "arknights": "2.4.81",
+                    "endfield": "1.1.0",
+                    "maa_resource": "2026-12-19 12:00:00",
+                },
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(rep["ok"])
+        self.assertFalse(self.service.is_agent_connected())
+        _, dash_after = self._request("/api/dashboard")
+        self.assertFalse(dash_after["data"]["device"]["agent_connected"])  # type: ignore[index]
+        self.assertEqual(dash_after["data"]["autogame_defaults"]["completion_action"], "hibernate")  # type: ignore[index]
+        _, shadow_after = self._request("/api/shadow")
+        self.assertEqual(shadow_after["data"]["local_versions"]["arknights"], "2.4.81")  # type: ignore[index]
+        self.assertEqual(shadow_after["data"]["local_versions"]["endfield"], "1.1.0")  # type: ignore[index]
+        self.assertEqual(shadow_after["data"]["local_versions"]["maa_resource"], "2026-12-19 12:00:00")  # type: ignore[index]
+
+        # 2. PWA PUT /api/config 修改计划字段应向 desired.autogame.hub 暂存同步补丁
+        code, cfg_web = self._request(
+            "/api/config",
+            method="PUT",
+            payload={
+                "source": "web-ui",
+                "enabled": True,
+                "schedule_times": ["08:30", "21:00"],
+                "lead_minutes": 10,
+                "schedule_mode": "nas",
+                "scheduled_completion_action": "shutdown",
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(cfg_web["data"]["wol_times"], ["08:20", "20:50"])  # type: ignore[index]
+        _, shadow_staged = self._request("/api/shadow")
+        self.assertTrue(shadow_staged["data"]["autogame"]["pending"])  # type: ignore[index]
+        hub_patch = shadow_staged["data"]["autogame"]["desired"]["patch"]["hub"]  # type: ignore[index]
+        self.assertEqual(hub_patch["scheduled_times"], ["08:30", "21:00"])
+        self.assertEqual(hub_patch["lead_minutes"], 10)
+        self.assertEqual(hub_patch["scheduled_completion_action"], "shutdown")
+
+        # 清除待同步后，来自 autogame-desktop 的 PUT /api/config 不应回写 desired.autogame.hub
+        self._request("/api/shadow/pending?scope=autogame", method="DELETE")
+        code, _ = self._request(
+            "/api/config",
+            method="PUT",
+            payload={
+                "source": "autogame-desktop",
+                "enabled": True,
+                "schedule_times": ["09:00"],
+                "lead_minutes": 5,
+            },
+        )
+        self.assertEqual(code, 200)
+        _, shadow_no_echo = self._request("/api/shadow")
+        self.assertFalse(shadow_no_echo["data"]["autogame"]["pending"])  # type: ignore[index]
+
+        # 3. server_chan_enabled 仅在非单任务 run_all 中透传（置于 command.payload），单任务 run_task 剥离
+        code, wr_all = self._request(
+            "/api/wake-and-run",
+            method="POST",
+            payload={"completion_action": "sleep", "server_chan_enabled": False},
+        )
+        self.assertEqual(code, 200)
+        self.assertIs(wr_all["data"]["command"]["payload"]["server_chan_enabled"], False)  # type: ignore[index]
+
+        code, wr_single = self._request(
+            "/api/wake-and-run",
+            method="POST",
+            payload={"task_name": "maa", "server_chan_enabled": False},
+        )
+        self.assertEqual(code, 200)
+        self.assertNotIn("server_chan_enabled", wr_single["data"]["command"])  # type: ignore[index]
+        self.assertNotIn("server_chan_enabled", wr_single["data"]["command"]["payload"])  # type: ignore[index]
+
+        code, ctrl_all = self._request(
+            "/api/control",
+            method="POST",
+            payload={"action": "run_all", "server_chan_enabled": True},
+        )
+        self.assertEqual(code, 200)
+        self.assertIs(ctrl_all["data"]["command"]["payload"]["server_chan_enabled"], True)  # type: ignore[index]
+
+        code, ctrl_single = self._request(
+            "/api/control",
+            method="POST",
+            payload={"action": "run_task", "task_name": "maa", "server_chan_enabled": True},
+        )
+        self.assertEqual(code, 200)
+        self.assertNotIn("server_chan_enabled", ctrl_single["data"]["command"])  # type: ignore[index]
+        self.assertNotIn("server_chan_enabled", ctrl_single["data"]["command"]["payload"])  # type: ignore[index]
+
 
 if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):

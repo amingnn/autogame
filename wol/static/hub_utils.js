@@ -38,6 +38,7 @@
   const TRIGGER_LABELS = {
     manual: "手动唤醒",
     scheduled: "定时唤醒",
+    scheduled_run: "定时运行",
     wake_and_run: "开机并运行",
     wake_confirmed: "唤醒确认",
     wake_timeout: "唤醒超时",
@@ -63,9 +64,8 @@
 
   const UPDATE_TARGET_META = [
     { key: "arknights", aliases: ["arknights"], title: "明日方舟", ackable: true },
-    { key: "endfield", aliases: ["endfield"], title: "终末地", ackable: true },
+    { key: "endfield", aliases: ["endfield"], title: "明日方舟：终末地", ackable: true },
     { key: "maa_resource", aliases: ["maa_resource", "maa", "maa_res"], title: "MAA 资源", ackable: true },
-    { key: "maaend", aliases: ["maaend"], title: "MaaEnd", ackable: false },
   ];
 
   function escapeHtml(value) {
@@ -232,6 +232,12 @@
     if (countdownText && !title.includes("倒计时")) {
       detailParts.unshift(countdownText);
     }
+    if (!agentOnline && dev.last_probe_at) {
+      const probeHm = formatTimeOnly(dev.last_probe_at).slice(0, 5);
+      if (probeHm && probeHm !== "--:--" && !detailParts.some((p) => p.includes("探测"))) {
+        detailParts.push(`探测 ${probeHm}`);
+      }
+    }
 
     return {
       state,
@@ -297,6 +303,7 @@
       isRunning,
       summary: String(task.last_message || ""),
       error: String(task.last_error || ""),
+      lastSuccessAt: String(task.last_success_at || ""),
       attribution: String(task.attribution || task.failure_attribution || ""),
     };
   }
@@ -712,13 +719,31 @@
     const maaend = Number(st.maaend_pending ?? shadowNormalized?.maaend?.pendingCount ?? 0);
     const total = Number(st.total_pending ?? (autogame + maa + maaend));
     const hasPending = total > 0;
+
+    const errors = [];
+    if (shadowNormalized) {
+      for (const [scope, label] of [["autogame", "游伴"], ["maa", "MAA"], ["maaend", "MaaEnd"]]) {
+        const err = String(shadowNormalized[scope]?.desired?.last_error || "").trim();
+        if (err) errors.push(`${label}：${err}`);
+      }
+    }
+    const hasError = errors.length > 0;
+    let text = "已与 PC 同步";
+    if (hasError) {
+      text = `同步失败 · ${errors[0]}`;
+    } else if (hasPending) {
+      text = `有 ${total} 项修改待 PC 上线自动同步`;
+    }
+
     return {
       total,
       autogame,
       maa,
       maaend,
       hasPending,
-      text: hasPending ? `有 ${total} 项修改待 PC 上线自动同步` : "已与 PC 同步",
+      hasError,
+      errors,
+      text,
     };
   }
 
@@ -811,6 +836,13 @@
     return true;
   }
 
+  function taskAllowsFailureTimeout(taskName, taskCfg = null) {
+    if (taskCfg && typeof taskCfg.allow_failure_timeout === "boolean") {
+      return taskCfg.allow_failure_timeout;
+    }
+    return String(taskName || "").trim() === "maaend";
+  }
+
   function buildAutogameTasksPatch(taskOrder, tasksMap) {
     const tasksPatch = {};
     const list = Array.isArray(taskOrder) ? taskOrder : [];
@@ -820,6 +852,21 @@
       const entry = { enabled: Boolean(item.enabled) };
       if (taskAllowsCustomDailyLimit(name, item)) {
         entry.daily_success_limit = Math.max(1, Math.round(Number(item.daily_success_limit) || 1));
+      }
+      if (item.start_delay_seconds !== undefined && item.start_delay_seconds !== null && item.start_delay_seconds !== "") {
+        const delayNum = Number(item.start_delay_seconds);
+        if (Number.isFinite(delayNum)) {
+          entry.start_delay_seconds = Math.max(0, Math.min(86400, Math.round(delayNum)));
+        }
+      }
+      if (taskAllowsFailureTimeout(name, item) && item.failure_timeout_minutes !== undefined && item.failure_timeout_minutes !== null && item.failure_timeout_minutes !== "") {
+        const timeoutNum = Number(item.failure_timeout_minutes);
+        if (Number.isFinite(timeoutNum)) {
+          entry.failure_timeout_minutes = Math.max(1, Math.min(1440, Math.round(timeoutNum)));
+        }
+      }
+      if (name !== "skyland_sign" && typeof item.script_path === "string" && item.script_path.trim() !== "") {
+        entry.script_path = item.script_path.trim();
       }
       tasksPatch[name] = entry;
     }
@@ -1072,7 +1119,8 @@
         title: String(item.name || meta.title),
         remoteVersion: remoteVersion || "—",
         resVersion,
-        localVersion: localVersion || "—",
+        localVersion: localVersion || "待同步",
+        localSynced: Boolean(localVersion),
         checkedAt: itemCheckedAt,
         status,
         statusLabel,
@@ -1080,7 +1128,7 @@
         hasUpdate,
         isMajor,
         pendingMajor,
-        canAck: Boolean(meta.ackable && pendingMajor),
+        canAck: Boolean(meta.ackable && (pendingMajor || (meta.key === "maa_resource" && hasUpdate))),
         url: safeHttpUrl(item.url),
         note: noteParts.join(" · "),
         error,
@@ -1101,6 +1149,53 @@
       activityCandidates,
       notifyLogTail,
     };
+  }
+
+  function parseNotifyLogEntries(lines) {
+    const rawLines = Array.isArray(lines)
+      ? lines.map((line) => String(line ?? "").trim())
+      : (typeof lines === "string" ? lines.split(/\r?\n/).map((line) => line.trim()) : []);
+
+    const headerPattern = /^\[(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})\]\s*(?:\[([^\]]+)\]\s*)?(.*)$/;
+    const separatorPattern = /^-{6,}$/;
+    const entries = [];
+    let current = null;
+
+    function flushCurrent() {
+      if (!current) return;
+      if (current.title || current.details.length) {
+        entries.push(current);
+      }
+      current = null;
+    }
+
+    for (const line of rawLines) {
+      if (!line || separatorPattern.test(line)) {
+        flushCurrent();
+        continue;
+      }
+      const match = line.match(headerPattern);
+      if (match) {
+        flushCurrent();
+        current = {
+          timestamp: match[1],
+          category: String(match[2] || "").trim(),
+          title: String(match[3] || "").trim(),
+          details: [],
+        };
+      } else if (current) {
+        current.details.push(line);
+      } else {
+        current = {
+          timestamp: "",
+          category: "",
+          title: line,
+          details: [],
+        };
+      }
+    }
+    flushCurrent();
+    return entries.reverse();
   }
 
   function createSerialPoller(taskFn, getIntervalMs, timerApi = null) {
@@ -1211,12 +1306,14 @@
     serializePlanListValue,
     normalizeRoomListValue,
     taskAllowsCustomDailyLimit,
+    taskAllowsFailureTimeout,
     buildAutogameTasksPatch,
     buildScriptTaskPatch,
     moveItemInOrder,
     normalizePendingMajorUpdates,
     normalizeActivityCandidates,
     normalizeUpdatesResponse,
+    parseNotifyLogEntries,
     createSerialPoller,
   };
 

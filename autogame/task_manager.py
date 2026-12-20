@@ -59,6 +59,7 @@ class TaskManager:
         self._task_report_lines: dict[str, list[str]] = {}
         self._started_at = datetime.now(tz=timezone.utc)
         self._monitor_interval_seconds = 2.0
+        self._loaded_config_revision = self._config_store.revision()
         self._restore_daily_counts()
         self._initialize_runtime_state()
 
@@ -542,6 +543,7 @@ class TaskManager:
 
         previous_runtime = self._runtime
         self.config = config
+        self._loaded_config_revision = self._config_store.revision()
         self._restore_daily_counts()
         self._runtime = {}
         for name in config.ordered_task_names:

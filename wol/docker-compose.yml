@@ -20,6 +20,9 @@ services:
       WOL_PORT: "9"
       WOL_LEAD_MINUTES: "5"
       WOL_SHUTDOWN_VERIFY_SECONDS: "60"
+      # 定时探测 PC 在线状态（0 关闭，启用时为 10~3600 秒，稳态零写盘）
+      WOL_AUTO_PROBE: "true"
+      WOL_PROBE_INTERVAL_SECONDS: "30"
       # 可选：留空不校验；若设置，需在 PC 端设置页与手机网页填写相同访问密钥
       WOL_TOKEN: ""
       # 更新雷达 Server 酱推送开关：代码默认值为 "true"；开发/测试期间可改为 "false"（仅写入 notify.log，不外发推送）

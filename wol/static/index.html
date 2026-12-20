@@ -6,9 +6,10 @@
     <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="游伴" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <title>AutoGame 游伴中枢</title>
+    <title>游伴</title>
     <link rel="manifest" href="manifest.json" />
     <link rel="icon" href="favicon.ico" sizes="any" />
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -21,7 +22,7 @@
         <div class="brand">
           <img class="brand-mark" src="icon.png" alt="" />
           <div class="brand-text">
-            <strong>AutoGame 游伴中枢</strong>
+            <strong>游伴</strong>
             <span id="serverTime" class="server-time">--:--:--</span>
           </div>
         </div>
@@ -71,10 +72,10 @@
 
             <div class="hero-meta-strip">
               <div class="meta-inline">
-                <span class="meta-label">下次唤醒</span>
+                <span class="meta-label">下次定时</span>
                 <strong id="statNextWake">—</strong>
               </div>
-              <span id="heroNetHint" class="mono-pill">未配置 MAC</span>
+              <button id="heroNetHint" class="meta-host-btn" type="button">—</button>
             </div>
 
             <div id="heroActionArea" class="hero-actions-stack">
@@ -103,13 +104,25 @@
                 </div>
               </div>
 
-              <div class="power-selector-row">
-                <span class="power-selector-label">完成后</span>
-                <div id="powerActionGroup" class="pill-group" role="radiogroup" aria-label="本次完成后电源动作">
-                  <button class="pill-btn" type="button" data-power-action="none" aria-checked="false">不执行</button>
-                  <button class="pill-btn active" type="button" data-power-action="sleep" aria-checked="true">睡眠</button>
-                  <button class="pill-btn" type="button" data-power-action="hibernate" aria-checked="false">休眠</button>
-                  <button class="pill-btn" type="button" data-power-action="shutdown" aria-checked="false">关机</button>
+              <div class="post-run-panel">
+                <div class="power-selector-row">
+                  <span class="power-selector-label">完成后</span>
+                  <div id="powerActionGroup" class="pill-group" role="radiogroup" aria-label="本次完成后电源动作">
+                    <button class="pill-btn" type="button" data-power-action="none" aria-checked="false">不执行</button>
+                    <button class="pill-btn active" type="button" data-power-action="sleep" aria-checked="true">睡眠</button>
+                    <button class="pill-btn" type="button" data-power-action="hibernate" aria-checked="false">休眠</button>
+                    <button class="pill-btn" type="button" data-power-action="shutdown" aria-checked="false">关机</button>
+                  </div>
+                </div>
+                <div class="post-run-toggles">
+                  <button id="toggleStopProcessesBtn" class="toggle-chip active" type="button" aria-pressed="true">
+                    <span class="chip-dot" aria-hidden="true"></span>
+                    <span>停进程</span>
+                  </button>
+                  <button id="toggleServerChanBtn" class="toggle-chip active" type="button" aria-pressed="true">
+                    <span class="chip-dot" aria-hidden="true"></span>
+                    <span>发 Server 酱</span>
+                  </button>
                 </div>
               </div>
 
@@ -117,53 +130,73 @@
             </div>
           </section>
 
-          <section class="card tasks-card">
+          <section class="card list-card">
             <div class="card-title-row">
               <h2>任务状态</h2>
               <span id="tasksSummaryTag" class="muted-tag">—</span>
             </div>
-            <div id="taskCardsList" class="task-cards-list"></div>
+            <div id="taskCardsList" class="hairline-list task-cards-list"></div>
           </section>
         </div>
 
-        <!-- Tab 2: 日志 -->
+        <!-- Tab 2: 日志（任务日志 + 设备记录） -->
         <div id="tabLogs" class="tab-panel panel-logs" role="tabpanel" aria-labelledby="navLogs">
-          <section class="card filter-card">
-            <div class="filter-stack">
-              <div id="logSourceFilter" class="segmented-bar" role="group" aria-label="日志来源">
-                <button class="seg-btn active" type="button" data-log-source="all">全部</button>
-                <button class="seg-btn" type="button" data-log-source="skyland_sign">森空岛</button>
-                <button class="seg-btn" type="button" data-log-source="maa">MAA</button>
-                <button class="seg-btn" type="button" data-log-source="maaend">MaaEnd</button>
-              </div>
-              <div id="logLevelFilter" class="segmented-bar compact" role="group" aria-label="日志级别">
-                <button class="seg-btn active" type="button" data-log-level="ALL">全部</button>
-                <button class="seg-btn" type="button" data-log-level="INFO">INFO+</button>
-                <button class="seg-btn" type="button" data-log-level="WARNING">WARN+</button>
-                <button class="seg-btn" type="button" data-log-level="ERROR">ERROR</button>
-              </div>
-            </div>
-          </section>
+          <div id="logsSegment" class="segmented-bar" role="tablist" aria-label="日志分类">
+            <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-logs-view="tasks">任务日志</button>
+            <button class="seg-btn" type="button" role="tab" aria-selected="false" data-logs-view="device">设备记录</button>
+          </div>
 
-          <section id="lastReportCard" class="card report-card">
-            <div class="card-title-row">
-              <h2>最近战报</h2>
-              <span id="lastReportTime" class="muted-tag">—</span>
-            </div>
-            <div id="lastReportBody" class="report-body">
-              <div class="empty-state">暂无战报</div>
-            </div>
-          </section>
+          <div id="logsViewTasks" class="subview-stack active">
+            <section class="card filter-card">
+              <div class="filter-stack">
+                <div id="logSourceFilter" class="segmented-bar" role="group" aria-label="日志来源">
+                  <button class="seg-btn active" type="button" data-log-source="all">全部</button>
+                  <button class="seg-btn" type="button" data-log-source="skyland_sign">森空岛</button>
+                  <button class="seg-btn" type="button" data-log-source="maa">MAA</button>
+                  <button class="seg-btn" type="button" data-log-source="maaend">MaaEnd</button>
+                </div>
+                <div id="logLevelFilter" class="segmented-bar compact" role="group" aria-label="日志级别">
+                  <button class="seg-btn active" type="button" data-log-level="ALL">全部</button>
+                  <button class="seg-btn" type="button" data-log-level="INFO">INFO+</button>
+                  <button class="seg-btn" type="button" data-log-level="WARNING">WARN+</button>
+                  <button class="seg-btn" type="button" data-log-level="ERROR">ERROR</button>
+                </div>
+              </div>
+            </section>
 
-          <section class="card logs-card">
-            <div class="card-title-row">
-              <h2>实时日志</h2>
-              <span id="logsCountTag" class="muted-tag">0 条</span>
-            </div>
-            <div id="logsList" class="logs-list">
-              <div class="empty-state">暂无日志</div>
-            </div>
-          </section>
+            <section id="lastReportCard" class="card report-card hidden">
+              <div class="card-title-row">
+                <h2>最近战报</h2>
+                <span id="lastReportTime" class="muted-tag">—</span>
+              </div>
+              <div id="lastReportBody" class="report-body"></div>
+            </section>
+
+            <section class="card logs-card">
+              <div class="card-title-row">
+                <h2>实时日志</h2>
+                <div class="title-tools">
+                  <span id="logsCountTag" class="muted-tag">0 条</span>
+                  <button id="pinLogsBtn" class="mini-tool-btn active" type="button" aria-pressed="true" title="锁定底部滚动">锁底</button>
+                </div>
+              </div>
+              <div id="logsList" class="logs-list">
+                <div class="empty-state">暂无日志</div>
+              </div>
+            </section>
+          </div>
+
+          <div id="logsViewDevice" class="subview-stack">
+            <section class="card list-card">
+              <div class="card-title-row">
+                <h2>唤醒与设备记录</h2>
+                <span id="historyCount" class="muted-tag">0 条</span>
+              </div>
+              <div id="historyList" class="hairline-list history-list">
+                <div class="empty-state">暂无记录</div>
+              </div>
+            </section>
+          </div>
         </div>
 
         <!-- Tab 3: 配置 -->
@@ -177,12 +210,12 @@
           </div>
 
           <div id="configSegment" class="segmented-bar" role="tablist" aria-label="配置分组">
-            <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-cfg-view="autogame">游伴与计划</button>
+            <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-cfg-view="autogame">游伴</button>
             <button class="seg-btn" type="button" role="tab" aria-selected="false" data-cfg-view="maa">MAA</button>
             <button class="seg-btn" type="button" role="tab" aria-selected="false" data-cfg-view="maaend">MaaEnd</button>
           </div>
 
-          <!-- 子视图 1：游伴与计划 -->
+          <!-- 子视图 1：游伴 -->
           <div id="cfgViewAutogame" class="cfg-subview active">
             <section class="card">
               <div class="card-title-row">
@@ -190,18 +223,18 @@
                 <span id="autogameSyncBadge" class="muted-tag">—</span>
               </div>
               <form id="autogameForm" class="config-form">
-                <div id="autogameTasksEditor" class="task-config-list"></div>
+                <div id="autogameTasksEditor" class="hairline-list task-config-list"></div>
 
                 <div class="field-row">
                   <div class="field">
-                    <label for="agExecutionMode">执行模式</label>
+                    <label for="agExecutionMode">执行顺序</label>
                     <select id="agExecutionMode">
                       <option value="parallel">并行</option>
                       <option value="sequential">串行</option>
                     </select>
                   </div>
                   <div class="field">
-                    <label for="agCompletionAction">默认完成动作</label>
+                    <label for="agCompletionAction">默认电源动作</label>
                     <select id="agCompletionAction">
                       <option value="none">不执行</option>
                       <option value="sleep">睡眠</option>
@@ -213,9 +246,16 @@
 
                 <label class="switch-row compact" for="agStopProcesses">
                   <div class="switch-text">
-                    <strong>完成后关闭目标进程</strong>
+                    <strong>完成后停止全部进程</strong>
                   </div>
                   <input id="agStopProcesses" class="switch-input" type="checkbox" />
+                </label>
+
+                <label class="switch-row compact" for="agServerChanEnabled">
+                  <div class="switch-text">
+                    <strong>完成后发送 Server 酱</strong>
+                  </div>
+                  <input id="agServerChanEnabled" class="switch-input" type="checkbox" />
                 </label>
 
                 <label class="switch-row compact" for="agSkipMajorUpdate">
@@ -228,19 +268,58 @@
                   <input id="agSkipMajorUpdate" class="switch-input" type="checkbox" />
                 </label>
 
+                <details class="nested-details">
+                  <summary class="nested-summary">更多执行参数</summary>
+                  <div class="nested-body">
+                    <label class="switch-row compact" for="agMuteDuringAutomation">
+                      <div class="switch-text">
+                        <strong>运行时静音</strong>
+                      </div>
+                      <input id="agMuteDuringAutomation" class="switch-input" type="checkbox" />
+                    </label>
+
+                    <div class="field-row">
+                      <div class="field">
+                        <label for="agCompletionDelay">电源延时（秒）</label>
+                        <input id="agCompletionDelay" type="number" inputmode="numeric" min="0" max="86400" step="1" value="60" />
+                      </div>
+                      <div class="field">
+                        <label for="agStartDelay">启动前等待（秒）</label>
+                        <input id="agStartDelay" type="number" inputmode="numeric" min="0" max="3600" step="1" value="10" />
+                      </div>
+                    </div>
+
+                    <div class="field-row">
+                      <div class="field">
+                        <label for="agTimeoutMinutes">全局超时（分钟）</label>
+                        <input id="agTimeoutMinutes" type="number" inputmode="numeric" min="1" max="10080" step="1" value="90" />
+                      </div>
+                      <div class="field">
+                        <label for="agLogLevel">日志级别</label>
+                        <select id="agLogLevel">
+                          <option value="DEBUG">DEBUG</option>
+                          <option value="INFO">INFO</option>
+                          <option value="WARNING">WARNING</option>
+                          <option value="ERROR">ERROR</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+
                 <button id="saveAutogameBtn" class="primary-button full-btn" type="submit">保存游伴配置</button>
               </form>
             </section>
 
             <section class="card">
               <div class="card-title-row">
-                <h2>定时计划与网络</h2>
-                <span class="muted-tag">NAS 立即生效</span>
+                <h2>定时计划</h2>
+                <span class="muted-tag">双向同步</span>
               </div>
-              <form id="scheduleHubForm" class="config-form">
+              <form id="schedulePlanForm" class="config-form">
                 <label class="switch-row compact" for="cfgEnabled">
                   <div class="switch-text">
-                    <strong>启用定时唤醒与调度</strong>
+                    <strong>启用定时调度</strong>
                   </div>
                   <input id="cfgEnabled" class="switch-input" type="checkbox" />
                 </label>
@@ -254,7 +333,7 @@
                     </select>
                   </div>
                   <div class="field">
-                    <label for="cfgScheduledAction">定时完成动作</label>
+                    <label for="cfgScheduledAction">定时完成后电源</label>
                     <select id="cfgScheduledAction">
                       <option value="none">不执行</option>
                       <option value="sleep">睡眠</option>
@@ -265,7 +344,7 @@
                 </div>
 
                 <div class="field">
-                  <label>每日定时触发时间</label>
+                  <label>每日触发时间</label>
                   <div id="scheduleTimesEditor" class="editable-chips"></div>
                   <div class="inline-add-row">
                     <input id="newScheduleTimeInput" type="time" value="08:00" aria-label="新增触发时间" />
@@ -273,20 +352,21 @@
                   </div>
                 </div>
 
-                <div class="field-row">
-                  <div class="field">
-                    <label for="cfgLeadMinutes">提前唤醒（分钟）</label>
-                    <input id="cfgLeadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" value="5" />
-                  </div>
-                  <div class="field">
-                    <label for="cfgShutdownVerify" class="label-with-tip">
-                      关机校验（秒）
-                      <span class="tip-badge" title="收到关机指令后等待该时间再探测 PC 是否离线">?</span>
-                    </label>
-                    <input id="cfgShutdownVerify" type="number" inputmode="numeric" min="5" max="3600" step="1" value="60" />
-                  </div>
+                <div class="field">
+                  <label for="cfgLeadMinutes">提前唤醒（分钟）</label>
+                  <input id="cfgLeadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" value="5" />
                 </div>
 
+                <button id="saveSchedulePlanBtn" class="primary-button full-btn" type="submit">保存定时计划</button>
+              </form>
+            </section>
+
+            <details id="networkProbeDetails" class="card collapsible-card">
+              <summary class="collapsible-summary">
+                <span>网络与探测</span>
+                <span class="muted-tag">低频</span>
+              </summary>
+              <form id="networkProbeForm" class="config-form collapsible-form">
                 <div class="field">
                   <label for="cfgMac">目标 MAC 地址</label>
                   <input id="cfgMac" type="text" placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="off" />
@@ -311,16 +391,33 @@
                   </div>
                 </div>
 
-                <button id="saveScheduleHubBtn" class="primary-button full-btn" type="submit">保存计划与网络</button>
-              </form>
-            </section>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="cfgProbeInterval" class="label-with-tip">
+                      定时探测（秒）
+                      <span class="tip-badge" title="填 0 关闭自动探测，启用时建议 30 秒">?</span>
+                    </label>
+                    <input id="cfgProbeInterval" type="number" inputmode="numeric" min="0" max="3600" step="1" value="30" />
+                  </div>
+                  <div class="field">
+                    <label for="cfgShutdownVerify" class="label-with-tip">
+                      关机校验（秒）
+                      <span class="tip-badge" title="收到关机指令后等待该时间再探测 PC 是否离线">?</span>
+                    </label>
+                    <input id="cfgShutdownVerify" type="number" inputmode="numeric" min="5" max="3600" step="1" value="60" />
+                  </div>
+                </div>
 
-            <section class="card">
-              <div class="card-title-row">
-                <h2>通知与更新雷达</h2>
-                <span class="muted-tag">NAS 立即生效</span>
-              </div>
-              <form id="radarConfigForm" class="config-form">
+                <button id="saveNetworkProbeBtn" class="primary-button full-btn" type="submit">保存网络与探测</button>
+              </form>
+            </details>
+
+            <details id="radarConfigDetails" class="card collapsible-card">
+              <summary class="collapsible-summary">
+                <span>通知与版本监测</span>
+                <span class="muted-tag">低频</span>
+              </summary>
+              <form id="radarConfigForm" class="config-form collapsible-form">
                 <label class="switch-row compact" for="cfgServerChanEnabled">
                   <div class="switch-text">
                     <strong>Server 酱更新推送</strong>
@@ -374,9 +471,9 @@
                   <input id="cfgGithubProxyPrefix" type="text" placeholder="https://ghproxy.net/" autocorrect="off" spellcheck="false" autocomplete="off" />
                 </div>
 
-                <button id="saveRadarConfigBtn" class="primary-button full-btn" type="submit">保存通知与雷达</button>
+                <button id="saveRadarConfigBtn" class="primary-button full-btn" type="submit">保存通知与监测</button>
               </form>
-            </section>
+            </details>
           </div>
 
           <!-- 子视图 2：MAA -->
@@ -394,7 +491,7 @@
         <div id="tabUpdates" class="tab-panel panel-updates" role="tabpanel" aria-labelledby="navUpdates">
           <div class="updates-header-bar">
             <div class="updates-header-meta">
-              <h2>版本雷达</h2>
+              <h2>版本状态</h2>
               <span id="updatesCheckedAt" class="muted-tag">未检测</span>
             </div>
             <button id="checkUpdatesBtn" class="primary-button compact-btn" type="button">立即检查</button>
@@ -402,23 +499,15 @@
 
           <div id="updateCardsGrid" class="update-cards-grid"></div>
 
-          <section class="card">
+          <section class="card list-card">
             <div class="card-title-row">
-              <h2>更新通知记录</h2>
+              <h2>更新记录</h2>
               <span id="notifyLogCount" class="muted-tag">0 条</span>
             </div>
             <div id="notifyLogList" class="notify-log-list">
-              <div class="empty-state">暂无通知记录</div>
+              <div class="empty-state">暂无记录</div>
             </div>
           </section>
-
-          <details id="wolHistoryDetails" class="card collapsible-card">
-            <summary class="collapsible-summary">
-              <span>WOL 与设备记录</span>
-              <span id="historyCount" class="muted-tag">0 条</span>
-            </summary>
-            <div id="historyList" class="history-list"></div>
-          </details>
         </div>
       </main>
 

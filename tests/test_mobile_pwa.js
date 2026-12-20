@@ -27,9 +27,10 @@ async function runAllTests() {
   assert.equal(U.formatCountdown(125), "02:05");
 
   // 3. Device state presentation across all 6 states
-  const offline = U.getDevicePresentation({ state: "offline", agent_connected: false }, {}, { ip: "192.168.1.10" });
+  const offline = U.getDevicePresentation({ state: "offline", agent_connected: false, last_probe_at: "2026-12-18T08:05:12+08:00" }, {}, { ip: "192.168.1.10" });
   assert.equal(offline.title, "已离线");
   assert.equal(offline.agentOnline, false);
+  assert.ok(offline.detail.includes("探测 08:05"));
 
   const waking = U.getDevicePresentation({ state: "waking", agent_connected: false }, {}, {});
   assert.equal(waking.title, "唤醒中");
@@ -208,8 +209,17 @@ async function runAllTests() {
 
   const syncSummary = U.getPendingSyncSummary(rawShadow.summary, normShadow);
   assert.equal(syncSummary.hasPending, true);
+  assert.equal(syncSummary.hasError, false);
   assert.equal(syncSummary.text, "有 4 项修改待 PC 上线自动同步");
   previewLines.push(`配置同步态: ${syncSummary.text}`);
+
+  const errShadow = U.normalizeShadowResponse({
+    autogame: { reported: { revision: "r1", data: {} }, desired: { patch: { system: { log_level: "DEBUG" } }, last_error: "权限不足" } },
+    summary: { autogame_pending: 1, maa_pending: 0, maaend_pending: 0, total_pending: 1 },
+  });
+  const errSummary = U.getPendingSyncSummary({ autogame_pending: 1, total_pending: 1 }, errShadow);
+  assert.equal(errSummary.hasError, true);
+  assert.ok(errSummary.text.includes("权限不足"));
 
   const split = U.splitScriptTasks(normShadow.maaend.merged.tasks);
   assert.equal(split.primaryTasks.length, 1);
@@ -221,17 +231,21 @@ async function runAllTests() {
   assert.equal(U.formatActivityCandidateLabel({ stage: "CW-8", label: "孤星复刻" }), "CW-8 · 孤星复刻");
   assert.equal(U.formatActivityCandidateLabel({ stage: "DS-7", label: "DS-7" }), "DS-7");
 
-  // skyland_sign must NOT emit daily_success_limit in autogame patch
+  // skyland_sign must NOT emit daily_success_limit or script_path; maa/maaend emit extended fields
   assert.equal(U.taskAllowsCustomDailyLimit("skyland_sign"), false);
   assert.equal(U.taskAllowsCustomDailyLimit("maa"), true);
   assert.equal(U.taskAllowsCustomDailyLimit("maa", { allow_custom_daily_limit: false }), false);
-  const agTasksPatch = U.buildAutogameTasksPatch(["skyland_sign", "maa"], {
-    skyland_sign: { enabled: true, daily_success_limit: 1 },
-    maa: { enabled: true, daily_success_limit: 3 },
+  assert.equal(U.taskAllowsFailureTimeout("maa"), false);
+  assert.equal(U.taskAllowsFailureTimeout("maaend"), true);
+  const agTasksPatch = U.buildAutogameTasksPatch(["skyland_sign", "maa", "maaend"], {
+    skyland_sign: { enabled: true, daily_success_limit: 1, start_delay_seconds: 5, script_path: "ignore" },
+    maa: { enabled: true, daily_success_limit: 3, start_delay_seconds: 10, script_path: "D:\\MAA\\MAA.exe" },
+    maaend: { enabled: true, daily_success_limit: 2, start_delay_seconds: 0, failure_timeout_minutes: 20, allow_failure_timeout: true },
   });
   assert.deepEqual(agTasksPatch, {
-    skyland_sign: { enabled: true },
-    maa: { enabled: true, daily_success_limit: 3 },
+    skyland_sign: { enabled: true, start_delay_seconds: 5 },
+    maa: { enabled: true, daily_success_limit: 3, start_delay_seconds: 10, script_path: "D:\\MAA\\MAA.exe" },
+    maaend: { enabled: true, daily_success_limit: 2, start_delay_seconds: 0, failure_timeout_minutes: 20 },
   });
   assert.deepEqual(
     U.serializePlanListValue(U.normalizePlanListValue([{ name: "固源岩", count: 50 }, { name: "", count: 3 }])),
@@ -253,7 +267,7 @@ async function runAllTests() {
     tasks: [{ id: "5:Fight:活动关", enabled: true, name: "活动关", fields: { StagePlan: ["DS-6"], UseMedicine: true } }],
   });
 
-  // 7. Update Radar normalization (aligned with #10 contract)
+  // 7. Update Radar normalization (3 targets: arknights, endfield, maa_resource; MaaEnd excluded)
   const rawUpdates = {
     last_checked_at: "2026-12-18T08:30:00+08:00",
     targets: {
@@ -272,9 +286,9 @@ async function runAllTests() {
       },
       endfield: {
         target: "endfield",
-        name: "终末地",
+        name: "明日方舟：终末地",
         latest_version: "1.1.0",
-        local_version: "1.1.0",
+        local_version: "",
         pre_download_version: "1.2.0",
         has_update: false,
         major_pending: false,
@@ -284,8 +298,8 @@ async function runAllTests() {
       maa_resource: {
         target: "maa_resource",
         name: "MAA 资源",
-        latest_version: "v6.24.0",
-        local_version: "v6.23.4",
+        latest_version: "2026-12-18 10:00:00",
+        local_version: "2026-12-17 08:00:00",
         has_update: true,
         major_pending: false,
         status: "update_available",
@@ -295,12 +309,6 @@ async function runAllTests() {
         target: "maaend",
         name: "MaaEnd",
         latest_version: "v1.2.0",
-        local_version: "v1.2.0",
-        has_update: false,
-        major_pending: false,
-        status: "up_to_date",
-        url: "https://github.com/MaaEnd/MaaEnd/releases/tag/v1.2.0",
-        checked_at: "2026-12-18T08:30:00+08:00",
       },
     },
     pending_major_updates: {
@@ -319,22 +327,38 @@ async function runAllTests() {
       { stage: "DS-7", activity: "孤星复刻", label: "DS-7" },
     ],
     notify_log_tail: [
-      "[2026-12-18 08:30:00] 明日方舟大版本更新 2.3.80 -> 2.4.01",
+      "[2026-12-18 08:00:00] [热更新] 旧事件",
+      "渠道：official",
+      "------------------------------------------------",
+      "[2026-12-18 08:30:00] [大版本更新] 明日方舟大版本更新 2.3.80 -> 2.4.01",
+      "版本：2.3.80 → 2.4.01",
+      "------------------------------------------------",
     ],
   };
 
   const normUpdates = U.normalizeUpdatesResponse(rawUpdates);
-  assert.equal(normUpdates.cards.length, 4);
+  assert.equal(normUpdates.cards.length, 3);
   assert.equal(normUpdates.cards[0].canAck, true);
   assert.equal(normUpdates.cards[0].statusLabel, "大版本更新");
   assert.equal(normUpdates.cards[0].resVersion, "26-12-18-10-00");
+  assert.equal(normUpdates.cards[0].localVersion, "2.3.80");
+  assert.equal(normUpdates.cards[1].localVersion, "待同步");
+  assert.equal(normUpdates.cards[1].localSynced, false);
   assert.ok(normUpdates.cards[1].note.includes("预下载：1.2.0"));
   assert.equal(normUpdates.cards[2].statusLabel, "有新版本");
-  assert.equal(normUpdates.cards[3].statusLabel, "最新");
-  assert.equal(normUpdates.cards[3].canAck, false);
+  assert.equal(normUpdates.cards[2].canAck, true);
   assert.equal(normUpdates.pendingMajorUpdates.length, 1);
   assert.equal(normUpdates.activityCandidates[0].stage, "DS-6");
-  assert.equal(normUpdates.notifyLogTail.length, 1);
+
+  // Grouped notify.log parsing: newest entry first, lines inside entry remain in normal order
+  const notifyEntries = U.parseNotifyLogEntries(normUpdates.notifyLogTail);
+  assert.equal(notifyEntries.length, 2);
+  assert.equal(notifyEntries[0].category, "大版本更新");
+  assert.equal(notifyEntries[0].title, "明日方舟大版本更新 2.3.80 -> 2.4.01");
+  assert.deepEqual(notifyEntries[0].details, ["版本：2.3.80 → 2.4.01"]);
+  assert.equal(notifyEntries[1].category, "热更新");
+  assert.deepEqual(notifyEntries[1].details, ["渠道：official"]);
+  previewLines.push(`更新记录倒序分组: ${notifyEntries.map((e) => `[${e.category}] ${e.title}`).join(" | ")}`);
 
   // Arknights hot_update status from wol/update_radar.py
   const hotUpdateNorm = U.normalizeUpdatesResponse({

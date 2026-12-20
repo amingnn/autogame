@@ -258,7 +258,13 @@ def _with_config_override(
         lead_minutes = int(masked_wol.get("lead_minutes", DEFAULT_WOL_LEAD_MINUTES))
     normalized["lead_minutes"] = lead_minutes
 
-    if schedule_mode == "nas" and not normalized.get("times") and hub.scheduled_times:
+    if schedule_mode == "nas" and hub.url:
+        if hub.scheduled_times:
+            normalized["times"] = list(hub.scheduled_times)
+            normalized["enabled"] = True
+        elif not normalized.get("times"):
+            normalized["times"] = []
+    elif schedule_mode == "nas" and not normalized.get("times") and hub.scheduled_times:
         normalized["times"] = list(hub.scheduled_times)
     normalized["hub"] = hub.safe_dict()
     return normalized

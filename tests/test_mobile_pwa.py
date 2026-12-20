@@ -78,7 +78,9 @@ class MobilePwaStaticTest(unittest.TestCase):
 
     def test_manifest_upgraded_to_hub(self) -> None:
         manifest = json.loads((STATIC_DIR / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest.get("name"), "AutoGame 游伴中枢")
+        self.assertEqual(manifest.get("name"), "游伴")
+        self.assertEqual(manifest.get("short_name"), "游伴")
+        self.assertNotIn("AutoGame", manifest.get("name", ""))
         self.assertEqual(manifest.get("display"), "standalone")
         icons = manifest.get("icons") or []
         self.assertGreaterEqual(len(icons), 2)
@@ -91,7 +93,8 @@ class MobilePwaStaticTest(unittest.TestCase):
         inspector = _HtmlInspector()
         inspector.feed(html_text)
 
-        self.assertEqual("".join(inspector.title_chunks).strip(), "AutoGame 游伴中枢")
+        self.assertEqual("".join(inspector.title_chunks).strip(), "游伴")
+        self.assertNotIn("AutoGame 游伴中枢", html_text)
         self.assertEqual(len(inspector.ids), len(set(inspector.ids)), "index.html 存在重复 ID")
         self.assertEqual(inspector.inline_event_attrs, [], f"禁止内联事件属性: {inspector.inline_event_attrs}")
         self.assertEqual(inspector.scripts, ["hub_utils.js", "app.js"])
@@ -100,6 +103,14 @@ class MobilePwaStaticTest(unittest.TestCase):
         expected_tabs = ["tabControl", "tabLogs", "tabConfig", "tabUpdates"]
         self.assertEqual(inspector.nav_tabs, expected_tabs)
         self.assertEqual(inspector.tab_panels, expected_tabs)
+
+        # 唤醒与设备记录已从 Tab 4（更新）迁入 Tab 2（日志）
+        logs_start = html_text.index('id="tabLogs"')
+        config_start = html_text.index('id="tabConfig"')
+        updates_start = html_text.index('id="tabUpdates"')
+        self.assertIn('id="historyList"', html_text[logs_start:config_start])
+        self.assertNotIn('id="historyList"', html_text[updates_start:])
+        self.assertNotIn('id="wolHistoryDetails"', html_text)
 
         legacy_conflict_ids = {"tabHome", "tabHistory", "navHome", "navHistory", "wakeNowBtn", "configForm"}
         found_legacy = legacy_conflict_ids.intersection(inspector.ids)
@@ -157,7 +168,11 @@ class MobilePwaStaticTest(unittest.TestCase):
         self.assertIn("U.escapeHtml", app_js)
         self.assertIn("U.buildAutogameTasksPatch", app_js)
         self.assertIn("U.taskAllowsCustomDailyLimit", app_js)
+        self.assertIn("U.taskAllowsFailureTimeout", app_js)
+        self.assertIn("U.parseNotifyLogEntries", app_js)
         self.assertIn("U.formatActivityCandidateLabel", app_js)
+        self.assertIn("server_chan_enabled", app_js)
+        self.assertIn("probe_interval_seconds", app_js)
         self.assertNotIn("onclick=", app_js.lower())
         self.assertNotIn("eval(", app_js)
 
@@ -165,6 +180,8 @@ class MobilePwaStaticTest(unittest.TestCase):
         self.assertIn('"hot_update"', hub_js)
         self.assertIn("pipe4Match", hub_js)
         self.assertIn("skyland_sign", hub_js)
+        self.assertIn("parseNotifyLogEntries", hub_js)
+        self.assertNotIn('{ key: "maaend"', hub_js)
         exports_match = re.search(r"const exportsMap = \{(.*?)\};", hub_js, re.S)
         self.assertIsNotNone(exports_match, "hub_utils.js 缺少 exportsMap 导出表")
         exported = set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", exports_match.group(1)))
