@@ -609,6 +609,11 @@
         method: "POST",
         body: JSON.stringify({ action: "capture_screenshot" }),
       });
+      if (ctrlRes.data && ctrlRes.data.agent_connected === false) {
+        $("screenshotMeta").textContent = "PC Agent 离线";
+        $("screenshotBody").innerHTML = '<div class="empty-state">PC Agent 当前离线，无法获取实时截图</div>';
+        return;
+      }
       targetRequestId = String(ctrlRes.data?.request_id || ctrlRes.data?.command?.request_id || "");
     } catch (error) {
       $("screenshotMeta").textContent = "请求失败";
@@ -617,8 +622,11 @@
     }
 
     const deadline = Date.now() + 18000;
+    let firstPoll = true;
     while (Date.now() < deadline && state.screenshot.open && state.screenshot.token === sessionToken) {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const delayMs = firstPoll ? 400 : 600;
+      firstPoll = false;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
       if (!state.screenshot.open || state.screenshot.token !== sessionToken) return;
       try {
         const res = await apiRequest("/api/screenshot");
