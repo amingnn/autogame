@@ -715,6 +715,12 @@ button {
   background: var(--red-bg);
 }
 
+.aux-btn.aux-btn-danger.is-confirming {
+  color: #ffffff;
+  border-color: var(--red);
+  background: var(--red);
+}
+
 .aux-btn.aux-btn-highlight {
   color: var(--amber);
   border-color: var(--amber-border);
@@ -1294,16 +1300,51 @@ button {
 }
 
 .tip-badge {
+  position: relative;
   display: inline-grid;
   place-items: center;
-  width: 1.12rem;
-  height: 1.12rem;
+  width: 1.2rem;
+  height: 1.2rem;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
   background: var(--chip-secondary-bg);
   color: var(--muted);
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   font-weight: 700;
-  cursor: help;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s, color 0.14s;
+}
+
+.tip-badge::after {
+  content: "";
+  position: absolute;
+  inset: -0.45rem;
+}
+
+.tip-badge.active,
+.tip-badge:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent);
+  outline: none;
+}
+
+.tip-popover {
+  position: fixed;
+  z-index: 70;
+  max-width: min(calc(100vw - 24px), 19rem);
+  padding: 0.58rem 0.78rem;
+  border-radius: 0.78rem;
+  background: var(--toast-bg);
+  color: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1.45;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  pointer-events: auto;
+  overflow-wrap: anywhere;
 }
 
 .field input,

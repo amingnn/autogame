@@ -567,12 +567,25 @@ class WolEndToEndTests(unittest.TestCase):
             "scheduled_completion_action": "hibernate",
         })
 
-        # 1. PC 离线时到达 07:55：发送 WOL 且自动挂入带 hibernate 的 run_all 指令
-        fired = svc.tick(now_box[0])
-        self.assertEqual(len(fired), 1)
+        # 1. PC 离线时到达 07:55：仅发送 WOL 提前开机，不提前入队 run_all
+        snap_before = svc.get_snapshot(datetime(2026, 12, 15, 7, 50, 0, tzinfo=BEIJING_TZ))
+        self.assertEqual(snap_before["next_wake_at"], "2026-12-15T07:55:00+08:00")
+        self.assertEqual(snap_before["next_schedule_at"], "2026-12-15T08:00:00+08:00")
+
+        fired_wake = svc.tick(now_box[0])
+        self.assertEqual(len(fired_wake), 1)
         self.assertEqual(sent_count["n"], 1)
-        self.assertEqual(fired[0]["scheduled_command"]["action"], "run_all")
-        self.assertEqual(fired[0]["scheduled_command"]["completion_action"], "hibernate")
+        self.assertNotIn("scheduled_command", fired_wake[0])
+        self.assertEqual(svc.shadow_store.list_pending_commands(now_box[0]), [])
+        self.assertEqual(svc.get_snapshot()["device_state"], "waking")
+
+        # 到达 08:00 整点（仍在唤醒中）：入队 run_all，不重复发送 WOL
+        now_box[0] = datetime(2026, 12, 15, 8, 0, 5, tzinfo=BEIJING_TZ)
+        fired_run = svc.tick(now_box[0])
+        self.assertEqual(len(fired_run), 1)
+        self.assertEqual(sent_count["n"], 1)
+        self.assertEqual(fired_run[0]["scheduled_command"]["action"], "run_all")
+        self.assertEqual(fired_run[0]["scheduled_command"]["completion_action"], "hibernate")
 
         # PC 上线拉取长轮询立刻领取该定时指令
         poll_res = svc.poll_agent({"agent_id": "pc-1", "timeout_seconds": 1})
@@ -580,12 +593,20 @@ class WolEndToEndTests(unittest.TestCase):
         self.assertEqual(poll_res["commands"][0]["action"], "run_all")
         self.assertEqual(poll_res["commands"][0]["completion_action"], "hibernate")
 
-        # 2. PC Agent 已在线时到达次日 07:55：直接派发 run_all，不再重复发送 WOL
+        # 2. PC Agent 已在线时到达次日 07:55：静默等待不提前启动；到达 08:00 整点直接派发 run_all
         now_box[0] = datetime(2026, 12, 16, 7, 55, 5, tzinfo=BEIJING_TZ)
+        svc.handle_agent_heartbeat({"agent_id": "pc-1", "hostname": "WIN-PC"})
+        self.assertEqual(svc.tick(now_box[0]), [])
+        self.assertEqual(sent_count["n"], 1)
+        self.assertEqual(svc.shadow_store.list_pending_commands(now_box[0]), [])
+
+        now_box[0] = datetime(2026, 12, 16, 8, 0, 5, tzinfo=BEIJING_TZ)
         svc.handle_agent_heartbeat({"agent_id": "pc-1", "hostname": "WIN-PC"})
         fired_online = svc.tick(now_box[0])
         self.assertEqual(len(fired_online), 1)
         self.assertFalse(fired_online[0]["woke"])
+        self.assertTrue(fired_online[0]["agent_connected"])
+        self.assertEqual(fired_online[0]["scheduled_command"]["action"], "run_all")
         self.assertEqual(sent_count["n"], 1)
 
         # 3. 切为 local 模式后到达次日 07:55：仅发送 WOL，不挂入 run_all 指令
@@ -600,6 +621,44 @@ class WolEndToEndTests(unittest.TestCase):
         self.assertEqual(sent_count["n"], 2)
         self.assertNotIn("scheduled_command", fired_local[0])
         self.assertEqual(svc.shadow_store.list_pending_commands(now_box[0]), [])
+
+        # 4. lead_minutes == 0 且离线：到达 08:00 整点同时补发 WOL 并入队 run_all
+        svc.update_config({"schedule_mode": "nas", "lead_minutes": 0, "schedule_times": ["08:00"]})
+        now_box[0] = datetime(2026, 12, 18, 8, 0, 5, tzinfo=BEIJING_TZ)
+        fired_zero = svc.tick(now_box[0])
+        self.assertEqual(len(fired_zero), 1)
+        self.assertEqual(sent_count["n"], 3)
+        self.assertEqual(fired_zero[0]["scheduled_command"]["action"], "run_all")
+
+    def test_power_scheduled_uses_explicit_delay_or_synced_autogame_delay(self) -> None:
+        store = WolStateStore(
+            self.root / "delay-sync.json",
+            defaults={
+                "mac": "AA:BB:CC:DD:EE:FF",
+                "ip": "192.168.31.150",
+                "shutdown_verify_seconds": 60,
+            },
+        )
+        now = datetime(2026, 12, 20, 20, 0, 0, tzinfo=BEIJING_TZ)
+        svc = WolService(store, token="", now_fn=lambda: now, tz_name="Asia/Shanghai")
+        self.addCleanup(svc.stop_scheduler)
+
+        # 1. 支持 0..86400 校验范围
+        self.assertEqual(svc.update_config({"shutdown_verify_seconds": 0})["shutdown_verify_seconds"], 0)
+        self.assertEqual(svc.update_config({"shutdown_verify_seconds": 86400})["shutdown_verify_seconds"], 86400)
+        svc.update_config({"shutdown_verify_seconds": 60})
+
+        # 2. 显式传入 delay_seconds=12 时直接使用 12 秒，不再被旧默认 60 秒拉大
+        snap1 = svc.handle_event({"event": "power_scheduled", "action": "shutdown", "delay_seconds": 12})
+        self.assertEqual(snap1["expected_verify_at"], "2026-12-20T20:00:12+08:00")
+
+        # 3. 游伴配置补丁修改 completion_action_delay_seconds=180 时自动同步 shutdown_verify_seconds
+        svc.update_shadow_autogame({"patch": {"system": {"completion_action_delay_seconds": 180}}})
+        self.assertEqual(svc.get_snapshot()["shutdown_verify_seconds"], 180)
+
+        # 4. 省略 delay_seconds 时采用同步后的 180 秒
+        snap2 = svc.handle_event({"event": "power_scheduled", "action": "sleep"})
+        self.assertEqual(snap2["expected_verify_at"], "2026-12-20T20:03:00+08:00")
 
     def test_background_probe_double_confirm_zero_write_and_interval_validation(self) -> None:
         # 1. probe_interval_seconds 参数校验

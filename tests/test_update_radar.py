@@ -327,6 +327,67 @@ class UpdateRadarTests(unittest.TestCase):
         self.assertEqual(radar.get_summary()["pending_major_updates"], {})
         self.assertFalse(radar.get_summary()["targets"]["arknights"]["major_pending"])
 
+    def test_endfield_unity_engine_version_sanitized_on_load_and_sync(self) -> None:
+        radar_path = self.root / "dirty-radar.json"
+        radar_path.write_text(
+            json.dumps(
+                {
+                    "targets": {
+                        "endfield": {
+                            "target": "endfield",
+                            "name": "明日方舟：终末地",
+                            "latest_version": "1.7.2",
+                            "local_version": "2021.3.34",
+                            "major_pending": True,
+                            "has_update": True,
+                            "status": "major_update",
+                            "summary": "本地 2021.3.34 → 线上 1.7.2",
+                        }
+                    },
+                    "pending_major_updates": {
+                        "endfield": {
+                            "target": "endfield",
+                            "task_name": "maaend",
+                            "display_name": "明日方舟：终末地",
+                            "old_version": "2021.3.34",
+                            "new_version": "1.7.2",
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        notifier = HubNotifier(
+            self.root / "dirty-notify.log",
+            settings_provider=lambda: {"server_chan_enabled": False, "server_chan_key": "", "http_proxy": ""},
+            now_fn=lambda: self.current_now,
+        )
+        radar = UpdateRadar(
+            radar_path,
+            notifier=notifier,
+            settings_provider=lambda: {"endfield_channel": "1", "endfield_sub_channel": "1"},
+            now_fn=lambda: self.current_now,
+            http_getter=lambda _u, _p, _t: (200, json.dumps({"version": "1.7.2", "pre_download": {}})),
+        )
+        summary = radar.get_summary()
+        self.assertEqual(summary["targets"]["endfield"]["local_version"], "")
+        self.assertEqual(summary["pending_major_updates"], {})
+        self.assertEqual(summary["targets"]["endfield"]["status"], "ok")
+        self.assertFalse(summary["targets"]["endfield"]["major_pending"])
+        self.assertEqual(summary["targets"]["endfield"]["summary"], "")
+
+        # 再次同步 Unity 引擎版本号应被过滤，不产生误报
+        radar.sync_local_versions({"endfield": "2021.3.34f5"})
+        after_sync = radar.get_summary()
+        self.assertEqual(after_sync["targets"]["endfield"]["local_version"], "")
+        self.assertEqual(after_sync["pending_major_updates"], {})
+        self.assertEqual(after_sync["targets"]["endfield"]["status"], "ok")
+
+        # 正常巡检无预下载时 summary 保持为空，避免重复显示当前版本
+        checked = radar.check_now()
+        self.assertEqual(checked["targets"]["endfield"]["summary"], "")
+
 
 if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):

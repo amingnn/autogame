@@ -171,7 +171,7 @@ class WolService:
         tz_name: str | None = None,
         wake_poll_interval: float = 3.0,
         shutdown_confirm_interval: float = 5.0,
-        shutdown_confirm_attempts: int = 3,
+        shutdown_confirm_attempts: int = 5,
         shadow_store: ShadowStore | None = None,
         notifier: HubNotifier | None = None,
         radar: UpdateRadar | None = None,
@@ -214,7 +214,7 @@ class WolService:
             radar.set_task_counts_provider(self.get_task_success_counts)
 
         self._fired_lock = threading.Lock()
-        self._fired_keys: set[tuple[str, str]] = set()
+        self._fired_keys: set[tuple[str, str, str]] = set()
         self._monitor_lock = threading.Lock()
         self._monitor_gen = 0
         self._monitor_cancel = threading.Event()
@@ -319,6 +319,11 @@ class WolService:
             list(snapshot.get("wol_times") or []),
             current,
         )
+        snapshot["next_schedule_at"] = compute_next_wake_at(
+            can_schedule,
+            list(snapshot.get("schedule_times") or snapshot.get("wol_times") or []),
+            current,
+        )
         snapshot["auth_required"] = bool(self.token)
         return snapshot
 
@@ -363,7 +368,7 @@ class WolService:
                 state["port"] = parse_int(payload["port"], "UDP 端口", 1, 65535)
             if "shutdown_verify_seconds" in payload:
                 state["shutdown_verify_seconds"] = parse_int(
-                    payload["shutdown_verify_seconds"], "关机校验等待", 5, 3600
+                    payload["shutdown_verify_seconds"], "关机校验等待", 0, 86400
                 )
             if "wake_verify_seconds" in payload:
                 state["wake_verify_seconds"] = parse_int(
@@ -724,13 +729,75 @@ class WolService:
                 if isinstance(patch_val, dict):
                     tasks_map[name] = {**(tasks_map.get(name) or {}), **patch_val}
 
+        raw_delay = system.get("completion_action_delay_seconds")
+        delay_seconds: int | None = None
+        if raw_delay is not None and not isinstance(raw_delay, bool):
+            try:
+                parsed_delay = int(raw_delay)
+                if 0 <= parsed_delay <= 86400:
+                    delay_seconds = parsed_delay
+            except (TypeError, ValueError):
+                delay_seconds = None
+
         return {
             "completion_action": str(system.get("completion_action") or DEFAULT_COMPLETION_ACTION),
+            "completion_action_delay_seconds": delay_seconds,
             "stop_processes_after_completion": bool(system.get("stop_processes_after_completion", True)),
             "server_chan_enabled": bool(system.get("server_chan_enabled", True)),
             "task_order": task_order,
             "tasks": tasks_map,
         }
+
+    def _sync_shutdown_verify_from_delay(self, delay_seconds: int) -> None:
+        """将 PC 配置的完成后等待秒数同步写入 wol-config.json（稳态零写盘）。"""
+
+        validated = parse_int(delay_seconds, "关机校验等待", 0, 86400)
+        if self.store.read().get("shutdown_verify_seconds", DEFAULT_SHUTDOWN_VERIFY_SECONDS) == validated:
+            return
+        now_iso = self.now().isoformat(timespec="seconds")
+
+        def mutate(draft: dict[str, Any]) -> dict[str, Any]:
+            draft["shutdown_verify_seconds"] = validated
+            draft["updated_at"] = now_iso
+            return draft
+
+        self.store.update(mutate)
+
+    def _maybe_sync_shutdown_verify_from_reported_autogame(
+        self,
+        reported_ag: dict[str, Any] | None,
+    ) -> None:
+        """在无待下发延迟补丁时，跟随 PC 上报的 completion_action_delay_seconds 同步关机校验等待时间。"""
+
+        if not isinstance(reported_ag, dict):
+            return
+        ag_des = self.shadow_store.get_shadow_snapshot().get("autogame", {}).get("desired")
+        if isinstance(ag_des, dict):
+            des_patch = ag_des.get("patch") if isinstance(ag_des.get("patch"), dict) else {}
+            des_sys = des_patch.get("system") if isinstance(des_patch.get("system"), dict) else {}
+            if "completion_action_delay_seconds" in des_sys:
+                return
+        data = reported_ag.get("data") if isinstance(reported_ag.get("data"), dict) else reported_ag
+        system = data.get("system") if isinstance(data, dict) else None
+        if not isinstance(system, dict) or "completion_action_delay_seconds" not in system:
+            return
+        raw_delay = system.get("completion_action_delay_seconds")
+        if raw_delay is None or isinstance(raw_delay, bool):
+            return
+        try:
+            delay_val = parse_int(raw_delay, "关机校验等待", 0, 86400)
+        except ValueError:
+            return
+        self._sync_shutdown_verify_from_delay(delay_val)
+
+    def _resolve_effective_shutdown_verify_seconds(self, state: dict[str, Any]) -> int:
+        """优先读取合并后的 completion_action_delay_seconds，回退 wol-config.json。"""
+
+        defaults = self._extract_autogame_defaults()
+        delay_val = defaults.get("completion_action_delay_seconds")
+        if isinstance(delay_val, int) and 0 <= delay_val <= 86400:
+            return delay_val
+        return int(state.get("shutdown_verify_seconds", DEFAULT_SHUTDOWN_VERIFY_SECONDS))
 
     def get_dashboard(self, now: datetime | None = None) -> dict[str, Any]:
         """返回手机端聚合仪表盘快照（GET /api/dashboard）。"""
@@ -1021,6 +1088,17 @@ class WolService:
         current = self.now()
         now_iso = current.isoformat(timespec="seconds")
         entry = self.shadow_store.set_autogame_desired(payload, now_iso=now_iso)
+        raw_patch = entry.get("patch") if isinstance(entry.get("patch"), dict) else {}
+        sys_patch = raw_patch.get("system") if isinstance(raw_patch.get("system"), dict) else {}
+        if "completion_action_delay_seconds" in sys_patch:
+            raw_delay = sys_patch.get("completion_action_delay_seconds")
+            if raw_delay is not None and not isinstance(raw_delay, bool):
+                try:
+                    self._sync_shutdown_verify_from_delay(
+                        parse_int(raw_delay, "关机校验等待", 0, 86400)
+                    )
+                except ValueError:
+                    pass
         online = self.is_agent_connected(current)
         if online:
             self.shadow_store.enqueue_command(
@@ -1245,6 +1323,7 @@ class WolService:
         )
         if ag_cfg is not None:
             self._maybe_sync_wol_schedule_from_reported_hub(prev_ag_reported, ag_cfg)
+            self._maybe_sync_shutdown_verify_from_reported_autogame(ag_cfg)
 
         # 检查任务新成功记录并自动清除大版本更新提醒
         if isinstance(payload.get("tasks"), list):
@@ -1292,6 +1371,7 @@ class WolService:
             self.store.update(apply_net)
         if ag_cfg is not None:
             self._maybe_sync_wol_schedule_from_reported_hub(prev_ag_reported, ag_cfg)
+            self._maybe_sync_shutdown_verify_from_reported_autogame(ag_cfg)
 
         return {
             "updated": changed,
@@ -1891,6 +1971,7 @@ class WolService:
             action = str(payload.get("action") or "shutdown").strip().lower()
             if action not in {"shutdown", "sleep", "hibernate"}:
                 raise ValueError(f"无效的电源动作：{action!r}")
+            has_explicit_delay = "delay_seconds" in payload and payload.get("delay_seconds") is not None
             delay_seconds = parse_int(payload.get("delay_seconds", 0), "电源动作延时", 0, 86400)
             verify_wait_holder = [0]
             action_label = POWER_ACTION_LABELS.get(action, action)
@@ -1898,10 +1979,11 @@ class WolService:
             def apply_power_scheduled(state: dict[str, Any]) -> dict[str, Any]:
                 self._apply_network_fields(state, net_payload)
                 state["updated_at"] = now_iso
-                configured_verify = int(
-                    state.get("shutdown_verify_seconds", DEFAULT_SHUTDOWN_VERIFY_SECONDS)
+                verify_wait = (
+                    delay_seconds
+                    if has_explicit_delay
+                    else self._resolve_effective_shutdown_verify_seconds(state)
                 )
-                verify_wait = max(delay_seconds, configured_verify)
                 verify_wait_holder[0] = verify_wait
                 expected_power_at = (current_now + timedelta(seconds=delay_seconds)).isoformat(
                     timespec="seconds"
@@ -2163,25 +2245,38 @@ class WolService:
         hm = current.strftime("%H:%M")
 
         if schedule_mode == "nas":
-            trigger_times = wol_times or schedule_times
-            if hm not in trigger_times:
-                self._prune_fired_keys(date_key)
-                return []
-            if not mac and not self.is_agent_connected(current) and not trigger_times:
-                return []
-        else:
-            if not mac or hm not in wol_times:
+            run_times = schedule_times or wol_times
+            is_run_hit = hm in run_times
+            is_wake_hit = (hm in wol_times) and (not is_run_hit)
+            if not is_run_hit and not is_wake_hit:
                 self._prune_fired_keys(date_key)
                 return []
 
-        key = (date_key, hm)
-        with self._fired_lock:
-            self._fired_keys = {item for item in self._fired_keys if item[0] == date_key}
-            if key in self._fired_keys:
-                return []
-            self._fired_keys.add(key)
+            if is_wake_hit:
+                key = ("wake", date_key, hm)
+                with self._fired_lock:
+                    self._fired_keys = {item for item in self._fired_keys if item[1] == date_key}
+                    if key in self._fired_keys:
+                        return []
+                    self._fired_keys.add(key)
 
-        if schedule_mode == "nas":
+                if self.is_agent_connected(current):
+                    return []
+                if mac:
+                    try:
+                        wake_result = self.trigger_wake(trigger="scheduled", scheduled_time=hm)
+                        return [wake_result]
+                    except Exception:
+                        return []
+                return []
+
+            key = ("run", date_key, hm)
+            with self._fired_lock:
+                self._fired_keys = {item for item in self._fired_keys if item[1] == date_key}
+                if key in self._fired_keys:
+                    return []
+                self._fired_keys.add(key)
+
             ttl_seconds = max(900, lead_minutes * 60 + 600)
             scheduled_cmd = self.shadow_store.enqueue_command(
                 action="run_all",
@@ -2218,6 +2313,45 @@ class WolService:
                 ]
 
             if mac:
+                state_snap = self.store.read()
+                current_state = str(state_snap.get("device_state") or "offline")
+                recently_waking = False
+                if current_state == "waking":
+                    raw_updated = state_snap.get("device_state_updated_at")
+                    if raw_updated:
+                        try:
+                            updated_dt = datetime.fromisoformat(str(raw_updated))
+                            if updated_dt.tzinfo is None:
+                                updated_dt = updated_dt.replace(tzinfo=self._tz)
+                            max_wake_age = max(
+                                lead_minutes * 60 + 120,
+                                int(state_snap.get("wake_verify_seconds", DEFAULT_WAKE_VERIFY_SECONDS)) + 60,
+                            )
+                            recently_waking = 0 <= (current - updated_dt).total_seconds() <= max_wake_age
+                        except ValueError:
+                            recently_waking = False
+                if recently_waking:
+                    now_iso = current.isoformat(timespec="seconds")
+                    detail = f"中枢定时触发（{hm}）：设备唤醒中，已入队等待 Agent 上线执行"
+                    self._append_history(
+                        self._build_event_history_entry(
+                            state_snap,
+                            sent_at=now_iso,
+                            trigger="scheduled_run",
+                            ok=True,
+                            detail=detail,
+                        )
+                    )
+                    logger.info(detail)
+                    return [
+                        {
+                            "trigger": "scheduled",
+                            "scheduled_time": hm,
+                            "woke": False,
+                            "agent_connected": False,
+                            "scheduled_command": scheduled_cmd,
+                        }
+                    ]
                 try:
                     wake_result = self.trigger_wake(trigger="scheduled", scheduled_time=hm)
                     return [{**wake_result, "scheduled_command": scheduled_cmd}]
@@ -2234,6 +2368,15 @@ class WolService:
             ]
 
         # local 模式：仅发送 WOL，任务由 PC 本机计划任务触发
+        if not mac or hm not in wol_times:
+            self._prune_fired_keys(date_key)
+            return []
+        key = ("wake", date_key, hm)
+        with self._fired_lock:
+            self._fired_keys = {item for item in self._fired_keys if item[1] == date_key}
+            if key in self._fired_keys:
+                return []
+            self._fired_keys.add(key)
         try:
             result = self.trigger_wake(trigger="scheduled", scheduled_time=hm)
             return [result]
@@ -2242,7 +2385,7 @@ class WolService:
 
     def _prune_fired_keys(self, date_key: str) -> None:
         with self._fired_lock:
-            self._fired_keys = {item for item in self._fired_keys if item[0] == date_key}
+            self._fired_keys = {item for item in self._fired_keys if item[1] == date_key}
 
     def start_scheduler(self, interval_seconds: float = 1.0) -> None:
         """启动后台定时调度线程及可选的更新雷达定时巡检线程。"""

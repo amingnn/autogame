@@ -76,7 +76,6 @@ Copy-Item examples\config.example.yaml config.yaml
 ├── examples/              # 配置模板（config.example.yaml）
 ├── scripts/               # Windows 快捷方式、静默启动、Agent 自启与计划任务脚本
 ├── tests/                 # 单元、回归与前端测试
-├── video/                 # Remotion 架构解析视频工程与中文配音脚本
 └── docs/                  # 架构、通信契约、自动化指南与设计说明
 ```
 

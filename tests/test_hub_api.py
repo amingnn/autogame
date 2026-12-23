@@ -904,6 +904,86 @@ class HubApiTests(unittest.TestCase):
         self.assertNotIn("server_chan_enabled", ctrl_single["data"]["command"])  # type: ignore[index]
         self.assertNotIn("server_chan_enabled", ctrl_single["data"]["command"]["payload"])  # type: ignore[index]
 
+    def test_shutdown_verify_sync_and_unity_endfield_version_filter(self) -> None:
+        # 1. 心跳上报 completion_action_delay_seconds=120 自动同步 shutdown_verify_seconds
+        code, _ = self._request(
+            "/api/agent/heartbeat",
+            method="POST",
+            payload={
+                "agent_id": "pc-sync",
+                "autogame_config": {
+                    "revision": "ag-delay-1",
+                    "data": {"system": {"completion_action_delay_seconds": 120}},
+                },
+                "local_versions": {"arknights": "2.7.01", "endfield": "2021.3.34"},
+            },
+        )
+        self.assertEqual(code, 200)
+        _, cfg1 = self._request("/api/config")
+        self.assertEqual(cfg1["data"]["shutdown_verify_seconds"], 120)  # type: ignore[index]
+        _, shadow1 = self._request("/api/shadow")
+        self.assertEqual(shadow1["data"]["local_versions"]["arknights"], "2.7.01")  # type: ignore[index]
+        self.assertEqual(shadow1["data"]["local_versions"]["endfield"], "")  # type: ignore[index]
+
+        # 2. POST /api/shadow/report 上报 completion_action_delay_seconds=45 自动同步
+        code, _ = self._request(
+            "/api/shadow/report",
+            method="POST",
+            payload={
+                "autogame_config": {
+                    "revision": "ag-delay-2",
+                    "data": {"system": {"completion_action_delay_seconds": 45}},
+                }
+            },
+        )
+        self.assertEqual(code, 200)
+        _, cfg2 = self._request("/api/config")
+        self.assertEqual(cfg2["data"]["shutdown_verify_seconds"], 45)  # type: ignore[index]
+
+        # 3. PUT /api/shadow/autogame 暂存 90 秒后，旧心跳 45 秒不覆盖待下发补丁
+        code, _ = self._request(
+            "/api/shadow/autogame",
+            method="PUT",
+            payload={"patch": {"system": {"completion_action_delay_seconds": 90}}},
+        )
+        self.assertEqual(code, 200)
+        _, cfg3 = self._request("/api/config")
+        self.assertEqual(cfg3["data"]["shutdown_verify_seconds"], 90)  # type: ignore[index]
+
+        self._request(
+            "/api/agent/heartbeat",
+            method="POST",
+            payload={
+                "agent_id": "pc-sync",
+                "autogame_config": {
+                    "revision": "ag-delay-2",
+                    "data": {"system": {"completion_action_delay_seconds": 45}},
+                },
+            },
+        )
+        _, cfg4 = self._request("/api/config")
+        self.assertEqual(cfg4["data"]["shutdown_verify_seconds"], 90)  # type: ignore[index]
+
+        # 4. ShadowStore 启动加载自动清洗历史脏 Unity 版本号
+        dirty_path = self.root / "dirty-shadow.json"
+        dirty_path.write_text(
+            json.dumps(
+                {
+                    "reported": {
+                        "local_versions": {
+                            "arknights": "2.7.01",
+                            "endfield": "2021.3.34",
+                            "maa_resource": "",
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        healed = ShadowStore(dirty_path)
+        self.assertEqual(healed.get_local_versions()["endfield"], "")
+        self.assertEqual(json.loads(dirty_path.read_text(encoding="utf-8"))["reported"]["local_versions"]["endfield"], "")
+
 
 if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):

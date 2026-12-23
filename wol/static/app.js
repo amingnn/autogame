@@ -37,6 +37,9 @@
   let toastTimer = null;
   let poller = null;
   let lastFocusRefreshMs = 0;
+  let activeTipBtn = null;
+  let killConfirmArmed = false;
+  let killConfirmTimer = null;
 
   function escAttr(value) {
     const str = String(value ?? "");
@@ -131,6 +134,8 @@
   /* ==================== Tab & Navigation ==================== */
 
   function switchTab(tabId) {
+    closeTipPopover();
+    disarmKillConfirm();
     state.activeTab = tabId;
     document.querySelectorAll(".tab-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === tabId);
@@ -161,6 +166,7 @@
   }
 
   function switchConfigView(viewKey) {
+    closeTipPopover();
     state.activeConfigView = viewKey;
     document.querySelectorAll("#configSegment .seg-btn").forEach((btn) => {
       const active = btn.dataset.cfgView === viewKey;
@@ -243,15 +249,72 @@
     renderHistory(state.config.history || state.dashboard?.wol?.history);
   }
 
-  async function fetchUpdates() {
-    const [updatesRes, configRes] = await Promise.all([
-      apiRequest("/api/updates"),
-      apiRequest("/api/config"),
-    ]);
-    state.updates = U.normalizeUpdatesResponse(updatesRes.data || {});
-    if (configRes?.data) {
-      state.config = configRes.data;
+  function closeTipPopover() {
+    const pop = $("tipPopover");
+    if (pop) pop.classList.add("hidden");
+    if (activeTipBtn) {
+      activeTipBtn.classList.remove("active");
+      activeTipBtn.setAttribute("aria-expanded", "false");
+      activeTipBtn = null;
     }
+  }
+
+  function positionTipPopover(btn) {
+    const pop = $("tipPopover");
+    if (!pop || !btn) return;
+    const rect = btn.getBoundingClientRect();
+    const margin = 12;
+    const gap = 8;
+    const popRect = pop.getBoundingClientRect();
+    let top = rect.bottom + gap;
+    if (top + popRect.height > window.innerHeight - margin && rect.top - popRect.height - gap >= margin) {
+      top = rect.top - popRect.height - gap;
+    }
+    let left = rect.left + rect.width / 2 - popRect.width / 2;
+    left = Math.max(margin, Math.min(left, window.innerWidth - popRect.width - margin));
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.left = `${Math.round(left)}px`;
+  }
+
+  function toggleTipPopover(btn) {
+    const tipText = String(btn?.dataset?.tip || "").trim();
+    if (!tipText) return;
+    if (activeTipBtn === btn) {
+      closeTipPopover();
+      return;
+    }
+    closeTipPopover();
+    const pop = $("tipPopover");
+    if (!pop) return;
+    pop.textContent = tipText;
+    pop.classList.remove("hidden");
+    activeTipBtn = btn;
+    btn.classList.add("active");
+    btn.setAttribute("aria-expanded", "true");
+    positionTipPopover(btn);
+  }
+
+  function disarmKillConfirm() {
+    clearTimeout(killConfirmTimer);
+    killConfirmTimer = null;
+    killConfirmArmed = false;
+    const btn = $("killProcessesBtn");
+    if (btn && !btn.disabled) {
+      btn.classList.remove("is-confirming");
+      btn.textContent = "立即关进程";
+    }
+  }
+
+  function syncPinLogsButton() {
+    const btn = $("pinLogsBtn");
+    if (!btn) return;
+    btn.classList.toggle("active", state.pinLogsToBottom);
+    btn.setAttribute("aria-pressed", state.pinLogsToBottom ? "true" : "false");
+  }
+
+  async function fetchUpdates() {
+    const updatesRes = await apiRequest("/api/updates");
+    state.updates = U.normalizeUpdatesResponse(updatesRes.data || {});
     renderUpdatesTab();
     renderControlMajorBanner();
     renderNavBadges();
@@ -343,7 +406,10 @@
     $("deviceStateLabel").textContent = info.title;
     $("deviceStateDetail").textContent = info.detail;
 
-    $("statNextWake").textContent = wol.next_wake_at ? U.formatShortDateTime(wol.next_wake_at) : "未启用";
+    const nextTarget = wol.next_schedule_at || wol.next_wake_at;
+    $("statNextWake").textContent = wol.enabled
+      ? (nextTarget ? U.formatShortDateTime(nextTarget) : "未设置")
+      : "未启用";
 
     const hostBtn = $("heroNetHint");
     if (!wol.mac) {
@@ -1054,7 +1120,6 @@
     $("cfgBroadcast").value = cfg.broadcast || "255.255.255.255";
     $("cfgPort").value = cfg.port ?? 9;
     $("cfgProbeInterval").value = cfg.probe_interval_seconds ?? 30;
-    $("cfgShutdownVerify").value = cfg.shutdown_verify_seconds ?? 60;
     state.networkProbeDirty = false;
   }
 
@@ -1066,7 +1131,6 @@
       broadcast: $("cfgBroadcast").value.trim(),
       port: Number($("cfgPort").value),
       probe_interval_seconds: Number($("cfgProbeInterval").value),
-      shutdown_verify_seconds: Number($("cfgShutdownVerify").value),
       source: "web-ui",
     };
 
@@ -1512,13 +1576,18 @@
     if (toggleInput) {
       event.stopPropagation();
       const taskId = toggleInput.dataset.quickToggle;
+      const nextChecked = toggleInput.checked;
       const body = {
         script: scriptKey,
         active_profile: view.active_profile || undefined,
-        tasks: [{ id: taskId, enabled: toggleInput.checked }],
+        tasks: [{ id: taskId, enabled: nextChecked }],
         base_revision: shadowSlot.revision || view.revision || undefined,
       };
-      void submitScriptPatch(scriptKey, body);
+      toggleInput.disabled = true;
+      void submitScriptPatch(scriptKey, body).then((ok) => {
+        toggleInput.disabled = false;
+        if (!ok) toggleInput.checked = !nextChecked;
+      });
       return;
     }
 
@@ -1779,18 +1848,27 @@
       ? `检测于 ${U.formatShortDateTime(upd.checkedAt)}`
       : "未检测";
 
+    const formatVersionDisplay = (cardKey, rawVer) => {
+      if (cardKey === "maa_resource" && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(String(rawVer || ""))) {
+        return U.formatShortDateTime(rawVer);
+      }
+      return rawVer;
+    };
+
     $("updateCardsGrid").innerHTML = upd.cards.map((card) => {
-      const remoteDisplay = card.resVersion
-        ? `${card.remoteVersion} (${card.resVersion})`
-        : card.remoteVersion;
+      const remoteDisplay = formatVersionDisplay(card.target, card.remoteVersion);
+      const localDisplay = formatVersionDisplay(card.target, card.localVersion);
       const ackBtnHtml = card.canAck
         ? `<button class="primary-button compact-btn" type="button" data-ack-target="${U.escapeHtml(card.target)}">标记已更新</button>`
         : "";
       const linkHtml = card.url
         ? `<a class="update-link" href="${U.escapeHtml(card.url)}" target="_blank" rel="noopener noreferrer">查看详情</a>`
         : "";
-      const noteHtml = card.note
-        ? `<div class="update-card-note">${U.escapeHtml(card.note)}</div>`
+      const noteText = (card.resVersion && (!card.note || !card.note.includes(card.resVersion)))
+        ? [card.note, `资源版本 ${card.resVersion}`].filter(Boolean).join(" · ")
+        : card.note;
+      const noteHtml = noteText
+        ? `<div class="update-card-note">${U.escapeHtml(noteText)}</div>`
         : "";
       const localCls = card.localSynced ? "" : "is-pending";
 
@@ -1806,7 +1884,7 @@
           </div>
           <div class="version-box">
             <span>PC 本地</span>
-            <strong class="${localCls}">${U.escapeHtml(card.localVersion)}</strong>
+            <strong class="${localCls}">${U.escapeHtml(localDisplay)}</strong>
           </div>
         </div>
         ${noteHtml}
@@ -1945,8 +2023,19 @@
       void handleControlAction({ action: "cancel_power" }, $("cancelPowerBtn"), "取消中…");
     });
 
-    $("killProcessesBtn").addEventListener("click", () => {
-      void handleControlAction({ action: "kill_processes" }, $("killProcessesBtn"), "关闭中…");
+    $("killProcessesBtn").addEventListener("click", (event) => {
+      event.stopPropagation();
+      const btn = $("killProcessesBtn");
+      if (!killConfirmArmed) {
+        killConfirmArmed = true;
+        btn.classList.add("is-confirming");
+        btn.textContent = "再点确认关闭";
+        clearTimeout(killConfirmTimer);
+        killConfirmTimer = setTimeout(disarmKillConfirm, 3500);
+        return;
+      }
+      disarmKillConfirm();
+      void handleControlAction({ action: "kill_processes" }, btn, "关闭中…");
     });
 
     $("captureScreenshotBtn").addEventListener("click", handleCaptureScreenshot);
@@ -2020,14 +2109,24 @@
 
     $("pinLogsBtn").addEventListener("click", () => {
       state.pinLogsToBottom = !state.pinLogsToBottom;
-      const btn = $("pinLogsBtn");
-      btn.classList.toggle("active", state.pinLogsToBottom);
-      btn.setAttribute("aria-pressed", state.pinLogsToBottom ? "true" : "false");
+      syncPinLogsButton();
       if (state.pinLogsToBottom) {
         const listEl = $("logsList");
         listEl.scrollTop = listEl.scrollHeight;
       }
     });
+
+    $("logsList").addEventListener("scroll", () => {
+      const listEl = $("logsList");
+      const distFromBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight;
+      if (distFromBottom > 32 && state.pinLogsToBottom) {
+        state.pinLogsToBottom = false;
+        syncPinLogsButton();
+      } else if (distFromBottom <= 16 && !state.pinLogsToBottom) {
+        state.pinLogsToBottom = true;
+        syncPinLogsButton();
+      }
+    }, { passive: true });
 
     // Config tab segmented nav & sync discard
     $("discardPendingBtn").addEventListener("click", handleDiscardPending);
@@ -2199,9 +2298,33 @@
       void handleAckUpdate(ackBtn.dataset.ackTarget, ackBtn);
     });
 
+    document.addEventListener("click", (event) => {
+      const tipBtn = event.target.closest(".tip-badge[data-tip]");
+      if (tipBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleTipPopover(tipBtn);
+        return;
+      }
+      if (activeTipBtn && !event.target.closest("#tipPopover")) {
+        closeTipPopover();
+      }
+      if (killConfirmArmed && !event.target.closest("#killProcessesBtn")) {
+        disarmKillConfirm();
+      }
+    });
+
+    window.addEventListener("scroll", () => {
+      if (activeTipBtn) closeTipPopover();
+    }, { passive: true, capture: true });
+    window.addEventListener("resize", () => {
+      if (activeTipBtn) closeTipPopover();
+    });
+
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && state.screenshot.open) {
-        closeScreenshotModal();
+      if (event.key === "Escape") {
+        if (activeTipBtn) closeTipPopover();
+        if (state.screenshot.open) closeScreenshotModal();
       }
     });
 

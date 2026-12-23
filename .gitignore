@@ -231,8 +231,3 @@ logs/
 data/
 wol/data/
 *.lnk
-
-# 视频渲染工程依赖与产物（不提交）
-video/node_modules/
-video/out/
-video/public/audio/*.mp3

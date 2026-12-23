@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import threading
 import uuid
 from datetime import datetime, timedelta
@@ -14,6 +15,16 @@ from typing import Any
 
 VALID_SCRIPTS = ("maa", "maaend")
 VALID_LOCAL_VERSION_KEYS = ("arknights", "endfield", "maa_resource")
+_UNITY_ENGINE_VERSION_RE = re.compile(r"^20\d{2}\.\d+")
+
+
+def _sanitize_local_version(key: str, value: Any) -> str:
+    """清洗本地版本号：过滤误读的 Unity 引擎版本（如终末地 2021.3.34）。"""
+
+    ver = str(value or "").strip()
+    if key == "endfield" and ver and _UNITY_ENGINE_VERSION_RE.match(ver):
+        return ""
+    return ver
 VALID_SCOPES = ("all", "autogame", "maa", "maaend")
 VALID_CONTROL_ACTIONS = (
     "run_all",
@@ -167,8 +178,13 @@ class ShadowStore:
             for script in VALID_SCRIPTS:
                 base["reported"]["tool_versions"][script] = str(tv_rep.get(script) or "")
             lv_rep = reported.get("local_versions") if isinstance(reported.get("local_versions"), dict) else {}
+            lv_dirty = False
             for key in VALID_LOCAL_VERSION_KEYS:
-                base["reported"]["local_versions"][key] = str(lv_rep.get(key) or "")
+                raw_ver = str(lv_rep.get(key) or "")
+                clean_ver = _sanitize_local_version(key, raw_ver)
+                base["reported"]["local_versions"][key] = clean_ver
+                if raw_ver.strip() != clean_ver:
+                    lv_dirty = True
 
             desired = raw.get("desired") if isinstance(raw.get("desired"), dict) else {}
             ag_des = desired.get("autogame")
@@ -184,6 +200,8 @@ class ShadowStore:
             recent_acks = raw.get("recent_acks")
             if isinstance(recent_acks, list):
                 base["recent_acks"] = [copy.deepcopy(a) for a in recent_acks if isinstance(a, dict)][:MAX_RECENT_ACKS]
+            if lv_dirty:
+                self._write_locked(base)
             return base
 
     def _write_locked(self, data: dict[str, Any]) -> None:
@@ -319,9 +337,13 @@ class ShadowStore:
                 for key in VALID_LOCAL_VERSION_KEYS:
                     if key not in local_versions:
                         continue
-                    ver = str(local_versions.get(key) or "").strip()
-                    if ver and reported["local_versions"].get(key) != ver:
+                    ver = _sanitize_local_version(key, local_versions.get(key))
+                    cur_ver = str(reported["local_versions"].get(key) or "")
+                    if ver and cur_ver != ver:
                         reported["local_versions"][key] = ver
+                        changed = True
+                    elif not ver and key == "endfield" and _UNITY_ENGINE_VERSION_RE.match(cur_ver):
+                        reported["local_versions"][key] = ""
                         changed = True
 
             if changed:

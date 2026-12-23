@@ -186,6 +186,73 @@ class LocalVersionsAndSyncTests(unittest.TestCase):
         self.assertEqual(ef_json["version"], "1.1.5")
         self.assertEqual(ef_json["source"], "version.json")
 
+    def test_endfield_skips_unity_engine_version_and_heals_cache(self) -> None:
+        launcher_dir = self.root / "Hypergryph Launcher"
+        game_dir = launcher_dir / "games" / "EndField Game"
+        game_dir.mkdir(parents=True, exist_ok=True)
+        (game_dir / "Endfield.exe").write_bytes(b"stub")
+        (game_dir / "Endfield_Data").mkdir(parents=True, exist_ok=True)
+        # app.info 若误含 Unity 版本号应被过滤
+        (game_dir / "Endfield_Data" / "app.info").write_text("Hypergryph\nEndfield\n2021.3.34\n", encoding="utf-8")
+        # 启动器目录中的通用 version 字段不应被误读为游戏版本
+        (launcher_dir / "config.ini").write_text("[Launcher]\nversion=2.9.0\n", encoding="utf-8")
+        maaend_exe = self.root / "MaaEnd" / "MaaEnd.exe"
+        maaend_exe.parent.mkdir(parents=True, exist_ok=True)
+
+        ef_empty = detect_endfield_local_version(
+            maaend_exe,
+            cached={"endfield": {"version": "2021.3.34", "source": "exe_version", "install_dir": str(game_dir)}},
+            process_paths_fn=lambda: [game_dir / "Endfield.exe"],
+            registry_probe_fn=lambda: ([], ""),
+        )
+        self.assertEqual(ef_empty, {})
+
+        # 若启动器上两级 config.ini 提供显式 game_version 则正常识别
+        (launcher_dir / "config.ini").write_text("[Launcher]\nversion=2.9.0\ngame_version=1.7.2\n", encoding="utf-8")
+        ef_launcher = detect_endfield_local_version(
+            maaend_exe,
+            process_paths_fn=lambda: [game_dir / "Endfield.exe"],
+            registry_probe_fn=lambda: ([], ""),
+        )
+        self.assertEqual(ef_launcher["version"], "1.7.2")
+        self.assertEqual(ef_launcher["source"], "launcher:config.ini")
+
+        # 缓存自愈：清理旧 exe_version / Unity 2021.3.34 脏版本号并保留 install_dir
+        (launcher_dir / "config.ini").unlink()
+        data_dir = self.root / "heal_data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        cache_file = data_dir / CACHE_FILENAME
+        cache_file.write_text(
+            json.dumps(
+                {
+                    "endfield": {
+                        "version": "2021.3.34",
+                        "source": "exe_version",
+                        "install_dir": str(game_dir),
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        cfg_path = self.root / "heal_config.yaml"
+        cfg_path.write_text(
+            f"paths:\n  root: {self.root.as_posix()}\n",
+            encoding="utf-8",
+        )
+        cfg = ConfigStore(cfg_path).load()
+        # 指向 heal_data 测试自愈
+        with (
+            patch("autogame.config.AppPaths.data_dir", new_callable=lambda: property(lambda _self: data_dir)),
+            patch("autogame.agent.local_versions.detect_endfield_local_version", return_value={}),
+            patch("autogame.agent.local_versions.detect_arknights_local_version", return_value={}),
+            patch("autogame.agent.local_versions.detect_maa_resource_version", return_value={}),
+        ):
+            res = collect_local_versions(cfg, allow_adb=False)
+        self.assertEqual(res["endfield"], "")
+        healed = json.loads(cache_file.read_text(encoding="utf-8"))
+        self.assertEqual(healed["endfield"]["version"], "")
+        self.assertEqual(healed["endfield"]["install_dir"], str(game_dir))
+
     def test_collect_local_versions_caches_and_config_sync_reloads_and_writes_schedule(self) -> None:
         secret_adb_addr = "127.0.0.1:44455"
         maa_dir = self._create_maa_dir(address=secret_adb_addr)

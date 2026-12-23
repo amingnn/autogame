@@ -29,16 +29,16 @@
 ### 2.1 兼容保留接口
 
 - `GET /api/health`：返回 `{ ok, service: "autogame-hub", port, auth_required, now }`。
-- `GET /api/config` / `PUT /api/config`：读写 WOL、中枢定时调度、定时探测间隔（`probe_interval_seconds`）、Server 酱开关/Key、更新雷达渠道与代理参数。非 PC 来源修改定时计划字段时自动写入影子队列同步回 PC `hub` 配置与 `data/schedule.json`。
-- `POST|PUT /api/schedule`：接收 PC 同步的计划时间、调度模式、默认完成动作与物理网卡信息。
+- `GET /api/config` / `PUT /api/config`：读写 WOL、中枢定时调度、定时探测间隔（`probe_interval_seconds`）、Server 酱开关/Key、更新雷达渠道与代理参数。非 PC 来源修改定时计划字段时自动写入影子队列同步回 PC `hub` 配置与 `data/schedule.json`；`shutdown_verify_seconds`（`0..86400`）自动跟随 PC `system.completion_action_delay_seconds` 同步（PWA 不再单独展示）。
+- `POST|PUT /api/schedule`：接收 PC 同步的计划时间、调度模式、默认完成动作与物理网卡信息；`nas` 模式下执行两阶段调度（`wol_times` 提前唤醒阶段仅在 Agent 离线时发送 WOL，`schedule_times` 整点触发阶段才入队 `run_all`）。
 - `POST /api/wake`：立即发送 WOL 魔术包（仅唤醒不执行任务）。
-- `POST /api/event`：接收 PC 生命周期事件（`session_started`、`power_scheduled`、`power_canceled`、`session_completed`、`agent_online`、`agent_offline`）。
+- `POST /api/event`：接收 PC 生命周期事件（`session_started`、`power_scheduled`、`power_canceled`、`session_completed`、`agent_online`、`agent_offline`）。`power_scheduled` 显式传入 `delay_seconds` 时直接以此作为离线校验等待秒数，省略时回退至已同步的 `completion_action_delay_seconds` / `shutdown_verify_seconds`。
 - `POST /api/probe`：立即主动探测 PC 在线状态（Agent 存活时不会因无 raw socket 权限误覆写为离线）。
 
 ### 2.2 手机端 / 控制面接口
 
 - `GET /api/dashboard`：手机端聚合快照，返回：
-  - `wol`：WOL 与定时调度配置、下次唤醒时间；
+  - `wol`：WOL 与定时调度配置、`next_wake_at`（下次提前唤醒时间）与 `next_schedule_at`（下次整点执行时间）；
   - `device`：`state`（`offline` / `waking` / `online` / `agent_ready` / `running` / `shutting_down`）、`detail`、`agent_connected`、`agent_last_seen`、`last_probe_at`、`probe_interval_seconds`；
   - `batch`：`running`、`started_at`、`power_countdown`（`{ action, remaining_seconds, execute_at }` 或 `null`）；
   - `tasks`：任务状态卡片数组（`name`, `display_name`, `enabled`, `state`, `today_success_count`, `daily_limit`, `last_success_at`, `last_message`, `last_error`, `attribution`）；
@@ -69,7 +69,7 @@
 请求体上限提升至 `2 MiB`（兼容单张压缩截图上传）。
 
 - `POST /api/agent/heartbeat`：上报 `{ agent_id, hostname, version, started_at, batch_running, power_countdown, tasks, logs_delta, task_logs_delta, last_report?, autogame_config?: { revision, data }, script_configs?: { maa?, maaend? }, tool_versions?: { maa?, maaend? }, local_versions?: { arknights?, endfield?, maa_resource? }, detected_network?: { mac, ip, broadcast } }`。
-  - PC 端 `autogame/agent/local_versions.py` 只读探测并缓存本地版本至 `data/local-versions.json`（MAA 资源读取 `resource/version.json`；明日方舟仅在模拟器端口监听时本机通过 ADB 查询 `versionName` 或读取 MAA 日志尾部，绝不上报 ADB 路径/地址；终末地优先读取运行中 `Endfield.exe` 目录/配置/注册表/PE 版本）。
+  - PC 端 `autogame/agent/local_versions.py` 只读探测并缓存本地版本至 `data/local-versions.json`（MAA 资源读取 `resource/version.json`；明日方舟仅在模拟器端口监听时本机通过 ADB 查询 `versionName` 或读取 MAA 日志尾部，绝不上报 ADB 路径/地址；终末地优先读取运行中 `Endfield.exe` 目录及上两级启动器配置中的显式游戏版本字段，不再读取 `Endfield.exe` 的 Unity 引擎 PE 版本号，中枢与雷达同步过滤 `20xx.*` 引擎版本）。
   - 检测到 `config.yaml` 磁盘修订变化且当前空闲时，Agent 先重载配置再生成快照，避免旧内存数据配新 hash；PC 端 `hub` 计划发生变更且无待下发补丁时自动反向同步到 `wol-config.json`。
 - `POST /api/agent/poll`：长轮询 `{ agent_id, timeout_seconds?: 1..30, ack_ids?: [str] }`，服务端通过 `threading.Condition` 挂起，有新指令或待同步配置补丁时立即返回 `{ commands, pending_config, update_radar_summary }`。
 - `POST /api/agent/ack`：回执 `{ request_id, status: "accepted"|"completed"|"failed", message?, applied_revision?, script_applied? }`。

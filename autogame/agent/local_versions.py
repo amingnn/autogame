@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import configparser
-import ctypes
 import json
 import os
 import re
@@ -37,10 +36,17 @@ _LOG_VERSION_PATTERNS = (
     re.compile(r"clientVersion[\"'\s:=]+([0-9]+(?:\.[0-9]+)+[^\s,;\"']*)"),
 )
 _SEMVER_EXTRACT_PATTERN = re.compile(r"([0-9]+(?:\.[0-9]+){1,3})")
+_UNITY_ENGINE_VERSION_PATTERN = re.compile(r"^20\d{2}\.\d+")
 _HOST_PORT_PATTERN = re.compile(r"^([A-Za-z0-9._-]+):(\d{1,5})$")
 _ENDFIELD_EXE_PATH_PATTERN = re.compile(
     r"([A-Za-z]:[\\/][^\"'\r\n]*?Endfield\.exe)", re.IGNORECASE
 )
+
+
+def _is_unity_engine_version(version: str) -> bool:
+    """识别形如 2021.3.34 的 Unity 引擎版本号，避免误当成游戏客户端版本。"""
+
+    return bool(_UNITY_ENGINE_VERSION_PATTERN.match(str(version or "").strip()))
 
 
 def _utc_iso() -> str:
@@ -258,7 +264,7 @@ def detect_arknights_local_version(
     return {}
 
 
-def _extract_version_from_ini(path: Path) -> str:
+def _extract_version_from_ini(path: Path, *, allow_generic_version: bool = True) -> str:
     try:
         if not path.is_file() or path.stat().st_size > _MAX_CONFIG_FILE_BYTES:
             return ""
@@ -269,27 +275,25 @@ def _extract_version_from_ini(path: Path) -> str:
         return ""
     # 部分新版本启动器 config.ini 实际内容为 JSON
     if text.startswith("{"):
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, dict):
-                for key in ("version", "game_version", "client_version", "pkg_version"):
-                    val = str(parsed.get(key) or "").strip()
-                    if val:
-                        return val
-        except ValueError:
-            pass
+        return _extract_version_from_json_text(text, allow_generic_version=allow_generic_version)
+    keys = (
+        ("game_version", "client_version", "pkg_version", "version")
+        if allow_generic_version
+        else ("game_version", "client_version", "pkg_version")
+    )
     parser = configparser.ConfigParser()
     try:
         parser.read_string(text)
         for section in parser.sections():
-            for key in ("game_version", "client_version", "version", "pkg_version"):
+            for key in keys:
                 if parser.has_option(section, key):
                     val = parser.get(section, key).strip().strip('"').strip("'")
-                    if val:
+                    if val and not _is_unity_engine_version(val):
                         return val
     except configparser.Error:
         pass
     # 兜底正则逐行解析无 section header 的键值对
+    key_set = set(keys)
     for line in text.splitlines():
         clean = line.strip()
         if not clean or clean.startswith(("#", ";", "[")):
@@ -297,31 +301,63 @@ def _extract_version_from_ini(path: Path) -> str:
         if "=" not in clean:
             continue
         k, v = clean.split("=", 1)
-        if k.strip().lower() in {"game_version", "client_version", "version", "pkg_version"}:
+        if k.strip().lower() in key_set:
             val = v.strip().strip('"').strip("'")
-            if val:
+            if val and not _is_unity_engine_version(val):
                 return val
     return ""
 
 
-def _extract_version_from_json_file(path: Path) -> str:
+def _extract_version_from_json_data(
+    data: dict[str, Any],
+    *,
+    allow_generic_version: bool = True,
+) -> str:
+    keys = (
+        ("game_version", "client_version", "version", "pkg_version", "Version")
+        if allow_generic_version
+        else ("game_version", "client_version", "pkg_version")
+    )
+    for key in keys:
+        val = data.get(key)
+        if isinstance(val, str) and val.strip() and not _is_unity_engine_version(val):
+            return val.strip()
+    pkg = data.get("pkg")
+    if isinstance(pkg, dict) and isinstance(pkg.get("version"), str):
+        ver = pkg["version"].strip()
+        if ver and not _is_unity_engine_version(ver):
+            return ver
+    nested = data.get("data")
+    if isinstance(nested, dict):
+        nested_keys = ("version", "game_version") if allow_generic_version else ("game_version", "client_version", "pkg_version")
+        for key in nested_keys:
+            val = nested.get(key)
+            if isinstance(val, str) and val.strip() and not _is_unity_engine_version(val):
+                return val.strip()
+    if not allow_generic_version:
+        for k, v in data.items():
+            if isinstance(v, dict) and any(kw in str(k).lower() for kw in ("endfield", "6ll0kjuqhbvz33wk")):
+                sub_ver = _extract_version_from_json_data(v, allow_generic_version=True)
+                if sub_ver:
+                    return sub_ver
+    return ""
+
+
+def _extract_version_from_json_text(text: str, *, allow_generic_version: bool = True) -> str:
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+    return _extract_version_from_json_data(parsed, allow_generic_version=allow_generic_version)
+
+
+def _extract_version_from_json_file(path: Path, *, allow_generic_version: bool = True) -> str:
     data = _read_json_safe(path)
     if not data:
         return ""
-    for key in ("game_version", "client_version", "version", "pkg_version", "Version"):
-        val = data.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-    pkg = data.get("pkg")
-    if isinstance(pkg, dict) and isinstance(pkg.get("version"), str) and pkg["version"].strip():
-        return pkg["version"].strip()
-    nested = data.get("data")
-    if isinstance(nested, dict):
-        for key in ("version", "game_version"):
-            val = nested.get(key)
-            if isinstance(val, str) and val.strip():
-                return val.strip()
-    return ""
+    return _extract_version_from_json_data(data, allow_generic_version=allow_generic_version)
 
 
 def _extract_version_from_app_info(path: Path) -> str:
@@ -332,46 +368,10 @@ def _extract_version_from_app_info(path: Path) -> str:
     except OSError:
         return ""
     match = _SEMVER_EXTRACT_PATTERN.search(text)
-    return match.group(1) if match else ""
-
-
-def _normalize_exe_version(raw: str) -> str:
-    text = str(raw or "").strip()
-    if not text:
+    if not match:
         return ""
-    parts = text.split(".")
-    if len(parts) == 4 and parts[3] == "0":
-        return ".".join(parts[:3])
-    return text
-
-
-def _get_windows_file_version(exe_path: Path) -> str:
-    if sys.platform != "win32" or not exe_path.is_file():
-        return ""
-    try:
-        version_dll = ctypes.windll.version
-        path_str = str(exe_path)
-        handle = ctypes.c_ulong(0)
-        size = version_dll.GetFileVersionInfoSizeW(path_str, ctypes.byref(handle))
-        if not size:
-            return ""
-        buf = ctypes.create_string_buffer(size)
-        if not version_dll.GetFileVersionInfoW(path_str, 0, size, buf):
-            return ""
-        lp_buf = ctypes.c_void_p()
-        u_len = ctypes.c_uint(0)
-        if not version_dll.VerQueryValueW(buf, "\\", ctypes.byref(lp_buf), ctypes.byref(u_len)):
-            return ""
-        if u_len.value < 16 or not lp_buf.value:
-            return ""
-        # VS_FIXEDFILEINFO: dwFileVersionMS at offset 8, dwFileVersionLS at offset 12
-        fixed = ctypes.string_at(lp_buf.value, 16)
-        ms = int.from_bytes(fixed[8:12], "little")
-        ls = int.from_bytes(fixed[12:16], "little")
-        ver = f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
-        return _normalize_exe_version(ver)
-    except Exception:
-        return ""
+    ver = match.group(1)
+    return "" if _is_unity_engine_version(ver) else ver
 
 
 def _probe_endfield_registry() -> tuple[list[Path], str]:
@@ -535,8 +535,8 @@ def _default_endfield_process_paths() -> list[Path]:
 
 def _extract_endfield_version_in_dir(install_dir: Path) -> tuple[str, str]:
     # 1. 游戏目录 config.ini
-    ini_ver = _extract_version_from_ini(install_dir / "config.ini")
-    if ini_ver:
+    ini_ver = _extract_version_from_ini(install_dir / "config.ini", allow_generic_version=True)
+    if ini_ver and not _is_unity_engine_version(ini_ver):
         return ini_ver, "config.ini"
 
     # 2. 常见版本 JSON 文件
@@ -544,32 +544,32 @@ def _extract_endfield_version_in_dir(install_dir: Path) -> tuple[str, str]:
         Path("version.json"),
         Path("Endfield_Data") / "StreamingAssets" / "version.json",
     ):
-        ver = _extract_version_from_json_file(install_dir / rel)
-        if ver:
+        ver = _extract_version_from_json_file(install_dir / rel, allow_generic_version=True)
+        if ver and not _is_unity_engine_version(ver):
             return ver, rel.as_posix()
 
-    # 3. 上级启动器目录 config.ini / launcher_config.json
-    parent = install_dir.parent
-    if parent != install_dir:
+    # 3. 上两级启动器目录 config.ini / launcher_config.json（兼容 <Launcher>/games/EndField Game/）
+    # 仅读取显式 game_version / client_version / pkg_version 或终末地子树，避免误读启动器自身版本
+    seen_parents: set[str] = {os.path.normcase(str(install_dir))}
+    for parent in (install_dir.parent, install_dir.parent.parent):
+        parent_key = os.path.normcase(str(parent))
+        if parent_key in seen_parents:
+            continue
+        seen_parents.add(parent_key)
         for name in ("config.ini", "launcher_config.json"):
             candidate = parent / name
             ver = (
-                _extract_version_from_ini(candidate)
+                _extract_version_from_ini(candidate, allow_generic_version=False)
                 if candidate.suffix.lower() == ".ini"
-                else _extract_version_from_json_file(candidate)
+                else _extract_version_from_json_file(candidate, allow_generic_version=False)
             )
-            if ver:
+            if ver and not _is_unity_engine_version(ver):
                 return ver, f"launcher:{name}"
 
-    # 4. Endfield.exe PE FileVersion / ProductVersion
-    exe_ver = _get_windows_file_version(install_dir / "Endfield.exe")
-    if exe_ver:
-        return exe_ver, "exe_version"
-
-    # 5. app.info 兜底（仅当包含语义化版本号）
+    # 4. app.info 兜底（仅当包含非 Unity 引擎的语义化版本号）
     for rel in (Path("app.info"), Path("Endfield_Data") / "app.info"):
         ver = _extract_version_from_app_info(install_dir / rel)
-        if ver:
+        if ver and not _is_unity_engine_version(ver):
             return ver, rel.as_posix()
 
     return "", ""
@@ -582,14 +582,21 @@ def detect_endfield_local_version(
     process_paths_fn: Callable[[], list[Path]] | None = None,
     registry_probe_fn: Callable[[], tuple[list[Path], str]] | None = None,
 ) -> dict[str, str]:
-    """只读探测终末地 PC 本地客户端版本（支持运行进程、缓存目录、配置、注册表与文件版本）。"""
+    """只读探测终末地 PC 本地客户端版本（支持运行进程、缓存目录、配置与注册表）。"""
 
     cached_ef = cached.get("endfield") if isinstance(cached, Mapping) else None
+    cached_source = (
+        str(cached_ef.get("source") or "").strip()
+        if isinstance(cached_ef, Mapping)
+        else ""
+    )
     cached_ver = (
         str(cached_ef.get("version") or "").strip()
         if isinstance(cached_ef, Mapping)
         else ""
     )
+    if cached_source == "exe_version" or _is_unity_engine_version(cached_ver):
+        cached_ver = ""
     cached_dir = (
         str(cached_ef.get("install_dir") or "").strip()
         if isinstance(cached_ef, Mapping)
@@ -640,10 +647,10 @@ def detect_endfield_local_version(
 
     # 5. 启动器 AppData 小型配置
     for _dir, ver in _collect_launcher_appdata_versions():
-        if ver:
+        if ver and not _is_unity_engine_version(ver):
             return {"version": ver, "source": "appdata"}
 
-    if reg_version:
+    if reg_version and not _is_unity_engine_version(reg_version):
         return {"version": reg_version, "source": "registry"}
 
     if cached_ver:
@@ -717,13 +724,18 @@ def collect_local_versions(
             maaend_path,
             cached=cached,
         )
-        if ef_info.get("version"):
-            result["endfield"] = ef_info["version"]
-            prev = cached.get("endfield") if isinstance(cached.get("endfield"), dict) else {}
+        prev = cached.get("endfield") if isinstance(cached.get("endfield"), dict) else {}
+        prev_ver = str(prev.get("version") or "").strip()
+        prev_source = str(prev.get("source") or "").strip()
+        prev_dirty = bool(prev_source == "exe_version" or _is_unity_engine_version(prev_ver))
+
+        detected_ver = str(ef_info.get("version") or "").strip()
+        if detected_ver and not _is_unity_engine_version(detected_ver):
+            result["endfield"] = detected_ver
             new_dir = ef_info.get("install_dir", prev.get("install_dir", ""))
-            if prev.get("version") != ef_info["version"] or prev.get("install_dir") != new_dir:
+            if prev_ver != detected_ver or prev.get("install_dir") != new_dir or prev_dirty:
                 entry: dict[str, Any] = {
-                    "version": ef_info["version"],
+                    "version": detected_ver,
                     "source": ef_info.get("source", ""),
                     "updated_at": now_iso,
                 }
@@ -731,6 +743,12 @@ def collect_local_versions(
                     entry["install_dir"] = new_dir
                 next_cache["endfield"] = entry
                 cache_dirty = True
+        elif prev_dirty:
+            cleaned_entry: dict[str, Any] = {"version": "", "source": "", "updated_at": now_iso}
+            if prev.get("install_dir"):
+                cleaned_entry["install_dir"] = prev["install_dir"]
+            next_cache["endfield"] = cleaned_entry
+            cache_dirty = True
     except Exception:
         pass
 

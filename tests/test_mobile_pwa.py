@@ -21,6 +21,7 @@ class _HtmlInspector(HTMLParser):
         self.nav_tabs: list[str] = []
         self.tab_panels: list[str] = []
         self.inline_event_attrs: list[tuple[str, str]] = []
+        self.tip_badges: list[dict[str, str | None]] = []
         self.title_chunks: list[str] = []
         self._in_title = False
 
@@ -43,6 +44,8 @@ class _HtmlInspector(HTMLParser):
             self.stylesheets.append(str(attr_map["href"]))
 
         classes = set((attr_map.get("class") or "").split())
+        if "tip-badge" in classes:
+            self.tip_badges.append({"tag": tag, **attr_map})
         if "nav-item" in classes and attr_map.get("data-tab"):
             self.nav_tabs.append(str(attr_map["data-tab"]))
         if "tab-panel" in classes and elem_id:
@@ -173,6 +176,17 @@ class MobilePwaStaticTest(unittest.TestCase):
         self.assertIn("U.formatActivityCandidateLabel", app_js)
         self.assertIn("server_chan_enabled", app_js)
         self.assertIn("probe_interval_seconds", app_js)
+        self.assertIn("tipPopover", html_ids)
+        self.assertIn("tipPopover", app_js)
+        self.assertNotIn("cfgShutdownVerify", html_ids)
+        self.assertNotIn("cfgShutdownVerify", app_js)
+        self.assertNotIn("shutdown_verify_seconds", app_js)
+        self.assertIn('id="cfgProbeInterval" type="number" inputmode="numeric" min="0" max="3600"', html_text)
+        self.assertGreaterEqual(len(inspector.tip_badges), 5)
+        for badge in inspector.tip_badges:
+            self.assertEqual(badge.get("tag"), "button", f"tip-badge 必须为 button 以支持点击气泡: {badge}")
+            self.assertTrue(badge.get("data-tip"), f"tip-badge 缺少 data-tip: {badge}")
+            self.assertNotIn("title", badge, f"tip-badge 不应保留原生 title: {badge}")
         self.assertNotIn("onclick=", app_js.lower())
         self.assertNotIn("eval(", app_js)
 

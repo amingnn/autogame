@@ -222,8 +222,8 @@ class WolStateStore:
                 os.environ.get("WOL_SHUTDOWN_VERIFY_SECONDS", DEFAULT_SHUTDOWN_VERIFY_SECONDS),
             ),
             "关机校验等待",
-            5,
-            3600,
+            0,
+            86400,
         )
         wake_verify_seconds = parse_int(
             overrides.get(
@@ -350,8 +350,8 @@ class WolStateStore:
             merged["shutdown_verify_seconds"] = parse_int(
                 merged.get("shutdown_verify_seconds", DEFAULT_SHUTDOWN_VERIFY_SECONDS),
                 "关机校验等待",
-                5,
-                3600,
+                0,
+                86400,
             )
             merged["wake_verify_seconds"] = parse_int(
                 merged.get("wake_verify_seconds", DEFAULT_WAKE_VERIFY_SECONDS),

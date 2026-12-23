@@ -262,7 +262,7 @@
                   <div class="switch-text">
                     <strong class="label-with-tip">
                       大版本更新时跳过任务
-                      <span class="tip-badge" title="检测到对应游戏大版本强更且未确认更新时自动跳过">?</span>
+                      <button class="tip-badge" type="button" data-tip="检测到对应游戏大版本强更且未确认更新时，自动跳过对应任务" aria-label="查看说明" aria-expanded="false">?</button>
                     </strong>
                   </div>
                   <input id="agSkipMajorUpdate" class="switch-input" type="checkbox" />
@@ -280,7 +280,10 @@
 
                     <div class="field-row">
                       <div class="field">
-                        <label for="agCompletionDelay">电源延时（秒）</label>
+                        <label for="agCompletionDelay" class="label-with-tip">
+                          电源延时（秒）
+                          <button class="tip-badge" type="button" data-tip="任务完成后等待该时间再执行电源动作，NAS 端同步用于关机离线校验" aria-label="查看说明" aria-expanded="false">?</button>
+                        </label>
                         <input id="agCompletionDelay" type="number" inputmode="numeric" min="0" max="86400" step="1" value="60" />
                       </div>
                       <div class="field">
@@ -353,7 +356,10 @@
                 </div>
 
                 <div class="field">
-                  <label for="cfgLeadMinutes">提前唤醒（分钟）</label>
+                  <label for="cfgLeadMinutes" class="label-with-tip">
+                    提前唤醒（分钟）
+                    <button class="tip-badge" type="button" data-tip="在每日触发时间前提前发送 WOL 唤醒开机，到达整点触发时间才启动任务" aria-label="查看说明" aria-expanded="false">?</button>
+                  </label>
                   <input id="cfgLeadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" value="5" />
                 </div>
 
@@ -381,7 +387,7 @@
                   <div class="field">
                     <label for="cfgBroadcast" class="label-with-tip">
                       广播地址
-                      <span class="tip-badge" title="多个地址用逗号分隔">?</span>
+                      <button class="tip-badge" type="button" data-tip="多个地址用逗号分隔" aria-label="查看说明" aria-expanded="false">?</button>
                     </label>
                     <input id="cfgBroadcast" type="text" placeholder="255.255.255.255" autocorrect="off" spellcheck="false" autocomplete="off" />
                   </div>
@@ -391,21 +397,12 @@
                   </div>
                 </div>
 
-                <div class="field-row">
-                  <div class="field">
-                    <label for="cfgProbeInterval" class="label-with-tip">
-                      定时探测（秒）
-                      <span class="tip-badge" title="填 0 关闭自动探测，启用时建议 30 秒">?</span>
-                    </label>
-                    <input id="cfgProbeInterval" type="number" inputmode="numeric" min="0" max="3600" step="1" value="30" />
-                  </div>
-                  <div class="field">
-                    <label for="cfgShutdownVerify" class="label-with-tip">
-                      关机校验（秒）
-                      <span class="tip-badge" title="收到关机指令后等待该时间再探测 PC 是否离线">?</span>
-                    </label>
-                    <input id="cfgShutdownVerify" type="number" inputmode="numeric" min="5" max="3600" step="1" value="60" />
-                  </div>
+                <div class="field">
+                  <label for="cfgProbeInterval" class="label-with-tip">
+                    定时探测（秒）
+                    <button class="tip-badge" type="button" data-tip="后台定时检测 PC 在线状态：填 0 关闭，启用范围 10~3600 秒，建议 30 秒" aria-label="查看说明" aria-expanded="false">?</button>
+                  </label>
+                  <input id="cfgProbeInterval" type="number" inputmode="numeric" min="0" max="3600" step="1" value="30" />
                 </div>
 
                 <button id="saveNetworkProbeBtn" class="primary-button full-btn" type="submit">保存网络与探测</button>
@@ -466,7 +463,7 @@
                 <div class="field">
                   <label for="cfgGithubProxyPrefix" class="label-with-tip">
                     GitHub 镜像前缀
-                    <span class="tip-badge" title="例如 https://ghproxy.net/">?</span>
+                    <button class="tip-badge" type="button" data-tip="可选，用于加速 GitHub 资源检测，例如 https://ghproxy.net/" aria-label="查看说明" aria-expanded="false">?</button>
                   </label>
                   <input id="cfgGithubProxyPrefix" type="text" placeholder="https://ghproxy.net/" autocorrect="off" spellcheck="false" autocomplete="off" />
                 </div>
@@ -574,6 +571,7 @@
       </div>
     </div>
 
+    <div id="tipPopover" class="tip-popover hidden" role="tooltip"></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <script src="hub_utils.js"></script>
     <script src="app.js"></script>

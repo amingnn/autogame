@@ -381,6 +381,53 @@ async function runAllTests() {
   assert.equal(hotUpdateNorm.cards[0].hasUpdate, true);
   previewLines.push(`更新雷达卡片: ${normUpdates.cards.map((c) => `${c.title}[${c.statusLabel}]`).join(" / ")}`);
 
+  // Explicit backend status "ok" must NOT be overridden by string versionDiff, and redundant summaries are cleaned
+  const explicitOkNorm = U.normalizeUpdatesResponse({
+    targets: {
+      endfield: {
+        target: "endfield",
+        name: "明日方舟：终末地",
+        latest_version: "1.7.2",
+        local_version: "1.6.9",
+        status: "ok",
+        has_update: false,
+        major_pending: false,
+        summary: "当前版本 1.7.2",
+      },
+      arknights: {
+        target: "arknights",
+        name: "明日方舟",
+        latest_version: "2.7.01",
+        local_version: "2.7.01",
+        res_version: "26-12-18-10-00",
+        status: "ok",
+        has_update: false,
+        summary: "客户端 2.7.01 · 资源 26-12-18-10-00",
+      },
+    },
+  });
+  assert.equal(explicitOkNorm.cards[1].status, "up_to_date");
+  assert.equal(explicitOkNorm.cards[1].hasUpdate, false);
+  assert.equal(explicitOkNorm.cards[1].statusLabel, "最新");
+  assert.equal(explicitOkNorm.cards[1].note, "");
+  assert.equal(explicitOkNorm.cards[0].note, "资源版本 26-12-18-10-00");
+
+  const ackedNorm = U.normalizeUpdatesResponse({
+    targets: {
+      endfield: {
+        target: "endfield",
+        latest_version: "1.7.2",
+        local_version: "1.6.9",
+        acked_version: "1.7.2",
+        pre_download_version: "1.8.0",
+        status: "ok",
+        has_update: false,
+        summary: "开放预下载 1.8.0",
+      },
+    },
+  });
+  assert.equal(ackedNorm.cards[1].note, "预下载：1.8.0 · 已标记更新");
+
   // 8. Non-reentrant serial poller guarantees zero overlapping runs
   let activeConcurrent = 0;
   let maxConcurrent = 0;

@@ -46,6 +46,13 @@ TASK_TO_RADAR_TARGETS = {
 }
 
 _STAGE_CODE_PATTERN = re.compile(r"\b([A-Z]{2,4}-\d{1,2})\b")
+_UNITY_ENGINE_VERSION_RE = re.compile(r"^20\d{2}\.\d+")
+
+
+def _is_unity_engine_version(version: str) -> bool:
+    """识别形如 2021.3.34 的 Unity 引擎版本号，防止误触发终末地更新提醒。"""
+
+    return bool(_UNITY_ENGINE_VERSION_RE.match(str(version or "").strip()))
 _IGNORED_STAGE_PREFIXES = {
     "UTF",
     "HTTP",
@@ -401,6 +408,22 @@ class UpdateRadar:
             notified = raw.get("notified_keys")
             if isinstance(notified, list):
                 base["notified_keys"] = [str(item) for item in notified][-MAX_NOTIFIED_KEYS:]
+            dirty = False
+            ef_card = base["targets"]["endfield"]
+            if _is_unity_engine_version(str(ef_card.get("local_version") or "")):
+                ef_card["local_version"] = ""
+                dirty = True
+            ef_pending = base["pending_major_updates"].get("endfield")
+            if isinstance(ef_pending, dict) and _is_unity_engine_version(str(ef_pending.get("old_version") or "")):
+                base["pending_major_updates"].pop("endfield", None)
+                ef_card["major_pending"] = False
+                ef_card["has_update"] = False
+                ef_card["status"] = "ok" if ef_card.get("latest_version") else "unknown"
+                pre_ver = str(ef_card.get("pre_download_version") or "").strip()
+                ef_card["summary"] = f"开放预下载 {pre_ver}" if pre_ver else ""
+                dirty = True
+            if dirty:
+                self._write_locked(base)
             return base
 
     def _write_locked(self, data: dict[str, Any]) -> None:
@@ -452,6 +475,19 @@ class UpdateRadar:
             for target_key, task_name, display_name in game_specs:
                 card = self._state["targets"][target_key]
                 ver = str(lv.get(target_key) or "").strip()
+                if target_key == "endfield" and _is_unity_engine_version(ver):
+                    ver = ""
+                if target_key == "endfield" and _is_unity_engine_version(str(card.get("local_version") or "")):
+                    card["local_version"] = ""
+                    changed = True
+                    ef_pending = self._state["pending_major_updates"].get("endfield")
+                    if isinstance(ef_pending, dict) and _is_unity_engine_version(str(ef_pending.get("old_version") or "")):
+                        self._state["pending_major_updates"].pop("endfield", None)
+                        card["major_pending"] = False
+                        card["has_update"] = False
+                        card["status"] = "ok" if card.get("latest_version") else "unknown"
+                        pre_ver = str(card.get("pre_download_version") or "").strip()
+                        card["summary"] = f"开放预下载 {pre_ver}" if pre_ver else ""
                 if ver and card.get("local_version") != ver:
                     card["local_version"] = ver
                     changed = True
@@ -470,11 +506,11 @@ class UpdateRadar:
                         card["major_pending"] = False
                         card["has_update"] = False
                         card["status"] = "ok"
-                        if target_key == "arknights" and card.get("res_version"):
-                            card["summary"] = f"客户端 {latest_ver} · 资源 {card['res_version']}"
+                        if target_key == "arknights":
+                            card["summary"] = f"资源版本 {card['res_version']}" if card.get("res_version") else ""
                         elif target_key == "endfield":
                             pre_ver = str(card.get("pre_download_version") or "").strip()
-                            card["summary"] = f"当前 {latest_ver} · 预下载 {pre_ver}" if pre_ver else f"当前版本 {latest_ver}"
+                            card["summary"] = f"开放预下载 {pre_ver}" if pre_ver else ""
                         changed = True
                 elif acked_ver != latest_ver:
                     summary = f"本地 {local_ver} → 线上 {latest_ver}"
@@ -759,7 +795,7 @@ class UpdateRadar:
                     card["major_pending"] = False
                     card["has_update"] = False
                     card["status"] = "ok"
-                    card["summary"] = f"客户端 {client_ver or '-'} · 资源 {res_ver or '-'}"
+                    card["summary"] = f"资源版本 {res_ver}" if res_ver else ""
                 elif (same_channel and prev_client and client_ver and client_ver != prev_client) or local_outdated:
                     old_ver = local_ver if local_outdated else prev_client
                     summary = f"客户端大版本更新：{old_ver} → {client_ver}"
@@ -801,7 +837,7 @@ class UpdateRadar:
                     if not card.get("major_pending"):
                         card["status"] = "ok"
                         card["has_update"] = False
-                        card["summary"] = f"客户端 {client_ver or '-'} · 资源 {res_ver or '-'}"
+                        card["summary"] = f"资源版本 {res_ver}" if res_ver else ""
 
                 if same_channel and prev_res and res_ver and res_ver != prev_res:
                     if not card.get("major_pending"):
@@ -909,7 +945,7 @@ class UpdateRadar:
                     card["major_pending"] = False
                     card["has_update"] = False
                     card["status"] = "ok"
-                    card["summary"] = f"当前 {version} · 预下载 {pre_ver}" if pre_ver else f"当前版本 {version}"
+                    card["summary"] = f"开放预下载 {pre_ver}" if pre_ver else ""
                 elif (same_channel and prev_ver and version and version != prev_ver) or local_outdated:
                     old_ver = local_ver if local_outdated else prev_ver
                     summary = f"游戏版本更新：{old_ver} → {version}"
@@ -948,10 +984,7 @@ class UpdateRadar:
                 elif not card.get("major_pending"):
                     card["status"] = "ok"
                     card["has_update"] = False
-                    if pre_ver:
-                        card["summary"] = f"当前 {version or '-'} · 预下载 {pre_ver}"
-                    else:
-                        card["summary"] = f"当前版本 {version or '-'}"
+                    card["summary"] = f"开放预下载 {pre_ver}" if pre_ver else ""
 
                 if pre_ver and pre_ver != prev_pre:
                     dedup_pre = f"endfield:predownload:{channel_tag}:{pre_ver}"

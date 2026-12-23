@@ -1076,8 +1076,18 @@
         || item.status === "hot_update"
         || item.status === "hotfix",
       );
+      const rawStatus = String(item.status || "").trim();
+      const hasExplicitStatus = Boolean(rawStatus && rawStatus !== "unknown");
+      const ackedVersion = String(item.acked_version || "").trim();
       const versionDiff = Boolean(remoteVersion && localVersion && remoteVersion !== localVersion);
-      const hasUpdate = Boolean(item.has_update || item.update_available || pendingMajor || isMajor || isHotfix || versionDiff);
+      const hasUpdate = Boolean(
+        item.has_update
+        || item.update_available
+        || pendingMajor
+        || isMajor
+        || isHotfix
+        || (!hasExplicitStatus && versionDiff),
+      );
 
       let status = "unknown";
       let statusLabel = "未检测";
@@ -1109,8 +1119,32 @@
       if (item.activity_name) noteParts.push(`活动：${item.activity_name}`);
       const preDownload = item.pre_download_version || item.predownload_version;
       if (preDownload) noteParts.push(`预下载：${preDownload}`);
-      if (item.release_name || item.summary || item.note) {
-        noteParts.push(String(item.release_name || item.summary || item.note));
+      const rawSummary = String(item.release_name || item.summary || item.note || "").trim();
+      if (rawSummary) {
+        const isRedundantCurrent = status === "up_to_date"
+          && remoteVersion
+          && (rawSummary === `当前版本 ${remoteVersion}` || rawSummary === `当前 ${remoteVersion}`);
+        const isDuplicatePre = Boolean(preDownload && rawSummary.includes(String(preDownload)));
+        const isRedundantAk = status === "up_to_date"
+          && meta.key === "arknights"
+          && remoteVersion
+          && rawSummary.startsWith(`客户端 ${remoteVersion}`);
+        if (!isRedundantCurrent && !isDuplicatePre && !isRedundantAk) {
+          noteParts.push(rawSummary);
+        } else if (isRedundantAk && resVersion) {
+          noteParts.push(`资源版本 ${resVersion}`);
+        }
+      }
+      if (
+        status === "up_to_date"
+        && !hasUpdate
+        && ackedVersion
+        && remoteVersion
+        && ackedVersion === remoteVersion
+        && localVersion
+        && localVersion !== remoteVersion
+      ) {
+        noteParts.push("已标记更新");
       }
       if (error) noteParts.push(error);
 
