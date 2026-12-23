@@ -12,11 +12,18 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import main
 from autogame.config import AppPaths, Config, SystemConfig, TaskConfig
-from autogame.desktop.app import DesktopBackend
+from autogame.desktop.app import (
+    DesktopBackend,
+    _WINDOW_ICON_HANDLES,
+    _WINDOW_ICON_REFS,
+    _apply_windows_window_icon,
+    _find_process_top_window,
+)
 from autogame.desktop.bridge import DesktopBridge
 from autogame.task_manager import TaskManager
 
@@ -677,3 +684,130 @@ class DesktopTests(unittest.TestCase):
                 mock_stop_procs.assert_not_called()
                 mock_push.assert_not_called()
                 mock_power.assert_not_awaited()
+
+    def test_apply_windows_window_icon_sets_64bit_types_winforms_and_class_icons(self) -> None:
+        import ctypes
+        import os
+        from ctypes import wintypes
+        from unittest.mock import MagicMock
+
+        import autogame.desktop.app as desktop_app
+
+        with tempfile.TemporaryDirectory() as directory:
+            icon_path = Path(directory) / "autogame.ico"
+            icon_path.write_bytes(b"\x00\x00\x01\x00")
+
+            big_handle = 0x1_0000_1234
+            small_handle = 0x1_0000_5678
+            own_hwnd = 0x1_0000_9999
+            other_pid_hwnd = 0x1_0000_AAAA
+
+            sent_messages: list[tuple[int, int, int, int]] = []
+            class_long_calls: list[tuple[int, int, int]] = []
+
+            fake_user32 = MagicMock()
+            fake_user32.GetSystemMetrics.side_effect = lambda idx: {11: 32, 12: 32, 49: 16, 50: 16}[idx]
+            fake_user32.LoadImageW.side_effect = [big_handle, small_handle]
+            fake_user32.SendMessageW.side_effect = lambda hwnd, msg, wp, lp: (
+                sent_messages.append((hwnd, msg, wp, lp)) or 0
+            )
+            fake_user32.SetClassLongPtrW.side_effect = lambda hwnd, idx, val: (
+                class_long_calls.append((hwnd, idx, val)) or 0
+            )
+
+            # 模拟 EnumWindows：存在其他 PID 同名窗口 + 当前 PID 标题匹配可见窗口
+            cur_pid = os.getpid()
+            windows = [
+                (other_pid_hwnd, cur_pid + 999, True, "游伴"),
+                (own_hwnd, cur_pid, True, "游伴"),
+            ]
+            win_by_hwnd = {h: (p, v, t) for h, p, v, t in windows}
+
+            def _fake_is_visible(hwnd: int) -> bool:
+                return win_by_hwnd[hwnd][1]
+
+            def _fake_get_pid(hwnd: int, pid_ptr: Any) -> int:
+                pid_ptr._obj.value = win_by_hwnd[hwnd][0]
+                return 1
+
+            def _fake_get_len(hwnd: int) -> int:
+                return len(win_by_hwnd[hwnd][2])
+
+            def _fake_get_text(hwnd: int, buf: Any, _max: int) -> int:
+                buf.value = win_by_hwnd[hwnd][2]
+                return len(buf.value)
+
+            def _fake_enum(cb: Any, _lp: int) -> bool:
+                for h, _, _, _ in windows:
+                    if not cb(h, 0):
+                        break
+                return True
+
+            fake_user32.IsWindowVisible.side_effect = _fake_is_visible
+            fake_user32.GetWindowThreadProcessId.side_effect = _fake_get_pid
+            fake_user32.GetWindowTextLengthW.side_effect = _fake_get_len
+            fake_user32.GetWindowTextW.side_effect = _fake_get_text
+            fake_user32.EnumWindows.side_effect = _fake_enum
+
+            class _FakeHandle:
+                def ToInt64(self) -> int:
+                    return own_hwnd
+
+            class _FakeNative:
+                Handle = _FakeHandle()
+
+            class _FakeWindow:
+                native = _FakeNative()
+
+            fake_windll = MagicMock(user32=fake_user32)
+            with (
+                patch.object(desktop_app.sys, "platform", "win32"),
+                patch.object(ctypes, "windll", fake_windll, create=True),
+                patch.dict(_WINDOW_ICON_HANDLES, {}, clear=True),
+                patch.dict(_WINDOW_ICON_REFS, {}, clear=True),
+            ):
+                found = _find_process_top_window(fake_user32, "游伴")
+                self.assertEqual(found, own_hwnd)
+
+                ok = _apply_windows_window_icon("游伴", icon_path, window=_FakeWindow())
+                self.assertTrue(ok)
+                # 64 位签名已显式设置
+                self.assertEqual(
+                    fake_user32.SendMessageW.argtypes,
+                    [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM],
+                )
+                self.assertEqual(fake_user32.SendMessageW.restype, ctypes.c_ssize_t)
+                self.assertEqual(
+                    fake_user32.SetClassLongPtrW.argtypes,
+                    [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t],
+                )
+                self.assertEqual(fake_user32.SetClassLongPtrW.restype, ctypes.c_ssize_t)
+                self.assertEqual(
+                    sent_messages,
+                    [
+                        (own_hwnd, 0x0080, 0, small_handle),
+                        (own_hwnd, 0x0080, 1, big_handle),
+                        (own_hwnd, 0x0080, 2, small_handle),
+                    ],
+                )
+                self.assertEqual(
+                    class_long_calls,
+                    [
+                        (own_hwnd, -14, big_handle),
+                        (own_hwnd, -34, small_handle),
+                    ],
+                )
+                # 再次调用应复用缓存，不重复 LoadImageW
+                ok_cached = _apply_windows_window_icon("游伴", icon_path, window=None)
+                self.assertTrue(ok_cached)
+                self.assertEqual(fake_user32.LoadImageW.call_count, 2)
+
+            _print_preview(
+                "Windows 64 位窗口与任务栏图标设置核验",
+                [
+                    f"过滤跨进程同名窗口：{hex(other_pid_hwnd)} 已忽略，命中本进程 {hex(own_hwnd)}",
+                    f"WM_SETICON：ICON_SMALL(0)={hex(small_handle)}, ICON_BIG(1)={hex(big_handle)}, ICON_SMALL2(2)={hex(small_handle)}",
+                    f"SetClassLongPtrW：GCLP_HICON(-14)={hex(big_handle)}, GCLP_HICONSM(-34)={hex(small_handle)}",
+                    "句柄缓存复用：二次调用 LoadImageW 次数保持 2",
+                ],
+            )

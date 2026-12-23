@@ -64,15 +64,28 @@ def launch_desktop_window(project_root: Path) -> None:
             if candidate.is_file():
                 executable = str(candidate)
 
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
-        subprocess, "DETACHED_PROCESS", 0
-    )
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(project_root),
+        "close_fds": True,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        # 不得将 CREATE_NO_WINDOW 与 DETACHED_PROCESS 混用，否则 Win32 会忽略 CREATE_NO_WINDOW。
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        )
+        startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+        if startupinfo_cls is not None:
+            startupinfo = startupinfo_cls()
+            startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+            startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+            popen_kwargs["startupinfo"] = startupinfo
     try:
         subprocess.Popen(  # noqa: S603
             [executable, str(main_script)],
-            cwd=str(project_root),
-            creationflags=creationflags,
-            close_fds=True,
+            **popen_kwargs,
         )
     except OSError as exc:
         mlog.warning("启动游伴桌面窗口失败：{}", exc)
@@ -143,7 +156,12 @@ class AgentTray:
         hwnd = self._hwnd
         if hwnd:
             try:
-                ctypes.windll.user32.PostMessageW(hwnd, _WM_CLOSE, 0, 0)
+                from ctypes import wintypes
+
+                post_message = ctypes.windll.user32.PostMessageW
+                post_message.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                post_message.restype = wintypes.BOOL
+                post_message(hwnd, _WM_CLOSE, 0, 0)
             except Exception:
                 pass
         if self._thread is not None and self._thread.is_alive():
@@ -160,6 +178,44 @@ class AgentTray:
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
         shell32 = ctypes.windll.shell32
+
+        # 显式声明 64 位句柄签名，避免 HINSTANCE/HWND/HICON 被截断为 32 位整型。
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.LoadIconW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
+        user32.LoadIconW.restype = wintypes.HICON
+        user32.DestroyIcon.argtypes = [wintypes.HICON]
+        user32.DestroyIcon.restype = wintypes.BOOL
+        user32.CreateWindowExW.argtypes = [
+            wintypes.DWORD,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.HWND,
+            wintypes.HMENU,
+            wintypes.HINSTANCE,
+            wintypes.LPVOID,
+        ]
+        user32.CreateWindowExW.restype = wintypes.HWND
+        user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.DefWindowProcW.restype = ctypes.c_ssize_t
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.PostMessageW.restype = wintypes.BOOL
+        user32.DestroyWindow.argtypes = [wintypes.HWND]
+        user32.DestroyWindow.restype = wintypes.BOOL
 
         class POINT(ctypes.Structure):
             _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]

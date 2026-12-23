@@ -28,74 +28,194 @@ from autogame.runtime.volume import RuntimeMuteController
 from autogame.task_manager import TaskManager
 
 
-_WINDOW_ICON_HANDLES: list[int] = []
+_WINDOW_ICON_HANDLES: dict[str, tuple[int, int]] = {}
+_WINDOW_ICON_REFS: dict[str, Any] = {}
+
+
+def _set_windows_app_user_model_id(app_id: str) -> None:
+    """在创建窗口前声明独立 AppUserModelID，避免任务栏归组到 pythonw 默认图标。"""
+
+    if sys.platform != "win32":
+        return
+    try:
+        func = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        func.argtypes = [wintypes.LPCWSTR]
+        func.restype = getattr(ctypes, "HRESULT", ctypes.c_long)
+        func(app_id)
+    except Exception as exc:
+        mlog.warning("设置 AppUserModelID 失败：{}", exc)
 
 
 def _find_process_top_window(user32: Any, title: str) -> int:
-    """优先按窗口标题查找句柄，找不到时回退到当前进程的可见顶层窗口。"""
+    """仅查找当前进程的顶层窗口，优先返回标题匹配的可见窗口。"""
 
-    hwnd = user32.FindWindowW(None, title)
-    if hwnd:
-        return int(hwnd)
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
 
     current_pid = os.getpid()
-    found: list[int] = []
-    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    exact_visible: list[int] = []
+    other_visible: list[int] = []
+    exact_hidden: list[int] = []
+    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM) if hasattr(ctypes, "WINFUNCTYPE") else ctypes.CFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
 
     def _callback(candidate: int, _lparam: int) -> bool:
-        if not user32.IsWindowVisible(candidate):
-            return True
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(candidate, ctypes.byref(pid))
-        if pid.value == current_pid:
-            found.append(int(candidate))
-            return False
+        if pid.value != current_pid:
+            return True
+        visible = bool(user32.IsWindowVisible(candidate))
+        length = int(user32.GetWindowTextLengthW(candidate) or 0)
+        win_title = ""
+        if length > 0:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(candidate, buf, length + 1)
+            win_title = buf.value
+        if win_title == title:
+            if visible:
+                exact_visible.append(int(candidate))
+            else:
+                exact_hidden.append(int(candidate))
+        elif visible:
+            other_visible.append(int(candidate))
         return True
 
     user32.EnumWindows(enum_proc(_callback), 0)
-    return found[0] if found else 0
+    if exact_visible:
+        return exact_visible[0]
+    if other_visible:
+        return other_visible[0]
+    if exact_hidden:
+        return exact_hidden[0]
+    return 0
 
 
-def _apply_windows_window_icon(title: str, icon_path: Path) -> None:
-    """把应用图标按系统大小图标规格设到原生窗口及 Windows 任务栏。"""
+def _apply_winforms_window_icon(window: Any, icon_path: Path) -> int:
+    """尝试通过 pywebview WinForms native.Icon 设置图标并返回窗口 HWND。"""
+
+    native = getattr(window, "native", None) if window is not None else None
+    if native is None:
+        return 0
+
+    hwnd = 0
+    raw_handle = getattr(native, "Handle", None)
+    if raw_handle is not None:
+        try:
+            hwnd = int(raw_handle.ToInt64()) if hasattr(raw_handle, "ToInt64") else int(raw_handle)
+        except (TypeError, ValueError, OverflowError):
+            hwnd = 0
+
+    try:
+        import clr  # type: ignore[import-not-found]
+
+        clr.AddReference("System.Drawing")
+        clr.AddReference("System.Windows.Forms")
+        from System.Drawing import Icon as NetIcon  # type: ignore[import-not-found]
+        from System.Windows.Forms import MethodInvoker  # type: ignore[import-not-found]
+
+        cache_key = str(icon_path.resolve())
+        net_icon = _WINDOW_ICON_REFS.get(cache_key)
+        if net_icon is None:
+            net_icon = NetIcon(str(icon_path))
+            _WINDOW_ICON_REFS[cache_key] = net_icon
+
+        def _assign() -> None:
+            if hasattr(native, "ShowIcon"):
+                native.ShowIcon = True
+            native.Icon = net_icon
+
+        if getattr(native, "InvokeRequired", False):
+            native.Invoke(MethodInvoker(_assign))
+        else:
+            _assign()
+    except Exception:
+        pass
+    return hwnd
+
+
+def _apply_windows_window_icon(
+    title: str,
+    icon_path: Path,
+    window: Any = None,
+) -> bool:
+    """把应用图标按 64 位安全签名设到 WinForms Form、WM_SETICON 与窗口类图标。"""
 
     if sys.platform != "win32" or not icon_path.is_file():
-        return
+        return False
     user32 = ctypes.windll.user32
     user32.LoadImageW.restype = wintypes.HANDLE
-    user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
-    user32.FindWindowW.restype = wintypes.HWND
-    user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.LoadImageW.argtypes = [
+        wintypes.HINSTANCE,
+        wintypes.LPCWSTR,
+        wintypes.UINT,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
     user32.GetSystemMetrics.restype = ctypes.c_int
     user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    user32.SendMessageW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    ]
+    set_class_long = getattr(user32, "SetClassLongPtrW", None) or getattr(
+        user32, "SetClassLongW", None
+    )
+    if set_class_long is not None:
+        set_class_long.restype = ctypes.c_ssize_t
+        set_class_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
 
-    sm_cxicon, sm_cyicon = 11, 12
-    sm_cxsmicon, sm_cysmicon = 49, 50
-    big_w = max(32, user32.GetSystemMetrics(sm_cxicon))
-    big_h = max(32, user32.GetSystemMetrics(sm_cyicon))
-    small_w = max(16, user32.GetSystemMetrics(sm_cxsmicon))
-    small_h = max(16, user32.GetSystemMetrics(sm_cysmicon))
+    cache_key = str(icon_path.resolve())
+    cached = _WINDOW_ICON_HANDLES.get(cache_key)
+    if cached is not None:
+        big_icon, small_icon = cached
+    else:
+        sm_cxicon, sm_cyicon = 11, 12
+        sm_cxsmicon, sm_cysmicon = 49, 50
+        big_w = max(32, int(user32.GetSystemMetrics(sm_cxicon)))
+        big_h = max(32, int(user32.GetSystemMetrics(sm_cyicon)))
+        small_w = max(16, int(user32.GetSystemMetrics(sm_cxsmicon)))
+        small_h = max(16, int(user32.GetSystemMetrics(sm_cysmicon)))
+        lr_loadfromfile = 0x0010
+        big_icon = int(user32.LoadImageW(None, str(icon_path), 1, big_w, big_h, lr_loadfromfile) or 0)
+        small_icon = int(user32.LoadImageW(None, str(icon_path), 1, small_w, small_h, lr_loadfromfile) or 0)
+        if not big_icon and not small_icon:
+            mlog.warning("无法加载应用图标：{}", icon_path)
+            return False
+        _WINDOW_ICON_HANDLES[cache_key] = (big_icon, small_icon)
 
-    lr_loadfromfile = 0x0010
-    big_icon = user32.LoadImageW(None, str(icon_path), 1, big_w, big_h, lr_loadfromfile)
-    small_icon = user32.LoadImageW(None, str(icon_path), 1, small_w, small_h, lr_loadfromfile)
-    if not big_icon and not small_icon:
-        mlog.warning("无法加载应用图标：{}", icon_path)
-        return
-
-    hwnd = _find_process_top_window(user32, title)
+    hwnd = _apply_winforms_window_icon(window, icon_path)
+    if not hwnd:
+        for attempt in range(3):
+            hwnd = _find_process_top_window(user32, title)
+            if hwnd:
+                break
+            if attempt < 2:
+                time.sleep(0.08)
     if not hwnd:
         mlog.warning("无法定位桌面窗口设置应用图标")
-        return
+        return False
 
-    _WINDOW_ICON_HANDLES.clear()
-    if small_icon:
-        _WINDOW_ICON_HANDLES.append(int(small_icon))
-    if big_icon:
-        _WINDOW_ICON_HANDLES.append(int(big_icon))
-
-    user32.SendMessageW(hwnd, 0x0080, 0, small_icon or big_icon)  # ICON_SMALL
-    user32.SendMessageW(hwnd, 0x0080, 1, big_icon or small_icon)  # ICON_BIG
+    small_handle = small_icon or big_icon
+    big_handle = big_icon or small_icon
+    wm_seticon = 0x0080
+    user32.SendMessageW(hwnd, wm_seticon, 0, small_handle)  # ICON_SMALL
+    user32.SendMessageW(hwnd, wm_seticon, 1, big_handle)  # ICON_BIG
+    user32.SendMessageW(hwnd, wm_seticon, 2, small_handle)  # ICON_SMALL2
+    if set_class_long is not None:
+        set_class_long(hwnd, -14, big_handle)  # GCLP_HICON
+        set_class_long(hwnd, -34, small_handle)  # GCLP_HICONSM
+    return True
 
 
 class DesktopBackend:
@@ -573,6 +693,7 @@ class DesktopBackend:
 def run_desktop_app(config: Config) -> None:
     """启动桌面窗口；独立模式下关闭窗口后停止任务管理器，协同模式下保持后台 Agent 运行。"""
 
+    _set_windows_app_user_model_id("YouBan.Desktop")
     try:
         import webview
     except ImportError as exc:
@@ -586,8 +707,6 @@ def run_desktop_app(config: Config) -> None:
     icon_path = page.parent / "assets" / "autogame.ico"
     backend.start()
     try:
-        if sys.platform == "win32":
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("YouBan.Desktop")
         window = webview.create_window(
             "游伴",
             page.as_uri(),
@@ -601,7 +720,8 @@ def run_desktop_app(config: Config) -> None:
             background_color="#f5f5f7",
         )
         bridge._bind_window(window)
-        window.events.shown += lambda: _apply_windows_window_icon("游伴", icon_path)
+        window.events.shown += lambda: _apply_windows_window_icon("游伴", icon_path, window=window)
+        window.events.loaded += lambda: _apply_windows_window_icon("游伴", icon_path, window=window)
         webview.start(debug=False)
     finally:
         if backend.agent_attached or backend.is_agent_alive():

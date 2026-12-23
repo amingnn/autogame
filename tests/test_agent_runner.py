@@ -25,7 +25,7 @@ from autogame.agent.config_sync import ConfigSyncManager
 from autogame.agent.local_ipc import default_ipc_file, probe_local_agent
 from autogame.agent.runner import AgentRunner
 from autogame.agent.screenshot import capture_desktop_screenshot
-from autogame.agent.tray import AgentTray
+from autogame.agent.tray import AgentTray, launch_desktop_window
 from autogame.config import AppPaths, Config, SystemConfig, TaskConfig
 
 
@@ -219,6 +219,67 @@ class AgentRunnerTests(unittest.TestCase):
             shot = capture_desktop_screenshot()
             self.assertFalse(shot["available"])
             self.assertTrue(bool(shot["error"]))
+
+    def test_launch_desktop_window_windows_flags_suppress_console_flash(self) -> None:
+        import autogame.agent.tray as tray_mod
+
+        class _FakeStartupInfo:
+            def __init__(self) -> None:
+                self.dwFlags = 0
+                self.wShowWindow = 99
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "main.py").write_text("# stub\n", encoding="utf-8")
+            venv_pythonw = root / ".venv" / "Scripts" / "pythonw.exe"
+            venv_pythonw.parent.mkdir(parents=True)
+            venv_pythonw.write_bytes(b"stub")
+
+            captured: dict[str, Any] = {}
+
+            def _fake_popen(args: list[str], **kwargs: Any) -> None:
+                captured["args"] = args
+                captured["kwargs"] = kwargs
+
+            create_no_window = 0x08000000
+            detached_process = 0x00000008
+            new_group = 0x00000200
+            startf_show = 0x00000001
+            sw_hide = 0
+
+            with (
+                patch.object(tray_mod.sys, "platform", "win32"),
+                patch.object(tray_mod.subprocess, "CREATE_NO_WINDOW", create_no_window, create=True),
+                patch.object(tray_mod.subprocess, "DETACHED_PROCESS", detached_process, create=True),
+                patch.object(tray_mod.subprocess, "CREATE_NEW_PROCESS_GROUP", new_group, create=True),
+                patch.object(tray_mod.subprocess, "STARTF_USESHOWWINDOW", startf_show, create=True),
+                patch.object(tray_mod.subprocess, "SW_HIDE", sw_hide, create=True),
+                patch.object(tray_mod.subprocess, "STARTUPINFO", _FakeStartupInfo, create=True),
+                patch.object(tray_mod.subprocess, "Popen", side_effect=_fake_popen),
+            ):
+                launch_desktop_window(root)
+
+            kwargs = captured["kwargs"]
+            self.assertEqual(captured["args"], [str(venv_pythonw), str(root / "main.py")])
+            self.assertEqual(kwargs["creationflags"], create_no_window | new_group)
+            self.assertEqual(kwargs["creationflags"] & detached_process, 0)
+            self.assertEqual(kwargs["startupinfo"].dwFlags & startf_show, startf_show)
+            self.assertEqual(kwargs["startupinfo"].wShowWindow, sw_hide)
+            self.assertEqual(kwargs["stdin"], tray_mod.subprocess.DEVNULL)
+            self.assertEqual(kwargs["stdout"], tray_mod.subprocess.DEVNULL)
+            self.assertEqual(kwargs["stderr"], tray_mod.subprocess.DEVNULL)
+            Console(width=100).print(
+                Panel(
+                    Text(
+                        f"启动程序：{captured['args'][0]}\n"
+                        f"creationflags：0x{kwargs['creationflags']:08X}（含 CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP，无 DETACHED_PROCESS）\n"
+                        f"startupinfo：dwFlags={kwargs['startupinfo'].dwFlags}, wShowWindow={kwargs['startupinfo'].wShowWindow}（SW_HIDE）\n"
+                        "标准流：stdin/stdout/stderr 均重定向至 DEVNULL"
+                    ),
+                    title="托盘拉起桌面窗口静默参数核验",
+                    border_style="green",
+                )
+            )
 
     def test_resolve_hub_settings_falls_back_to_schedule_wol_sync(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
