@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes
+import json
+import os
 import subprocess
 import sys
 import threading
@@ -10,7 +12,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import psutil
+
 from autogame.logger import mlog
+from autogame.runtime.execution_lock import ExecutionLock
 
 
 _WM_USER = 0x0400
@@ -45,6 +50,212 @@ _ID_OPEN_WINDOW = 1001
 _ID_RUN_ALL = 1002
 _ID_EXIT = 1003
 _ID_RESTART = 1004
+
+_SW_SHOW = 5
+_SW_RESTORE = 9
+_ASFW_ANY = 0xFFFFFFFF
+
+_DESKTOP_WINDOW_FILENAME = "desktop-window.json"
+_DESKTOP_LAUNCH_LOCK = threading.Lock()
+_DESKTOP_PROCS: dict[Path, Any] = {}
+
+
+def desktop_window_state_file(project_root: Path) -> Path:
+    """返回前台桌面窗口状态发现文件路径。"""
+
+    return Path(project_root) / "data" / _DESKTOP_WINDOW_FILENAME
+
+
+def read_desktop_window_state(project_root: Path) -> dict[str, Any] | None:
+    """读取前台桌面窗口状态（pid / hwnd / title）；缺失或损坏时返回 None。"""
+
+    path = desktop_window_state_file(project_root)
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    try:
+        pid = int(raw.get("pid") or 0)
+        hwnd = int(raw.get("hwnd") or 0)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    return {
+        "pid": pid,
+        "hwnd": max(0, hwnd),
+        "title": str(raw.get("title") or "游伴"),
+    }
+
+
+def write_desktop_window_state(
+    project_root: Path,
+    *,
+    pid: int,
+    hwnd: int = 0,
+    title: str = "游伴",
+) -> None:
+    """原子写入前台桌面窗口 PID 与 HWND，供后台 Agent 去重与前置唤起。"""
+
+    path = desktop_window_state_file(project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "pid": int(pid),
+        "hwnd": max(0, int(hwnd)),
+        "title": str(title or "游伴"),
+    }
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def clear_desktop_window_state(
+    project_root: Path,
+    *,
+    pid: int | None = None,
+) -> None:
+    """清理前台桌面窗口状态文件；指定 pid 时仅删除归属该进程或已陈旧的文件。"""
+
+    path = desktop_window_state_file(project_root)
+    if not path.exists():
+        return
+    if pid is not None:
+        info = read_desktop_window_state(project_root)
+        if info is not None and info["pid"] != int(pid):
+            return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _find_top_window_for_pid(user32: Any, pid: int, title: str = "游伴") -> int:
+    """在 Windows 下查找指定进程对应的顶层窗口句柄（64 位安全签名）。"""
+
+    from ctypes import wintypes
+
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+
+    exact_visible: list[int] = []
+    other_visible: list[int] = []
+    exact_hidden: list[int] = []
+    enum_proc = (
+        ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        if hasattr(ctypes, "WINFUNCTYPE")
+        else ctypes.CFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    )
+    user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+
+    def _callback(candidate: int, _lparam: int) -> bool:
+        proc_id = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(candidate, ctypes.byref(proc_id))
+        if proc_id.value != pid:
+            return True
+        visible = bool(user32.IsWindowVisible(candidate))
+        length = int(user32.GetWindowTextLengthW(candidate) or 0)
+        win_title = ""
+        if length > 0:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(candidate, buf, length + 1)
+            win_title = buf.value
+        if win_title == title:
+            if visible:
+                exact_visible.append(int(candidate))
+            else:
+                exact_hidden.append(int(candidate))
+        elif visible:
+            other_visible.append(int(candidate))
+        return True
+
+    user32.EnumWindows(enum_proc(_callback), 0)
+    if exact_visible:
+        return exact_visible[0]
+    if other_visible:
+        return other_visible[0]
+    if exact_hidden:
+        return exact_hidden[0]
+    return 0
+
+
+def _activate_windows_hwnd(hwnd: int, pid: int = 0) -> bool:
+    """在 Windows 下还原并前置指定窗口句柄（64 位安全签名）。"""
+
+    if sys.platform != "win32":
+        return False
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+    user32.AllowSetForegroundWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+
+    target = int(hwnd or 0)
+    if target and not user32.IsWindow(target):
+        target = 0
+    if not target and pid > 0:
+        target = _find_top_window_for_pid(user32, int(pid))
+    if not target:
+        return False
+
+    if user32.IsIconic(target):
+        user32.ShowWindow(target, _SW_RESTORE)
+    else:
+        user32.ShowWindow(target, _SW_SHOW)
+    user32.AllowSetForegroundWindow(int(pid) if pid > 0 else _ASFW_ANY)
+    user32.BringWindowToTop(target)
+    user32.SetForegroundWindow(target)
+    return True
+
+
+def activate_existing_desktop_window(
+    project_root: Path,
+    *,
+    title: str = "游伴",
+) -> bool:
+    """检测并前置已运行的前台桌面窗口；陈旧记录自动清理。"""
+
+    info = read_desktop_window_state(project_root)
+    if info is None:
+        return False
+    pid = int(info["pid"])
+    if not psutil.pid_exists(pid):
+        clear_desktop_window_state(project_root, pid=pid)
+        return False
+    if sys.platform != "win32":
+        return True
+    hwnd = int(info["hwnd"])
+    if not hwnd:
+        try:
+            hwnd = _find_top_window_for_pid(ctypes.windll.user32, pid, title=title)
+        except Exception:
+            hwnd = 0
+    if hwnd:
+        try:
+            _activate_windows_hwnd(hwnd, pid=pid)
+        except Exception as exc:
+            mlog.warning("唤起已有游伴窗口失败：{}", exc)
+    return True
 
 
 def _resolve_pythonw_executable(project_root: Path) -> str:
@@ -86,23 +297,48 @@ def _build_silent_popen_kwargs(project_root: Path) -> dict[str, Any]:
     return popen_kwargs
 
 
-def launch_desktop_window(project_root: Path) -> None:
-    """以独立进程拉起游伴桌面窗口（避免在 Agent 进程内导入 pywebview）。"""
+def launch_desktop_window(project_root: Path) -> bool:
+    """以单实例方式静默拉起游伴桌面窗口；已有实例时仅唤起前置。"""
 
     main_script = project_root / "main.py"
     if not main_script.is_file():
         mlog.warning("未找到桌面启动入口：{}", main_script)
-        return
+        return False
 
-    executable = _resolve_pythonw_executable(project_root)
-    popen_kwargs = _build_silent_popen_kwargs(project_root)
-    try:
-        subprocess.Popen(  # noqa: S603
-            [executable, str(main_script)],
-            **popen_kwargs,
-        )
-    except OSError as exc:
-        mlog.warning("启动游伴桌面窗口失败：{}", exc)
+    resolved_root = project_root.resolve()
+    with _DESKTOP_LAUNCH_LOCK:
+        tracked = _DESKTOP_PROCS.get(resolved_root)
+        if tracked is not None:
+            try:
+                if tracked.poll() is None:
+                    activate_existing_desktop_window(project_root)
+                    return False
+            except Exception:
+                pass
+            _DESKTOP_PROCS.pop(resolved_root, None)
+
+        if activate_existing_desktop_window(project_root):
+            return False
+
+        probe_lease = ExecutionLock(project_root / "data" / "locks").acquire("desktop-window")
+        if probe_lease is None:
+            activate_existing_desktop_window(project_root)
+            return False
+        probe_lease.release()
+
+        executable = _resolve_pythonw_executable(project_root)
+        popen_kwargs = _build_silent_popen_kwargs(project_root)
+        try:
+            proc = subprocess.Popen(  # noqa: S603
+                [executable, str(main_script)],
+                **popen_kwargs,
+            )
+            if proc is not None and hasattr(proc, "poll"):
+                _DESKTOP_PROCS[resolved_root] = proc
+            return True
+        except OSError as exc:
+            mlog.warning("启动游伴桌面窗口失败：{}", exc)
+            return False
 
 
 def launch_agent_process(

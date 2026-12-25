@@ -877,6 +877,97 @@ class AgentRunnerTests(unittest.TestCase):
             self.assertEqual(captured["args"], [str(venv_pythonw), str(root / "main.py"), "--agent"])
             self.assertEqual(captured["kwargs"]["creationflags"], 0x08000200)
 
+    def test_launch_desktop_window_is_single_instance_and_activates_existing(self) -> None:
+        import ctypes
+        import os
+        from ctypes import wintypes
+        from unittest.mock import MagicMock
+
+        import autogame.agent.tray as tray_mod
+        from autogame.runtime.execution_lock import ExecutionLock
+
+        class _FakeProc:
+            def __init__(self, alive: bool = True) -> None:
+                self.alive = alive
+
+            def poll(self) -> int | None:
+                return None if self.alive else 0
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "main.py").write_text("# stub\n", encoding="utf-8")
+            fake_proc = _FakeProc(alive=True)
+
+            with (
+                patch.dict(tray_mod._DESKTOP_PROCS, {}, clear=True),
+                patch.object(tray_mod.subprocess, "Popen", return_value=fake_proc) as mock_popen,
+                patch.object(tray_mod, "activate_existing_desktop_window", return_value=False) as mock_activate,
+            ):
+                # 1. 首次拉起成功；子进程仍在运行时再次点击不再 Popen，而是尝试唤起前置
+                self.assertTrue(launch_desktop_window(root))
+                self.assertFalse(launch_desktop_window(root))
+                self.assertEqual(mock_popen.call_count, 1)
+                self.assertEqual(mock_activate.call_count, 2)
+
+                # 2. 子进程退出后允许重新拉起
+                fake_proc.alive = False
+                self.assertTrue(launch_desktop_window(root))
+                self.assertEqual(mock_popen.call_count, 2)
+
+            # 3. 已有外部启动的存活 desktop-window.json 时不再 Popen
+            tray_mod.write_desktop_window_state(root, pid=os.getpid(), hwnd=0)
+            with (
+                patch.dict(tray_mod._DESKTOP_PROCS, {}, clear=True),
+                patch.object(tray_mod.subprocess, "Popen", return_value=_FakeProc()) as mock_popen,
+                patch.object(tray_mod, "psutil") as mock_psutil,
+            ):
+                mock_psutil.pid_exists.return_value = True
+                self.assertFalse(launch_desktop_window(root))
+                mock_popen.assert_not_called()
+
+            # 4. 陈旧 desktop-window.json（死 PID）自动清理后正常拉起
+            tray_mod.write_desktop_window_state(root, pid=999999, hwnd=12345)
+            with (
+                patch.dict(tray_mod._DESKTOP_PROCS, {}, clear=True),
+                patch.object(tray_mod.subprocess, "Popen", return_value=_FakeProc()) as mock_popen,
+                patch.object(tray_mod, "psutil") as mock_psutil,
+            ):
+                mock_psutil.pid_exists.return_value = False
+                self.assertTrue(launch_desktop_window(root))
+                mock_popen.assert_called_once()
+                self.assertFalse(tray_mod.desktop_window_state_file(root).exists())
+
+            # 5. desktop-window 文件锁被占用时不再 Popen
+            lease = ExecutionLock(root / "data" / "locks").acquire("desktop-window")
+            self.assertIsNotNone(lease)
+            try:
+                with (
+                    patch.dict(tray_mod._DESKTOP_PROCS, {}, clear=True),
+                    patch.object(tray_mod.subprocess, "Popen", return_value=_FakeProc()) as mock_popen,
+                ):
+                    self.assertFalse(launch_desktop_window(root))
+                    mock_popen.assert_not_called()
+            finally:
+                assert lease is not None
+                lease.release()
+
+        # 6. 验证 Windows _activate_windows_hwnd 64 位安全签名与前置调用链
+        fake_user32 = MagicMock()
+        fake_user32.IsWindow.return_value = True
+        fake_user32.IsIconic.return_value = True
+        fake_windll = MagicMock(user32=fake_user32)
+        hwnd = 0x1_0000_2222
+        with (
+            patch.object(tray_mod.sys, "platform", "win32"),
+            patch.object(ctypes, "windll", fake_windll, create=True),
+        ):
+            self.assertTrue(tray_mod._activate_windows_hwnd(hwnd, pid=4321))
+            self.assertEqual(fake_user32.ShowWindow.argtypes, [wintypes.HWND, ctypes.c_int])
+            fake_user32.ShowWindow.assert_called_once_with(hwnd, tray_mod._SW_RESTORE)
+            fake_user32.AllowSetForegroundWindow.assert_called_once_with(4321)
+            fake_user32.BringWindowToTop.assert_called_once_with(hwnd)
+            fake_user32.SetForegroundWindow.assert_called_once_with(hwnd)
+
 
 if __name__ == "__main__":
     unittest.main()

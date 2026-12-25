@@ -887,3 +887,23 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(stopped["ok"])
                 self.assertFalse(stopped["data"]["running"])  # type: ignore[index]
                 mock_post.assert_called_once_with("/ipc/shutdown", {}, timeout=2.0)
+
+    def test_run_desktop_app_blocks_duplicate_instance_and_activates_existing(self) -> None:
+        from autogame.desktop.app import run_desktop_app
+        from autogame.runtime.execution_lock import ExecutionLock
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = self.make_config_file(Path(directory))
+            lease = ExecutionLock(config.paths.lock_dir).acquire("desktop-window")
+            self.assertIsNotNone(lease)
+            try:
+                with (
+                    patch("autogame.desktop.app.activate_existing_desktop_window") as mock_activate,
+                    patch("autogame.desktop.app.ensure_agent_running") as mock_ensure,
+                ):
+                    run_desktop_app(config)
+                    mock_activate.assert_called_once_with(config.paths.root)
+                    mock_ensure.assert_not_called()
+            finally:
+                assert lease is not None
+                lease.release()

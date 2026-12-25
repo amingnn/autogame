@@ -66,6 +66,10 @@ class AppPaths(BaseModel):
     def agent_ipc_file(self) -> Path:
         return self.data_dir / "agent-ipc.json"
 
+    @property
+    def desktop_window_file(self) -> Path:
+        return self.data_dir / "desktop-window.json"
+
 
 class SystemConfig(BaseModel):
     """系统级运行配置。"""

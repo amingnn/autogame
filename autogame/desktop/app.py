@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import Any
 from ctypes import wintypes
 
-from autogame.agent.tray import launch_agent_process
+from autogame.agent.tray import (
+    activate_existing_desktop_window,
+    clear_desktop_window_state,
+    launch_agent_process,
+    write_desktop_window_state,
+)
 from autogame.automation.wol_sync import notify_wol_event_safely
 from autogame.batch_executor import execute_task_batch
 from autogame.config import Config
@@ -743,24 +748,54 @@ def _handle_desktop_window_closed(
     return True
 
 
+def _extract_desktop_hwnd(window: Any, title: str = "游伴") -> int:
+    """从 pywebview 窗口对象或当前进程顶层窗口提取 HWND。"""
+
+    native = getattr(window, "native", None) if window is not None else None
+    raw_handle = getattr(native, "Handle", None) if native is not None else None
+    if raw_handle is not None:
+        try:
+            hwnd = int(raw_handle.ToInt64()) if hasattr(raw_handle, "ToInt64") else int(raw_handle)
+            if hwnd > 0:
+                return hwnd
+        except (TypeError, ValueError, OverflowError):
+            pass
+    if sys.platform == "win32":
+        try:
+            return int(_find_process_top_window(ctypes.windll.user32, title) or 0)
+        except Exception:
+            return 0
+    return 0
+
+
 def run_desktop_app(config: Config) -> None:
     """启动桌面窗口并优先附着到唯一后台 Agent；关闭窗口行为由 close_window_action 决定。"""
 
-    _set_windows_app_user_model_id("YouBan.Desktop")
-    try:
-        import webview
-    except ImportError as exc:
-        raise RuntimeError(
-            "缺少桌面依赖，请执行 uv sync"
-        ) from exc
+    desktop_lease = ExecutionLock(config.paths.lock_dir).acquire("desktop-window")
+    if desktop_lease is None:
+        activate_existing_desktop_window(config.paths.root)
+        mlog.info("检测到已有游伴桌面窗口正在运行，已尝试唤起至前台")
+        return
 
-    ensure_agent_running(config)
-    backend = DesktopBackend(config)
-    bridge = DesktopBridge(backend)
-    page = Path(__file__).resolve().parent / "ui" / "index.html"
-    icon_path = page.parent / "assets" / "autogame.ico"
-    backend.start()
+    _set_windows_app_user_model_id("YouBan.Desktop")
+    backend: DesktopBackend | None = None
+    bridge: DesktopBridge | None = None
     try:
+        try:
+            import webview
+        except ImportError as exc:
+            raise RuntimeError(
+                "缺少桌面依赖，请执行 uv sync"
+            ) from exc
+
+        write_desktop_window_state(config.paths.root, pid=os.getpid(), hwnd=0)
+        ensure_agent_running(config)
+        backend = DesktopBackend(config)
+        bridge = DesktopBridge(backend)
+        page = Path(__file__).resolve().parent / "ui" / "index.html"
+        icon_path = page.parent / "assets" / "autogame.ico"
+        backend.start()
+
         window = webview.create_window(
             "游伴",
             page.as_uri(),
@@ -774,16 +809,25 @@ def run_desktop_app(config: Config) -> None:
             background_color="#f5f5f7",
         )
         bridge._bind_window(window)
-        window.events.shown += lambda: _apply_windows_window_icon("游伴", icon_path, window=window)
-        window.events.loaded += lambda: _apply_windows_window_icon("游伴", icon_path, window=window)
+
+        def _sync_window_state() -> None:
+            _apply_windows_window_icon("游伴", icon_path, window=window)
+            hwnd = _extract_desktop_hwnd(window, "游伴")
+            write_desktop_window_state(config.paths.root, pid=os.getpid(), hwnd=hwnd)
+
+        window.events.shown += _sync_window_state
+        window.events.loaded += _sync_window_state
         webview.start(debug=False)
     finally:
-        exited_agent = _handle_desktop_window_closed(
-            backend,
-            force_exit_agent=bridge.exit_agent_on_close,
-        )
-        if not exited_agent and (backend.agent_attached or backend.is_agent_alive()):
-            mlog.info("桌面窗口已关闭，后台 Agent 与运行中任务保持运行")
-        elif not exited_agent:
-            mlog.info("桌面窗口已关闭，正在停止任务管理器")
-        backend.stop()
+        if backend is not None:
+            exited_agent = _handle_desktop_window_closed(
+                backend,
+                force_exit_agent=bool(bridge.exit_agent_on_close) if bridge is not None else False,
+            )
+            if not exited_agent and (backend.agent_attached or backend.is_agent_alive()):
+                mlog.info("桌面窗口已关闭，后台 Agent 与运行中任务保持运行")
+            elif not exited_agent:
+                mlog.info("桌面窗口已关闭，正在停止任务管理器")
+            backend.stop()
+        clear_desktop_window_state(config.paths.root, pid=os.getpid())
+        desktop_lease.release()
