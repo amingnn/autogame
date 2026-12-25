@@ -133,7 +133,7 @@ class HubConfig(BaseModel):
     enabled: bool = False
     url: str = ""
     token: SecretStr = Field(default_factory=lambda: SecretStr(""))
-    lead_minutes: int = Field(default=5, ge=0, le=1440)
+    lead_minutes: int = Field(default=0, ge=0, le=1440)
     schedule_mode: Literal["nas", "local"] = "nas"
     scheduled_times: list[str] = Field(default_factory=list)
     scheduled_completion_action: Literal["shutdown", "sleep", "none", "hibernate"] = "sleep"
@@ -328,12 +328,12 @@ def _apply_legacy_hub_migration(
         if legacy_token and legacy_token != _MASKED_SECRET:
             merged_hub["token"] = legacy_token
     if "lead_minutes" not in merged_hub:
-        raw_lead = wol_sync.get("lead_minutes", 5)
+        raw_lead = wol_sync.get("lead_minutes", 0)
         if not isinstance(raw_lead, bool):
             try:
                 lead = int(raw_lead)
             except (TypeError, ValueError):
-                lead = 5
+                lead = 0
             if 0 <= lead <= 1440:
                 merged_hub["lead_minutes"] = lead
     if "scheduled_times" not in merged_hub and isinstance(saved.get("times"), list):

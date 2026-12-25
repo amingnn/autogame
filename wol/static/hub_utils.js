@@ -134,11 +134,11 @@
     return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
   }
 
-  function computeWolWakeTime(timeStr, leadMinutes = 5) {
+  function computeWolWakeTime(timeStr, leadMinutes = 0) {
     const normalized = normalizeTimeEntry(timeStr);
     if (!normalized) return "";
     const [hour, minute] = normalized.split(":").map(Number);
-    const lead = Number.isFinite(Number(leadMinutes)) ? Math.max(0, Math.round(Number(leadMinutes))) : 5;
+    const lead = Number.isFinite(Number(leadMinutes)) ? Math.max(0, Math.round(Number(leadMinutes))) : 0;
     const total = (((hour * 60 + minute - lead) % 1440) + 1440) % 1440;
     return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
   }

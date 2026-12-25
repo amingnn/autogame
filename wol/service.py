@@ -314,19 +314,19 @@ class WolService:
         can_schedule = bool(snapshot.get("enabled")) and (
             bool(snapshot.get("mac")) or snapshot.get("schedule_mode") == "nas"
         )
-        is_nas = snapshot.get("schedule_mode") == "nas"
         schedule_times = list(snapshot.get("schedule_times") or [])
         wol_times = list(snapshot.get("wol_times") or [])
         run_times = schedule_times or wol_times
+        lead_minutes = int(snapshot.get("lead_minutes", DEFAULT_LEAD_MINUTES))
         snapshot["next_schedule_at"] = compute_next_wake_at(
             can_schedule,
             run_times,
             current,
         )
         snapshot["next_wake_at"] = (
-            snapshot["next_schedule_at"]
-            if is_nas
-            else compute_next_wake_at(can_schedule, wol_times, current)
+            compute_next_wake_at(can_schedule, wol_times, current)
+            if lead_minutes > 0
+            else snapshot["next_schedule_at"]
         )
         snapshot["auth_required"] = bool(self.token)
         return snapshot
@@ -2250,8 +2250,28 @@ class WolService:
 
         if schedule_mode == "nas":
             run_times = schedule_times or wol_times
-            if hm not in run_times:
+            is_run_hit = hm in run_times
+            is_wake_hit = (lead_minutes > 0) and (hm in wol_times) and (not is_run_hit)
+            if not is_run_hit and not is_wake_hit:
                 self._prune_fired_keys(date_key)
+                return []
+
+            if is_wake_hit:
+                key = ("wake", date_key, hm)
+                with self._fired_lock:
+                    self._fired_keys = {item for item in self._fired_keys if item[1] == date_key}
+                    if key in self._fired_keys:
+                        return []
+                    self._fired_keys.add(key)
+
+                if self.is_agent_connected(current):
+                    return []
+                if mac:
+                    try:
+                        wake_result = self.trigger_wake(trigger="scheduled", scheduled_time=hm)
+                        return [wake_result]
+                    except Exception:
+                        return []
                 return []
 
             key = ("run", date_key, hm)
@@ -2261,12 +2281,13 @@ class WolService:
                     return []
                 self._fired_keys.add(key)
 
+            ttl_seconds = max(900, lead_minutes * 60 + 600)
             scheduled_cmd = self.shadow_store.enqueue_command(
                 action="run_all",
                 now=current,
                 completion_action=completion_action,
                 completion_action_once=True,
-                ttl_seconds=900,
+                ttl_seconds=ttl_seconds,
                 payload={"scheduled_time": hm, "trigger": "scheduled", "schedule_mode": "nas"},
                 source="nas_schedule",
             )
@@ -2306,7 +2327,10 @@ class WolService:
                             updated_dt = datetime.fromisoformat(str(raw_updated))
                             if updated_dt.tzinfo is None:
                                 updated_dt = updated_dt.replace(tzinfo=self._tz)
-                            max_wake_age = int(state_snap.get("wake_verify_seconds", DEFAULT_WAKE_VERIFY_SECONDS)) + 60
+                            max_wake_age = max(
+                                lead_minutes * 60 + 120,
+                                int(state_snap.get("wake_verify_seconds", DEFAULT_WAKE_VERIFY_SECONDS)) + 60,
+                            )
                             recently_waking = 0 <= (current - updated_dt).total_seconds() <= max_wake_age
                         except ValueError:
                             recently_waking = False

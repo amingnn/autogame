@@ -23,7 +23,7 @@ from autogame.config import AppPaths, Config, HubConfig
 TIME_PATTERN = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 MAC_HEX_PATTERN = re.compile(r"^[0-9A-Fa-f]{12}$")
 DEFAULT_HUB_PORT = 28864
-DEFAULT_WOL_LEAD_MINUTES = 5
+DEFAULT_WOL_LEAD_MINUTES = 0
 MASKED_SECRET = "********"
 VALID_SCHEDULE_MODES = {"nas", "local"}
 VALID_COMPLETION_ACTIONS = {"none", "sleep", "hibernate", "shutdown"}
@@ -594,8 +594,12 @@ def sync_schedule_to_wol(
     synced_wol_times = list(data.get("wol_times") or wol_times)
     synced_mode = str(data.get("schedule_mode") or resolved_mode or "nas")
     synced_schedule_times = list(data.get("schedule_times") or normalized_times)
+    synced_lead = int(data.get("lead_minutes", lead_minutes))
     if schedule_enabled and synced_mode == "nas" and synced_schedule_times:
-        message = f"已同步计划时间（{'、'.join(synced_schedule_times)}）"
+        if synced_lead > 0 and synced_wol_times:
+            message = f"已同步计划时间（{'、'.join(synced_schedule_times)}，提前唤醒 {'、'.join(synced_wol_times)}）"
+        else:
+            message = f"已同步计划时间（{'、'.join(synced_schedule_times)}）"
     elif schedule_enabled and synced_wol_times:
         message = f"已同步唤醒时间（{'、'.join(synced_wol_times)}）"
     elif not schedule_enabled:

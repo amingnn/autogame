@@ -168,13 +168,13 @@
     return `每日成功次数；${reset} 刷新`;
   }
 
-  function computeWolWakeTime(timeStr, leadMinutes = 5) {
+  function computeWolWakeTime(timeStr, leadMinutes = 0) {
     const match = String(timeStr || "").trim().match(/^(\d{2}):(\d{2})$/);
     if (!match) return "";
     const hour = Number(match[1]);
     const minute = Number(match[2]);
     if (hour > 23 || minute > 59) return "";
-    const lead = Number.isFinite(Number(leadMinutes)) ? Math.max(0, Math.round(Number(leadMinutes))) : 5;
+    const lead = Number.isFinite(Number(leadMinutes)) ? Math.max(0, Math.round(Number(leadMinutes))) : 0;
     const total = (((hour * 60 + minute - lead) % 1440) + 1440) % 1440;
     const wakeHour = String(Math.floor(total / 60)).padStart(2, "0");
     const wakeMinute = String(total % 60).padStart(2, "0");

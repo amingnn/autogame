@@ -190,6 +190,13 @@
                   <div class="schedule-times-layout">
                     <div id="scheduleTimes" class="schedule-times"></div>
                   </div>
+                  <div class="detail-field">
+                    <label for="scheduleLeadMinutes" class="field-label-with-help">
+                      <span>提前唤醒（分钟）</span>
+                      <span class="field-help" tabindex="0" data-tooltip="填 0 表示到点直接开机并运行；大于 0 时在每日触发时间前提前由 NAS 发送 WOL 唤醒开机" aria-label="提前唤醒分钟说明">?</span>
+                    </label>
+                    <input id="scheduleLeadMinutes" type="number" min="0" max="1440" step="1" value="0" />
+                  </div>
                   <div id="wolWakePreview" class="wol-wake-preview" hidden></div>
                 </section>
 
@@ -280,13 +287,6 @@
                           <input id="scheduleRunOnBattery" type="checkbox" />
                           <span>使用电池时仍运行</span>
                         </label>
-                        <div class="detail-field">
-                          <label for="scheduleLeadMinutes" class="field-label-with-help">
-                            <span>提前唤醒（分钟）</span>
-                            <span class="field-help" tabindex="0" data-tooltip="本机计划任务模式下，在每日触发时间前提前由 NAS 发送 WOL 唤醒开机，默认 5 分钟" aria-label="提前唤醒分钟说明">?</span>
-                          </label>
-                          <input id="scheduleLeadMinutes" type="number" min="0" max="1440" step="1" value="5" />
-                        </div>
                         <div class="detail-field">
                           <label for="scheduleLimitHours">最长运行时间（小时）</label>
                           <input id="scheduleLimitHours" type="number" min="1" max="168" step="1" />

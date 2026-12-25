@@ -152,7 +152,7 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(default_hub.enabled)
         self.assertEqual(default_hub.url, "")
         self.assertEqual(default_hub.token_value, "")
-        self.assertEqual(default_hub.lead_minutes, 5)
+        self.assertEqual(default_hub.lead_minutes, 0)
         self.assertEqual(default_hub.schedule_mode, "nas")
         self.assertEqual(default_hub.scheduled_times, [])
         self.assertEqual(default_hub.scheduled_completion_action, "sleep")
@@ -332,7 +332,7 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("28864", raw_text)
         loaded = Config.load(example_path)
         self.assertEqual(loaded.hub.schedule_mode, "nas")
-        self.assertEqual(loaded.hub.lead_minutes, 5)
+        self.assertEqual(loaded.hub.lead_minutes, 0)
 
     def test_close_window_action_defaults_to_tray_and_validates(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

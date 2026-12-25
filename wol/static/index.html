@@ -366,13 +366,6 @@
                       <option value="shutdown">关机</option>
                     </select>
                   </div>
-                  <div id="scheduleLeadField" class="field hidden">
-                    <label for="cfgLeadMinutes" class="label-with-tip">
-                      提前唤醒（分钟）
-                      <button class="tip-badge" type="button" data-tip="PC 本机计划模式下，在每日触发时间前提前发送 WOL 唤醒开机" aria-label="查看说明" aria-expanded="false">?</button>
-                    </label>
-                    <input id="cfgLeadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" value="5" />
-                  </div>
                 </div>
 
                 <div class="field">
@@ -382,6 +375,14 @@
                     <input id="newScheduleTimeInput" type="time" value="08:00" aria-label="新增触发时间" />
                     <button id="addScheduleTimeBtn" class="secondary-button compact-btn" type="button">添加</button>
                   </div>
+                </div>
+
+                <div id="scheduleLeadField" class="field">
+                  <label for="cfgLeadMinutes" class="label-with-tip">
+                    提前唤醒（分钟）
+                    <button class="tip-badge" type="button" data-tip="填 0 表示到点直接开机并运行；大于 0 时在每日触发时间前提前发送 WOL 开机，到点再启动任务" aria-label="查看说明" aria-expanded="false">?</button>
+                  </label>
+                  <input id="cfgLeadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" value="0" />
                 </div>
 
                 <button id="saveSchedulePlanBtn" class="primary-button full-btn" type="submit">保存定时计划</button>

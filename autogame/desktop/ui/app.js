@@ -1369,13 +1369,13 @@ function renderWolWakePreview() {
     || scheduledTimesCache?.hub?.enabled
     || scheduledTimesCache?.wol_sync?.enabled,
   );
-  if (currentScheduleMode !== "local" || !hubEnabled) {
+  const rawLead = document.getElementById("scheduleLeadMinutes")?.value;
+  const lead = rawLead === "" || rawLead === undefined ? 0 : Number(rawLead);
+  if ((currentScheduleMode !== "nas" && !hubEnabled) || !Number.isFinite(lead) || lead <= 0) {
     preview.hidden = true;
     preview.replaceChildren();
     return;
   }
-  const rawLead = document.getElementById("scheduleLeadMinutes")?.value;
-  const lead = rawLead === "" || rawLead === undefined ? 5 : Number(rawLead);
   const times = [...document.querySelectorAll("#scheduleTimes input[type='time']")]
     .map((input) => input.value)
     .filter(Boolean);
@@ -1531,7 +1531,7 @@ function renderScheduleConfig(config) {
   container.replaceChildren();
   (config.times?.length ? config.times : ["08:00"]).forEach(addScheduleTimeRow);
   document.getElementById("scheduleEnabled").checked = Boolean(config.enabled);
-  document.getElementById("scheduleLeadMinutes").value = config.lead_minutes ?? config.hub?.lead_minutes ?? config.wol_sync?.lead_minutes ?? 5;
+  document.getElementById("scheduleLeadMinutes").value = config.lead_minutes ?? config.hub?.lead_minutes ?? config.wol_sync?.lead_minutes ?? 0;
   document.getElementById("scheduleCompletionAction").value = config.scheduled_completion_action || config.hub?.scheduled_completion_action || "sleep";
   document.getElementById("scheduleProgram").value = config.program || "";
   document.getElementById("scheduleArguments").value = config.arguments || "";
@@ -1558,7 +1558,7 @@ function renderScheduleConfig(config) {
 
 function collectSchedulePayload() {
   const rawLead = document.getElementById("scheduleLeadMinutes").value;
-  const leadMinutes = rawLead === "" ? 5 : Number(rawLead);
+  const leadMinutes = rawLead === "" ? 0 : Number(rawLead);
   return {
     schedule_mode: currentScheduleMode,
     times: [...document.querySelectorAll("#scheduleTimes input[type='time']")].map((input) => input.value),

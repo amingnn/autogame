@@ -18,7 +18,7 @@ services:
       WOL_IP: ""
       WOL_BROADCAST: "255.255.255.255"
       WOL_PORT: "9"
-      WOL_LEAD_MINUTES: "5"
+      WOL_LEAD_MINUTES: "0"
       WOL_SHUTDOWN_VERIFY_SECONDS: "60"
       # 定时探测 PC 在线状态（0 关闭，启用时为 10~3600 秒，稳态零写盘）
       WOL_AUTO_PROBE: "true"

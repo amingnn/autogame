@@ -14,7 +14,7 @@ hub:
   enabled: false
   url: ""                         # 如 http://192.168.1.10:28864
   token: ""                       # 可选访问密钥（与 NAS 端 WOL_TOKEN 对应）
-  lead_minutes: 5                 # 提前唤醒分钟数
+  lead_minutes: 0                 # 提前唤醒分钟数（0 为到点直接开机并运行）
   schedule_mode: "nas"            # nas（中枢调度，默认） / local（无中枢本机计划任务兜底）
   scheduled_times: []             # 如 ["08:00", "20:00"]
   scheduled_completion_action: "sleep"  # sleep / shutdown / hibernate / none

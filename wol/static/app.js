@@ -1067,21 +1067,19 @@
 
   function syncScheduleModeFields() {
     const isLocal = $("cfgScheduleMode").value === "local";
-    $("scheduleLeadField").classList.toggle("hidden", !isLocal);
     $("scheduleActionField").classList.toggle("hidden", isLocal);
     renderScheduleTimesChips();
   }
 
   function renderScheduleTimesChips() {
-    const isLocal = $("cfgScheduleMode").value === "local";
-    const lead = Number($("cfgLeadMinutes").value);
+    const lead = Number($("cfgLeadMinutes").value) || 0;
     const el = $("scheduleTimesEditor");
     if (!state.scheduleTimesDraft.length) {
       el.innerHTML = '<span class="empty-state">暂无定时计划</span>';
       return;
     }
     el.innerHTML = state.scheduleTimesDraft.map((timeStr) => {
-      const wolTime = isLocal ? U.computeWolWakeTime(timeStr, lead) : "";
+      const wolTime = U.computeWolWakeTime(timeStr, lead);
       const subHtml = wolTime && wolTime !== timeStr
         ? `<span class="chip-sub">唤醒 ${U.escapeHtml(wolTime)}</span>`
         : "";
@@ -1100,7 +1098,7 @@
     $("cfgEnabled").checked = Boolean(cfg.enabled);
     $("cfgScheduleMode").value = cfg.schedule_mode || "nas";
     $("cfgScheduledAction").value = cfg.scheduled_completion_action || "sleep";
-    $("cfgLeadMinutes").value = cfg.lead_minutes ?? 5;
+    $("cfgLeadMinutes").value = cfg.lead_minutes ?? 0;
 
     const times = Array.isArray(cfg.schedule_times) ? cfg.schedule_times : [];
     state.scheduleTimesDraft = times.map(U.normalizeTimeEntry).filter(Boolean).sort();

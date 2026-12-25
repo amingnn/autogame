@@ -10,7 +10,7 @@ from collections.abc import Iterable
 TIME_PATTERN = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 DEFAULT_BROADCAST = "255.255.255.255"
 DEFAULT_PORT = 9
-DEFAULT_LEAD_MINUTES = 5
+DEFAULT_LEAD_MINUTES = 0
 
 
 def normalize_mac(mac: str) -> str:
