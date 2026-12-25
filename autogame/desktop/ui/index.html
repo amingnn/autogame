@@ -170,7 +170,7 @@
                   <div class="setting-inline-row">
                     <span class="group-card-title field-label-with-help">
                       <span>调度模式</span>
-                      <span class="field-help" tabindex="0" data-tooltip="NAS 中枢调度：由 NAS 定时唤醒并下发执行，保存时自动移除旧 Windows 本机计划任务防止双重触发。&#10;本机计划任务：使用 Windows 任务计划程序本地触发，无 NAS 时兜底。" aria-label="调度模式说明">?</span>
+                      <span class="field-help" tabindex="0" data-tooltip="NAS 中枢调度：到点由 NAS 直接唤醒并下发执行，保存时自动移除旧 Windows 本机计划任务防止双重触发。&#10;本机计划任务：使用 Windows 任务计划程序本地触发，无 NAS 时兜底。" aria-label="调度模式说明">?</span>
                     </span>
                     <div class="segmented-tabs" id="scheduleModeSegmented" role="radiogroup" aria-label="调度模式">
                       <button class="segmented-tab active" type="button" role="radio" aria-checked="true" data-schedule-mode="nas">NAS 中枢调度</button>
@@ -204,26 +204,17 @@
                       <button class="secondary-button compact-button" id="syncWolButton" type="button">立即同步</button>
                     </div>
                   </div>
-                  <div class="form-grid-2">
-                    <div class="detail-field">
-                      <label for="scheduleLeadMinutes" class="field-label-with-help">
-                        <span>提前唤醒（分钟）</span>
-                        <span class="field-help" tabindex="0" data-tooltip="在每日触发时间前提前多少分钟由 NAS 发送 WOL 唤醒包，默认 5 分钟" aria-label="提前唤醒分钟说明">?</span>
-                      </label>
-                      <input id="scheduleLeadMinutes" type="number" min="0" max="1440" step="1" value="5" />
-                    </div>
-                    <div class="detail-field">
-                      <label for="scheduleCompletionAction" class="field-label-with-help">
-                        <span>定时完成后电源</span>
-                        <span class="field-help" tabindex="0" data-tooltip="由 NAS 中枢定时触发并完成全部任务后执行的电源动作" aria-label="定时完成后电源动作说明">?</span>
-                      </label>
-                      <select id="scheduleCompletionAction">
-                        <option value="none">不执行</option>
-                        <option value="sleep">睡眠</option>
-                        <option value="hibernate">休眠</option>
-                        <option value="shutdown">关机</option>
-                      </select>
-                    </div>
+                  <div class="detail-field">
+                    <label for="scheduleCompletionAction" class="field-label-with-help">
+                      <span>定时完成后电源</span>
+                      <span class="field-help" tabindex="0" data-tooltip="由 NAS 中枢定时触发并完成全部任务后执行的电源动作" aria-label="定时完成后电源动作说明">?</span>
+                    </label>
+                    <select id="scheduleCompletionAction">
+                      <option value="none">不执行</option>
+                      <option value="sleep">睡眠</option>
+                      <option value="hibernate">休眠</option>
+                      <option value="shutdown">关机</option>
+                    </select>
                   </div>
                 </section>
 
@@ -285,6 +276,13 @@
                           <input id="scheduleRunOnBattery" type="checkbox" />
                           <span>使用电池时仍运行</span>
                         </label>
+                        <div class="detail-field">
+                          <label for="scheduleLeadMinutes" class="field-label-with-help">
+                            <span>提前唤醒（分钟）</span>
+                            <span class="field-help" tabindex="0" data-tooltip="本机计划任务模式下，在每日触发时间前提前由 NAS 发送 WOL 唤醒开机，默认 5 分钟" aria-label="提前唤醒分钟说明">?</span>
+                          </label>
+                          <input id="scheduleLeadMinutes" type="number" min="0" max="1440" step="1" value="5" />
+                        </div>
                         <div class="detail-field">
                           <label for="scheduleLimitHours">最长运行时间（小时）</label>
                           <input id="scheduleLimitHours" type="number" min="1" max="168" step="1" />

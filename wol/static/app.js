@@ -301,7 +301,8 @@
     const btn = $("killProcessesBtn");
     if (btn && !btn.disabled) {
       btn.classList.remove("is-confirming");
-      btn.textContent = "立即关进程";
+      const labelEl = btn.querySelector(".btn-label") || btn;
+      labelEl.textContent = "立即关进程";
     }
   }
 
@@ -523,8 +524,23 @@
       const attrHtml = item.attribution
         ? `<div class="task-attribution">${U.escapeHtml(item.attribution)}</div>`
         : "";
+      const progressPct = Number.isFinite(item.limit) && item.limit > 0
+        ? Math.max(0, Math.min(100, Math.round((item.count / item.limit) * 100)))
+        : null;
+      const progressFillClass = item.badgeClass === "status-green"
+        ? "is-done"
+        : (item.badgeClass === "status-red" ? "is-error" : "");
+      const progressHtml = progressPct !== null && item.enabled
+        ? `<div class="task-progress-track" aria-hidden="true"><div class="task-progress-fill ${progressFillClass}" style="width:${progressPct}%"></div></div>`
+        : "";
+      const rowClasses = [
+        "hairline-row",
+        "task-row",
+        item.enabled ? "" : "is-disabled",
+        item.isRunning ? "is-running" : "",
+      ].filter(Boolean).join(" ");
 
-      return `<article class="hairline-row task-row${item.enabled ? "" : " is-disabled"}">
+      return `<article class="${rowClasses}">
         <div class="task-card-top">
           <div class="task-card-info">
             <div class="task-card-title">
@@ -535,6 +551,7 @@
           </div>
           ${actionBtnHtml}
         </div>
+        ${progressHtml}
         ${summaryHtml}
         ${errorHtml}
         ${attrHtml}
@@ -1048,7 +1065,15 @@
     });
   }
 
+  function syncScheduleModeFields() {
+    const isLocal = $("cfgScheduleMode").value === "local";
+    $("scheduleLeadField").classList.toggle("hidden", !isLocal);
+    $("scheduleActionField").classList.toggle("hidden", isLocal);
+    renderScheduleTimesChips();
+  }
+
   function renderScheduleTimesChips() {
+    const isLocal = $("cfgScheduleMode").value === "local";
     const lead = Number($("cfgLeadMinutes").value);
     const el = $("scheduleTimesEditor");
     if (!state.scheduleTimesDraft.length) {
@@ -1056,7 +1081,7 @@
       return;
     }
     el.innerHTML = state.scheduleTimesDraft.map((timeStr) => {
-      const wolTime = U.computeWolWakeTime(timeStr, lead);
+      const wolTime = isLocal ? U.computeWolWakeTime(timeStr, lead) : "";
       const subHtml = wolTime && wolTime !== timeStr
         ? `<span class="chip-sub">唤醒 ${U.escapeHtml(wolTime)}</span>`
         : "";
@@ -1080,7 +1105,7 @@
     const times = Array.isArray(cfg.schedule_times) ? cfg.schedule_times : [];
     state.scheduleTimesDraft = times.map(U.normalizeTimeEntry).filter(Boolean).sort();
     state.schedulePlanDirty = false;
-    renderScheduleTimesChips();
+    syncScheduleModeFields();
   }
 
   async function handleSaveSchedulePlan(event) {
@@ -1320,8 +1345,10 @@
     const controlHtml = controlTasks.length
       ? `<details class="card collapsible-card" data-control-details="${scriptKey}" ${controlOpenAttr}>
           <summary class="collapsible-summary">
-            <span>底层流程控制</span>
-            <span class="muted-tag">${controlTasks.length} 项</span>
+            <span class="summary-title-group">
+              <span>底层流程控制</span>
+              <span class="summary-badge">${controlTasks.length} 项</span>
+            </span>
           </summary>
           <div class="hairline-list script-nav-list">
             ${controlTasks.map((task) => renderScriptTaskRowHtml(scriptKey, task)).join("")}
@@ -1872,7 +1899,9 @@
         : "";
       const localCls = card.localSynced ? "" : "is-pending";
 
-      return `<article class="update-card ${card.pendingMajor ? "is-major" : ""}">
+      const cardStateCls = card.pendingMajor ? "is-major" : (card.hasUpdate ? "is-update" : "");
+
+      return `<article class="update-card ${cardStateCls}">
         <div class="update-card-top">
           <strong>${U.escapeHtml(card.title)}</strong>
           <span class="status-badge ${U.escapeHtml(card.badgeClass)}">${U.escapeHtml(card.statusLabel)}</span>
@@ -2029,7 +2058,8 @@
       if (!killConfirmArmed) {
         killConfirmArmed = true;
         btn.classList.add("is-confirming");
-        btn.textContent = "再点确认关闭";
+        const labelEl = btn.querySelector(".btn-label") || btn;
+        labelEl.textContent = "再点确认关闭";
         clearTimeout(killConfirmTimer);
         killConfirmTimer = setTimeout(disarmKillConfirm, 3500);
         return;
@@ -2236,6 +2266,7 @@
       renderScheduleTimesChips();
     });
 
+    $("cfgScheduleMode").addEventListener("change", syncScheduleModeFields);
     $("cfgLeadMinutes").addEventListener("input", renderScheduleTimesChips);
     $("schedulePlanForm").addEventListener("input", () => { state.schedulePlanDirty = true; });
     $("schedulePlanForm").addEventListener("change", () => { state.schedulePlanDirty = true; });

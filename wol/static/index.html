@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f2f4f8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0b0c10" media="(prefers-color-scheme: dark)" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="游伴" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -19,21 +19,23 @@
   <body>
     <div class="app-shell">
       <header class="topbar">
-        <div class="brand">
-          <img class="brand-mark" src="icon.png" alt="" />
-          <div class="brand-text">
-            <strong>游伴</strong>
-            <span id="serverTime" class="server-time">--:--:--</span>
+        <div class="topbar-inner">
+          <div class="brand">
+            <img class="brand-mark" src="icon.png" alt="" />
+            <div class="brand-text">
+              <strong>游伴</strong>
+              <span id="serverTime" class="server-time">--:--:--</span>
+            </div>
           </div>
-        </div>
-        <div class="topbar-actions">
-          <span id="statusBadge" class="status-badge status-gray">加载中</span>
-          <button id="refreshBtn" class="icon-button" type="button" aria-label="刷新数据" title="刷新">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <path d="M21 3v6h-6" />
-            </svg>
-          </button>
+          <div class="topbar-actions">
+            <span id="statusBadge" class="status-badge status-gray">加载中</span>
+            <button id="refreshBtn" class="icon-button" type="button" aria-label="刷新数据" title="刷新">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <path d="M21 3v6h-6" />
+              </svg>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -98,9 +100,26 @@
                   <span class="btn-label">全部运行</span>
                 </button>
                 <div class="aux-actions-bar">
-                  <button id="cancelPowerBtn" class="aux-btn" type="button">取消倒计时</button>
-                  <button id="killProcessesBtn" class="aux-btn aux-btn-danger" type="button">立即关进程</button>
-                  <button id="captureScreenshotBtn" class="aux-btn" type="button">截一张图</button>
+                  <button id="cancelPowerBtn" class="aux-btn" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="9" />
+                      <path d="M12 7v5l3 2" />
+                    </svg>
+                    <span class="btn-label">取消倒计时</span>
+                  </button>
+                  <button id="killProcessesBtn" class="aux-btn aux-btn-danger" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="6" y="6" width="12" height="12" rx="2" />
+                    </svg>
+                    <span class="btn-label">立即关进程</span>
+                  </button>
+                  <button id="captureScreenshotBtn" class="aux-btn" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8Z" />
+                      <circle cx="12" cy="13" r="3.2" />
+                    </svg>
+                    <span class="btn-label">截一张图</span>
+                  </button>
                 </div>
               </div>
 
@@ -329,13 +348,16 @@
 
                 <div class="field-row">
                   <div class="field">
-                    <label for="cfgScheduleMode">调度模式</label>
+                    <label for="cfgScheduleMode" class="label-with-tip">
+                      调度模式
+                      <button class="tip-badge" type="button" data-tip="NAS 中枢调度：到点直接开机并运行；PC 本机计划：提前唤醒后由本机计划任务触发" aria-label="查看说明" aria-expanded="false">?</button>
+                    </label>
                     <select id="cfgScheduleMode">
                       <option value="nas">NAS 中枢调度</option>
                       <option value="local">PC 本机计划</option>
                     </select>
                   </div>
-                  <div class="field">
+                  <div id="scheduleActionField" class="field">
                     <label for="cfgScheduledAction">定时完成后电源</label>
                     <select id="cfgScheduledAction">
                       <option value="none">不执行</option>
@@ -343,6 +365,13 @@
                       <option value="hibernate">休眠</option>
                       <option value="shutdown">关机</option>
                     </select>
+                  </div>
+                  <div id="scheduleLeadField" class="field hidden">
+                    <label for="cfgLeadMinutes" class="label-with-tip">
+                      提前唤醒（分钟）
+                      <button class="tip-badge" type="button" data-tip="PC 本机计划模式下，在每日触发时间前提前发送 WOL 唤醒开机" aria-label="查看说明" aria-expanded="false">?</button>
+                    </label>
+                    <input id="cfgLeadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" value="5" />
                   </div>
                 </div>
 
@@ -355,22 +384,16 @@
                   </div>
                 </div>
 
-                <div class="field">
-                  <label for="cfgLeadMinutes" class="label-with-tip">
-                    提前唤醒（分钟）
-                    <button class="tip-badge" type="button" data-tip="在每日触发时间前提前发送 WOL 唤醒开机，到达整点触发时间才启动任务" aria-label="查看说明" aria-expanded="false">?</button>
-                  </label>
-                  <input id="cfgLeadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" value="5" />
-                </div>
-
                 <button id="saveSchedulePlanBtn" class="primary-button full-btn" type="submit">保存定时计划</button>
               </form>
             </section>
 
             <details id="networkProbeDetails" class="card collapsible-card">
               <summary class="collapsible-summary">
-                <span>网络与探测</span>
-                <span class="muted-tag">低频</span>
+                <span class="summary-title-group">
+                  <span>网络与探测</span>
+                  <span class="summary-badge">低频</span>
+                </span>
               </summary>
               <form id="networkProbeForm" class="config-form collapsible-form">
                 <div class="field">
@@ -411,8 +434,10 @@
 
             <details id="radarConfigDetails" class="card collapsible-card">
               <summary class="collapsible-summary">
-                <span>通知与版本监测</span>
-                <span class="muted-tag">低频</span>
+                <span class="summary-title-group">
+                  <span>通知与版本监测</span>
+                  <span class="summary-badge">低频</span>
+                </span>
               </summary>
               <form id="radarConfigForm" class="config-form collapsible-form">
                 <label class="switch-row compact" for="cfgServerChanEnabled">

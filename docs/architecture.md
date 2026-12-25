@@ -222,7 +222,7 @@ flowchart TD
 - `desktop/bridge.py`：`DesktopBridge` 为页面唯一 Python 接口，内置 `LocalAgentClient`（禁用环境代理劫持），后台 Agent 存活时自动转发状态查询、运行/停止/关进程/取消倒计时及配置重载通知；同时暴露中枢配置保存（`update_hub_config`）、密钥显隐（`get_hub_token`）与后台 Agent 自启管理（`get_agent_status` / `set_agent_startup`）；
 - `desktop/ui/`：`status_utils.js` 封装状态着色、中枢/Agent 状态、双调度模式解析与日志筛选逻辑；`app.js` 采用「概览 / 任务 / 计划 / 设置」四页极简架构，中枢服务与 Agent 自启集中到「设置」页，「计划」页顶部支持 `NAS 中枢调度` 与 `本机计划任务` 切换；
 - `automation/scheduler.py`：实现双调度模式：
-  - `nas` 模式（默认）：写入 `config.yaml` 的 `hub` 配置，自动调用 `scripts/register-autogame-task.ps1 -Remove` 移除旧 Windows 本机计划任务防止双重触发（非 Windows 优雅跳过），并同步计划时间、提前唤醒分钟与定时完成后电源动作至 NAS 中枢；
+  - `nas` 模式（默认）：写入 `config.yaml` 的 `hub` 配置，自动调用 `scripts/register-autogame-task.ps1 -Remove` 移除旧 Windows 本机计划任务防止双重触发（非 Windows 优雅跳过），并同步计划时间与定时完成后电源动作至 NAS 中枢（到点直接发 WOL 并入队执行；提前唤醒分钟仅用于 `local` 模式）；
   - `local` 模式（无中枢兜底）：保留原有 Windows 任务计划程序、`schedule-override.yaml` 配置复写与高级选项逻辑；
 - `automation/wol_sync.py`：优先从 `config.hub` 读取中枢地址与密钥，为空时自动回退旧 `data/schedule.json`，探测物理网卡 MAC/IP/广播地址并向 NAS 同步计划模式、完成动作及可选 Server 酱 Key。
 

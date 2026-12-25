@@ -213,6 +213,7 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(result["lead_minutes"], 10)
             self.assertEqual(result["scheduled_completion_action"], "shutdown")
             self.assertTrue(result["wol_sync_result"]["synced"])  # type: ignore[index]
+            self.assertEqual(result["wol_sync_result"]["message"], "已同步计划时间（08:00、20:00）")  # type: ignore[index]
             self.assertTrue(result["windows_task_cleanup"]["removed"])  # type: ignore[index]
 
             reloaded = Config.load(config_path)

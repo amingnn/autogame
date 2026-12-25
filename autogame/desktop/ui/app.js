@@ -1279,7 +1279,7 @@ function renderWolWakePreview() {
     || scheduledTimesCache?.hub?.enabled
     || scheduledTimesCache?.wol_sync?.enabled,
   );
-  if (currentScheduleMode !== "nas" && !hubEnabled) {
+  if (currentScheduleMode !== "local" || !hubEnabled) {
     preview.hidden = true;
     preview.replaceChildren();
     return;

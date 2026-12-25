@@ -567,25 +567,24 @@ class WolEndToEndTests(unittest.TestCase):
             "scheduled_completion_action": "hibernate",
         })
 
-        # 1. PC 离线时到达 07:55：仅发送 WOL 提前开机，不提前入队 run_all
+        # 1. nas 模式：next_wake_at 与 next_schedule_at 均对齐 08:00；07:55 离线不提前发 WOL 也不入队
         snap_before = svc.get_snapshot(datetime(2026, 12, 15, 7, 50, 0, tzinfo=BEIJING_TZ))
-        self.assertEqual(snap_before["next_wake_at"], "2026-12-15T07:55:00+08:00")
+        self.assertEqual(snap_before["next_wake_at"], "2026-12-15T08:00:00+08:00")
         self.assertEqual(snap_before["next_schedule_at"], "2026-12-15T08:00:00+08:00")
 
-        fired_wake = svc.tick(now_box[0])
-        self.assertEqual(len(fired_wake), 1)
-        self.assertEqual(sent_count["n"], 1)
-        self.assertNotIn("scheduled_command", fired_wake[0])
+        self.assertEqual(svc.tick(now_box[0]), [])
+        self.assertEqual(sent_count["n"], 0)
         self.assertEqual(svc.shadow_store.list_pending_commands(now_box[0]), [])
-        self.assertEqual(svc.get_snapshot()["device_state"], "waking")
+        self.assertEqual(svc.get_snapshot()["device_state"], "offline")
 
-        # 到达 08:00 整点（仍在唤醒中）：入队 run_all，不重复发送 WOL
+        # 到达 08:00 整点（离线）：一步直接发 WOL 并入队 run_all
         now_box[0] = datetime(2026, 12, 15, 8, 0, 5, tzinfo=BEIJING_TZ)
         fired_run = svc.tick(now_box[0])
         self.assertEqual(len(fired_run), 1)
         self.assertEqual(sent_count["n"], 1)
         self.assertEqual(fired_run[0]["scheduled_command"]["action"], "run_all")
         self.assertEqual(fired_run[0]["scheduled_command"]["completion_action"], "hibernate")
+        self.assertEqual(svc.get_snapshot()["device_state"], "waking")
 
         # PC 上线拉取长轮询立刻领取该定时指令
         poll_res = svc.poll_agent({"agent_id": "pc-1", "timeout_seconds": 1})
@@ -593,7 +592,7 @@ class WolEndToEndTests(unittest.TestCase):
         self.assertEqual(poll_res["commands"][0]["action"], "run_all")
         self.assertEqual(poll_res["commands"][0]["completion_action"], "hibernate")
 
-        # 2. PC Agent 已在线时到达次日 07:55：静默等待不提前启动；到达 08:00 整点直接派发 run_all
+        # 2. PC Agent 已在线时到达次日 07:55：静默等待不提前启动；到达 08:00 整点直接派发 run_all 且不发 WOL
         now_box[0] = datetime(2026, 12, 16, 7, 55, 5, tzinfo=BEIJING_TZ)
         svc.handle_agent_heartbeat({"agent_id": "pc-1", "hostname": "WIN-PC"})
         self.assertEqual(svc.tick(now_box[0]), [])
@@ -609,12 +608,13 @@ class WolEndToEndTests(unittest.TestCase):
         self.assertEqual(fired_online[0]["scheduled_command"]["action"], "run_all")
         self.assertEqual(sent_count["n"], 1)
 
-        # 3. 切为 local 模式后到达次日 07:55：仅发送 WOL，不挂入 run_all 指令
+        # 3. 切为 local 模式后 next_wake_at 回到提前时间 07:55，到达 07:55 仅发送 WOL 不入队 run_all
         svc.update_config({"schedule_mode": "local"})
         svc.handle_event({"event": "agent_offline"})
-        # 清理前一条待执行指令
         for cmd in svc.shadow_store.list_pending_commands(now_box[0]):
             svc.handle_agent_ack({"request_id": cmd["request_id"], "status": "completed"})
+        snap_local = svc.get_snapshot(datetime(2026, 12, 17, 7, 50, 0, tzinfo=BEIJING_TZ))
+        self.assertEqual(snap_local["next_wake_at"], "2026-12-17T07:55:00+08:00")
         now_box[0] = datetime(2026, 12, 17, 7, 55, 5, tzinfo=BEIJING_TZ)
         fired_local = svc.tick(now_box[0])
         self.assertEqual(len(fired_local), 1)
@@ -622,13 +622,17 @@ class WolEndToEndTests(unittest.TestCase):
         self.assertNotIn("scheduled_command", fired_local[0])
         self.assertEqual(svc.shadow_store.list_pending_commands(now_box[0]), [])
 
-        # 4. lead_minutes == 0 且离线：到达 08:00 整点同时补发 WOL 并入队 run_all
-        svc.update_config({"schedule_mode": "nas", "lead_minutes": 0, "schedule_times": ["08:00"]})
-        now_box[0] = datetime(2026, 12, 18, 8, 0, 5, tzinfo=BEIJING_TZ)
-        fired_zero = svc.tick(now_box[0])
-        self.assertEqual(len(fired_zero), 1)
+        # 4. 切回 nas 模式且 07:59:30 已处于新鲜 waking 状态：08:00 只入队 run_all 不重复发送 WOL
+        svc.update_config({"schedule_mode": "nas", "schedule_times": ["08:00"]})
+        now_box[0] = datetime(2026, 12, 18, 7, 59, 30, tzinfo=BEIJING_TZ)
+        svc.trigger_wake(trigger="manual")
         self.assertEqual(sent_count["n"], 3)
-        self.assertEqual(fired_zero[0]["scheduled_command"]["action"], "run_all")
+        now_box[0] = datetime(2026, 12, 18, 8, 0, 5, tzinfo=BEIJING_TZ)
+        fired_waking = svc.tick(now_box[0])
+        self.assertEqual(len(fired_waking), 1)
+        self.assertEqual(sent_count["n"], 3)
+        self.assertFalse(fired_waking[0]["woke"])
+        self.assertEqual(fired_waking[0]["scheduled_command"]["action"], "run_all")
 
     def test_power_scheduled_uses_explicit_delay_or_synced_autogame_delay(self) -> None:
         store = WolStateStore(

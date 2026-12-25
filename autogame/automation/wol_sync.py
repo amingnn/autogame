@@ -592,7 +592,11 @@ def sync_schedule_to_wol(
 
     data = body.get("data") if isinstance(body.get("data"), dict) else {}
     synced_wol_times = list(data.get("wol_times") or wol_times)
-    if schedule_enabled and synced_wol_times:
+    synced_mode = str(data.get("schedule_mode") or resolved_mode or "nas")
+    synced_schedule_times = list(data.get("schedule_times") or normalized_times)
+    if schedule_enabled and synced_mode == "nas" and synced_schedule_times:
+        message = f"已同步计划时间（{'、'.join(synced_schedule_times)}）"
+    elif schedule_enabled and synced_wol_times:
         message = f"已同步唤醒时间（{'、'.join(synced_wol_times)}）"
     elif not schedule_enabled:
         message = "已同步至 NAS：定时调度已停用"

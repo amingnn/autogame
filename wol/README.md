@@ -4,7 +4,7 @@
 
 ## 核心能力
 
-- 定时调度与远程开机：支持 NAS 两阶段定时调度（到达提前唤醒时间若 PC 离线仅发送 WOL 提前开机，到达整点触发时间才入队下发 `run_all`；PC 已在线时跳过提前唤醒并在整点直接运行），也支持手机端离线一键「开机并全部启动」或「仅唤醒」；
+- 定时调度与远程开机：支持 NAS 中枢直启定时调度（`nas` 模式下到达计划时间直接入队 `run_all` 并在 PC 离线时立即发送 WOL 开机；PC 已在线时直接下发执行，`lead_minutes` 仅用于 `local` PC 本机计划任务模式），也支持手机端离线一键「开机并全部启动」或「仅唤醒」；
 - PC 后台 Agent 长轮询协同：通过 `POST /api/agent/heartbeat` 与基于 `threading.Condition` 的 `POST /api/agent/poll` 真长轮询维持在线通道，实时同步任务状态、增量日志、最近战报、按需低体积截图与电源倒计时；
 - 在线/离线定时探测与校验状态机：后台按 `WOL_PROBE_INTERVAL_SECONDS`（默认 30 秒，稳态零写盘）结合二层 ARP/ICMP/TCP 探测、Agent 心跳与 PC 生命周期事件维护 `offline / waking / online / agent_ready / running / shutting_down` 状态；在线转离线经二次确认防抖，Agent 存活时不会被无 raw socket 权限的探测误覆盖；
 - 配置影子与双向同步（`hub-shadow.json`）：支持在 PC 离线或在线时修改游伴（含任务延迟、超时、静音、日志级别与 Server 酱等完整参数）、定时计划与 MAA/MaaEnd 配置（严格脱敏、带版本号冲突校验），支持独立桌面端上报（`POST /api/shadow/report`）；
@@ -34,7 +34,7 @@ docker compose up -d --build
 | `WOL_IP` | 空 | 可选目标主机局域网 IP（用于 ARP/ICMP 在线探测） |
 | `WOL_BROADCAST` | `255.255.255.255` | 广播地址，支持逗号分隔多个地址 |
 | `WOL_PORT` | `9` | WOL UDP 端口 |
-| `WOL_LEAD_MINUTES` | `5` | 默认提前唤醒分钟数 |
+| `WOL_LEAD_MINUTES` | `5` | `local`（PC 本机计划任务）模式的默认提前唤醒分钟数 |
 | `WOL_SHUTDOWN_VERIFY_SECONDS` | `60` | 关机离线校验默认等待秒数（`0..86400`），运行时自动跟随 PC `completion_action_delay_seconds` 同步 |
 | `WOL_AUTO_PROBE` | `true` | 是否启用后台轻量定时探测 PC 状态 |
 | `WOL_PROBE_INTERVAL_SECONDS` | `30` | 定时探测间隔秒数（`0` 关闭，启用时 `10..3600`） |
