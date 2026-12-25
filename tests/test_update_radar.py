@@ -21,11 +21,14 @@ from wol.update_radar import (
     ARKNIGHTS_VERSION_URL_TEMPLATE,
     ENDFIELD_LATEST_URL_TEMPLATE,
     MAA_OTA_STABLE_URL,
+    MAA_RESOURCE_FASTLY_URL,
+    MAA_RESOURCE_JSDELIVR_URL,
     MAA_RESOURCE_PRIMARY_URL,
     MAA_RESOURCE_VERSION_URL,
     PRTS_CURRENT_ACTIVITY_URL,
     UpdateRadar,
     apply_github_proxy,
+    format_maa_resource_label,
     parse_prts_activity_candidates,
 )
 
@@ -123,6 +126,10 @@ class UpdateRadarTests(unittest.TestCase):
             if url in {proxied_maa_primary, MAA_RESOURCE_PRIMARY_URL}:
                 if not upstream_state["maa_res_primary_ok"]:
                     raise RuntimeError("MaaResource primary 404")
+                return 200, json.dumps(upstream_state["maa_res_primary"])
+            if url in {MAA_RESOURCE_JSDELIVR_URL, MAA_RESOURCE_FASTLY_URL}:
+                if not upstream_state["maa_res_primary_ok"]:
+                    raise RuntimeError("jsDelivr 503")
                 return 200, json.dumps(upstream_state["maa_res_primary"])
             if url in {proxied_maa_root, MAA_RESOURCE_VERSION_URL}:
                 return 200, json.dumps(upstream_state["maa_res_root"])
@@ -387,6 +394,58 @@ class UpdateRadarTests(unittest.TestCase):
         # 正常巡检无预下载时 summary 保持为空，避免重复显示当前版本
         checked = radar.check_now()
         self.assertEqual(checked["targets"]["endfield"]["summary"], "")
+
+    def test_maa_resource_label_and_jsdelivr_fallback(self) -> None:
+        sample = {
+            "activity": {"name": "未许之地·复刻", "time": 1797364800},
+            "gacha": {"pool": "跨年欢庆·中坚", "time": 1798056000},
+            "last_updated": "2026-12-23 20:25:03.000",
+        }
+        self.assertEqual(format_maa_resource_label(sample), "跨年欢庆·中坚#1224")
+
+        def fake_getter(url: str, _proxy: str, _timeout: float) -> tuple[int, str]:
+            if url == MAA_RESOURCE_PRIMARY_URL:
+                raise RuntimeError("HTTP 503: Backend.max_conn reached")
+            if url == MAA_RESOURCE_JSDELIVR_URL:
+                return 200, json.dumps(sample)
+            if url.startswith("https://ak-conf.hypergryph.com/"):
+                return 200, json.dumps({"clientVersion": "2.8.01", "resVersion": "26-12-23-16-37-55-81331393"})
+            if url.startswith("https://launcher.hypergryph.com/"):
+                return 200, json.dumps({"version": "1.7.2", "pre_download": {}})
+            raise AssertionError(f"未预期请求：{url}")
+
+        notifier = HubNotifier(
+            self.root / "maa-notify.log",
+            settings_provider=lambda: {"server_chan_enabled": False, "server_chan_key": "", "http_proxy": ""},
+            now_fn=lambda: self.current_now,
+        )
+        radar = UpdateRadar(
+            self.root / "maa-radar.json",
+            notifier=notifier,
+            settings_provider=lambda: {"arknights_channel": "official", "endfield_channel": "1", "endfield_sub_channel": "1"},
+            now_fn=lambda: self.current_now,
+            http_getter=fake_getter,
+        )
+        radar.sync_local_versions(
+            {
+                "maa_resource": "2026-12-18 13:01:48.000",
+                "maa_resource_label": "未许之地·复刻#1216",
+            }
+        )
+        checked = radar.check_now()
+        card = checked["targets"]["maa_resource"]
+        self.assertEqual(card["source"], "MaaResource(jsDelivr)")
+        self.assertEqual(card["display_version"], "跨年欢庆·中坚#1224")
+        self.assertEqual(card["local_display_version"], "未许之地·复刻#1216")
+        self.assertEqual(card["latest_version"], "2026-12-23 20:25:03.000")
+        self.assertEqual(card["error"], "")
+        self.assertTrue(card["has_update"])
+
+        # 上报新本地版本但未附带标签时，应清空旧 local_display_version 避免残留
+        radar.sync_local_versions({"maa_resource": "2026-12-23 20:25:03.000"})
+        updated_card = radar.get_summary()["targets"]["maa_resource"]
+        self.assertEqual(updated_card["local_display_version"], "")
+        self.assertFalse(updated_card["has_update"])
 
 
 if __name__ == "__main__":

@@ -1056,6 +1056,7 @@
         || item.tag_name
         || "",
       );
+      const remoteDisplayVersion = String(item.display_version || "").trim();
       const resVersion = String(item.res_version || item.remote_res_version || item.remote?.res_version || "");
       const localVersion = String(
         item.local_version
@@ -1066,6 +1067,7 @@
         || item.local?.version
         || "",
       );
+      const localDisplayVersion = String(item.local_display_version || "").trim();
       const itemCheckedAt = String(item.checked_at || item.updated_at || checkedAt || "");
       const error = String(item.error || item.last_error || "");
       const pendingMajor = Boolean(item.major_pending || item.pending_major || pendingInfo.mapByKey[meta.key]);
@@ -1146,14 +1148,26 @@
       ) {
         noteParts.push("已标记更新");
       }
+      if (
+        meta.key === "maa_resource"
+        && remoteDisplayVersion
+        && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(remoteVersion)
+      ) {
+        const shortTime = formatShortDateTime(remoteVersion);
+        if (shortTime && shortTime !== "—" && !noteParts.some((p) => p.includes(shortTime))) {
+          noteParts.push(`更新 ${shortTime}`);
+        }
+      }
       if (error) noteParts.push(error);
 
       return {
         target: meta.key,
         title: String(item.name || meta.title),
         remoteVersion: remoteVersion || "—",
+        remoteDisplayVersion,
         resVersion,
         localVersion: localVersion || "待同步",
+        localDisplayVersion,
         localSynced: Boolean(localVersion),
         checkedAt: itemCheckedAt,
         status,

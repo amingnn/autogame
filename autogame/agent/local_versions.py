@@ -16,7 +16,7 @@ import socket
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +41,7 @@ _HOST_PORT_PATTERN = re.compile(r"^([A-Za-z0-9._-]+):(\d{1,5})$")
 _ENDFIELD_EXE_PATH_PATTERN = re.compile(
     r"([A-Za-z]:[\\/][^\"'\r\n]*?Endfield\.exe)", re.IGNORECASE
 )
+_BEIJING_TZ = timezone(timedelta(hours=8))
 
 
 def _is_unity_engine_version(version: str) -> bool:
@@ -100,18 +101,85 @@ def _read_json_safe(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def _parse_unix_timestamp(raw: Any) -> float | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if val <= 0:
+        return None
+    if val > 1e11:
+        val /= 1000.0
+    return val
+
+
+def format_maa_resource_label(data: Mapping[str, Any]) -> str:
+    """按 MAA 客户端规则生成资源可读标签（如 跨年欢庆·中坚#1224）。"""
+
+    if not isinstance(data, Mapping):
+        return ""
+    candidates: list[tuple[int, float, str]] = []
+    activity_info = data.get("activity")
+    if isinstance(activity_info, Mapping):
+        act_name = str(activity_info.get("name") or "").strip()
+        if act_name:
+            candidates.append((0, _parse_unix_timestamp(activity_info.get("time")) or 0.0, act_name))
+    gacha_info = data.get("gacha")
+    if isinstance(gacha_info, Mapping):
+        pool_name = str(gacha_info.get("pool") or gacha_info.get("name") or "").strip()
+        if pool_name:
+            candidates.append((1, _parse_unix_timestamp(gacha_info.get("time")) or 0.0, pool_name))
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda item: (item[1], -item[0]), reverse=True)
+    _, ts, label = candidates[0]
+    if ts > 0:
+        try:
+            dt = datetime.fromtimestamp(ts, tz=_BEIJING_TZ)
+            return f"{label}#{dt.strftime('%m%d')}"
+        except (OSError, OverflowError, ValueError):
+            pass
+    return label
+
+
+def _parse_resource_timestamp(raw: str) -> datetime | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    parsed: datetime | None = None
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+            try:
+                parsed = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=_BEIJING_TZ)
+    return parsed.astimezone(_BEIJING_TZ)
+
+
 def detect_maa_resource_version(maa_script_path: str | Path | None) -> dict[str, str]:
-    """从 MAA 本地 resource/version.json 等文件读取资源更新时间/版本号。"""
+    """从 MAA 本地 cache / resource 目录的 version.json 读取最新资源版本与可读标签。"""
 
     root = _resolve_root_from_script(maa_script_path)
     if root is None:
         return {}
     candidates = (
-        root / "resource" / "version.json",
-        root / "cache" / "version.json",
-        root / "version.json",
+        (root / "cache" / "resource" / "version.json", "cache/resource/version.json"),
+        (root / "cache" / "version.json", "cache/version.json"),
+        (root / "resource" / "version.json", "version.json"),
+        (root / "version.json", "version.json"),
     )
-    for path in candidates:
+    best: tuple[int, float, int, dict[str, str]] | None = None
+    for priority_idx, (path, source_name) in enumerate(candidates):
         data = _read_json_safe(path)
         if not data:
             continue
@@ -122,13 +190,20 @@ def detect_maa_resource_version(maa_script_path: str | Path | None) -> dict[str,
             or data.get("date")
             or ""
         ).strip()
-        if ver:
-            result = {"version": ver, "source": path.name}
-            activity = data.get("activity")
-            if isinstance(activity, dict) and activity.get("name"):
-                result["activity"] = str(activity["name"]).strip()
-            return result
-    return {}
+        if not ver:
+            continue
+        result: dict[str, str] = {"version": ver, "source": source_name}
+        label = format_maa_resource_label(data)
+        if label:
+            result["label"] = label
+        activity = data.get("activity")
+        if isinstance(activity, dict) and activity.get("name"):
+            result["activity"] = str(activity["name"]).strip()
+        dt = _parse_resource_timestamp(ver)
+        sort_key = (1 if dt is not None else 0, dt.timestamp() if dt is not None else 0.0, -priority_idx)
+        if best is None or sort_key > best[:3]:
+            best = (*sort_key, result)
+    return best[3] if best is not None else {}
 
 
 def _is_tcp_port_open(host: str, port: int, timeout: float = 0.25) -> bool:
@@ -387,6 +462,9 @@ def _probe_endfield_registry() -> tuple[list[Path], str]:
     direct_keys = (
         (winreg.HKEY_CURRENT_USER, r"Software\Hypergryph\Endfield"),
         (winreg.HKEY_CURRENT_USER, r"Software\Gryphline\Endfield"),
+        (winreg.HKEY_CURRENT_USER, r"Software\GRYPHLINK\Endfield"),
+        (winreg.HKEY_CURRENT_USER, r"Software\Hypergryph\Launcher"),
+        (winreg.HKEY_CURRENT_USER, r"Software\Hypergryph\HGLauncher"),
     )
     for hive, subkey in direct_keys:
         try:
@@ -497,28 +575,60 @@ def _collect_launcher_appdata_versions() -> list[tuple[Path, str]]:
         base_str = os.environ.get(env_key, "").strip()
         if not base_str:
             continue
-        hg_dir = Path(base_str) / "Hypergryph"
-        if not hg_dir.is_dir():
-            continue
-        for suffix in ("*.json", "*.ini"):
-            try:
-                files = list(hg_dir.rglob(suffix))[:20]
-            except OSError:
+        for vendor in ("Hypergryph", "GRYPHLINK"):
+            vendor_dir = Path(base_str) / vendor
+            if not vendor_dir.is_dir():
                 continue
-            for file_path in files:
+            for suffix in ("*.json", "*.ini", "*.meta"):
                 try:
-                    if file_path.stat().st_size > _MAX_CONFIG_FILE_BYTES:
-                        continue
+                    files = list(vendor_dir.rglob(suffix))[:25]
                 except OSError:
                     continue
-                ver = (
-                    _extract_version_from_json_file(file_path)
-                    if file_path.suffix.lower() == ".json"
-                    else _extract_version_from_ini(file_path)
-                )
-                if ver and any(kw in str(file_path).lower() for kw in ("endfield", "6ll0kjuqhbvz33wk")):
-                    results.append((file_path.parent, ver))
+                for file_path in files:
+                    try:
+                        if file_path.stat().st_size > _MAX_CONFIG_FILE_BYTES:
+                            continue
+                    except OSError:
+                        continue
+                    ver = (
+                        _extract_version_from_json_file(file_path)
+                        if file_path.suffix.lower() == ".json"
+                        else _extract_version_from_ini(file_path)
+                    )
+                    if ver and not _is_unity_engine_version(ver) and any(
+                        kw in str(file_path).lower() for kw in ("endfield", "6ll0kjuqhbvz33wk")
+                    ):
+                        results.append((file_path.parent, ver))
     return results
+
+
+def _scan_maaend_logs_for_endfield_version(maaend_script_path: str | Path | None) -> str:
+    root = _resolve_root_from_script(maaend_script_path)
+    if root is None:
+        return ""
+    patterns = (
+        re.compile(r"(?:clientVersion|game_version|client_version|pkg_version)[\"'\s:=]+([0-9]+(?:\.[0-9]+)+[^\s,;\"']*)"),
+    )
+    for path in (root / "debug" / "maa.log", root / "debug" / "asst.log"):
+        try:
+            if not path.is_file():
+                continue
+            size = path.stat().st_size
+            with path.open("rb") as handle:
+                if size > _MAX_LOG_TAIL_BYTES:
+                    handle.seek(size - _MAX_LOG_TAIL_BYTES)
+                chunk = handle.read()
+        except OSError:
+            continue
+        text = chunk.decode("utf-8", errors="replace")
+        for line in reversed(text.splitlines()):
+            for pattern in patterns:
+                match = pattern.search(line)
+                if match:
+                    ver = match.group(1).strip()
+                    if ver and not _is_unity_engine_version(ver):
+                        return ver
+    return ""
 
 
 def _default_endfield_process_paths() -> list[Path]:
@@ -539,12 +649,20 @@ def _extract_endfield_version_in_dir(install_dir: Path) -> tuple[str, str]:
     if ini_ver and not _is_unity_engine_version(ini_ver):
         return ini_ver, "config.ini"
 
-    # 2. 常见版本 JSON 文件
+    # 2. 常见版本 JSON / Launcher.meta 文件
     for rel in (
+        Path("U8Data") / "config" / "Launcher.meta",
         Path("version.json"),
         Path("Endfield_Data") / "StreamingAssets" / "version.json",
+        Path("Endfield_Data") / "StreamingAssets" / "Version.json",
+        Path("Endfield_Data") / "StreamingAssets" / "version_info.json",
+        Path("Endfield_Data") / "StreamingAssets" / "config.json",
     ):
-        ver = _extract_version_from_json_file(install_dir / rel, allow_generic_version=True)
+        candidate = install_dir / rel
+        if rel.suffix.lower() == ".meta":
+            ver = _extract_version_from_ini(candidate, allow_generic_version=True)
+        else:
+            ver = _extract_version_from_json_file(candidate, allow_generic_version=True)
         if ver and not _is_unity_engine_version(ver):
             return ver, rel.as_posix()
 
@@ -653,6 +771,11 @@ def detect_endfield_local_version(
     if reg_version and not _is_unity_engine_version(reg_version):
         return {"version": reg_version, "source": "registry"}
 
+    # 6. MaaEnd 日志尾部匹配
+    log_ver = _scan_maaend_logs_for_endfield_version(maaend_script_path)
+    if log_ver:
+        return {"version": log_ver, "source": "maaend_log"}
+
     if cached_ver:
         out = {"version": cached_ver, "source": "cache"}
         if cached_dir:
@@ -683,16 +806,23 @@ def collect_local_versions(
         "arknights": "",
         "endfield": "",
         "maa_resource": "",
+        "maa_resource_label": "",
     }
 
     try:
         res_info = detect_maa_resource_version(maa_path)
         if res_info.get("version"):
             result["maa_resource"] = res_info["version"]
+            result["maa_resource_label"] = res_info.get("label", "")
             prev = cached.get("maa_resource") if isinstance(cached.get("maa_resource"), dict) else {}
-            if prev.get("version") != res_info["version"] or prev.get("source") != res_info.get("source"):
+            if (
+                prev.get("version") != res_info["version"]
+                or prev.get("label", "") != res_info.get("label", "")
+                or prev.get("source") != res_info.get("source")
+            ):
                 next_cache["maa_resource"] = {
                     "version": res_info["version"],
+                    "label": res_info.get("label", ""),
                     "source": res_info.get("source", ""),
                     "updated_at": now_iso,
                 }

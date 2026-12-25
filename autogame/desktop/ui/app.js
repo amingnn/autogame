@@ -22,6 +22,9 @@ let scheduledTimesPromise = null;
 let hubTestInFlight = false;
 let latestHubConnInfo = null;
 let latestAgentStatus = null;
+let latestUpdatesSnapshot = null;
+let updatesLoading = false;
+let updatesChecking = false;
 let currentScheduleMode = "nas";
 let themePreference = "system";
 const systemDarkQuery = window.matchMedia?.("(prefers-color-scheme: dark)") || null;
@@ -1087,6 +1090,10 @@ function setActivePage(page) {
       renderScheduleStartupWarning();
     }
   }
+  if (page === "updates") {
+    renderUpdatesPage();
+    void loadUpdates(true);
+  }
   if (page === "config") {
     renderSystemConfig();
     renderHubConfig();
@@ -1154,6 +1161,113 @@ async function loadLogs() {
     renderOverviewTaskGrid();
     renderActiveLogView();
   } catch (error) { showToast(error.message, true); }
+}
+
+/* ===== Page 4: Updates ===== */
+
+function renderUpdatesNavBadge() {
+  const dot = document.getElementById("updatesNavDot");
+  if (!dot) return;
+  const view = normalizeDesktopUpdates(latestUpdatesSnapshot || {});
+  dot.classList.toggle("hidden", !view.hasAnyUpdate);
+  dot.classList.toggle("is-major", view.hasMajorUpdate);
+}
+
+function renderUpdatesPage() {
+  const metaEl = document.getElementById("updatesMeta");
+  const grid = document.getElementById("updatesCardGrid");
+  if (!grid) return;
+  const view = normalizeDesktopUpdates(latestUpdatesSnapshot || {});
+  if (metaEl) {
+    const parts = [view.mode === "hub" ? "NAS 中枢" : "本机直检"];
+    if (view.checkedAt) parts.push(`检测于 ${formatCompactDateTime(view.checkedAt)}`);
+    metaEl.textContent = parts.join(" · ");
+  }
+  grid.innerHTML = view.cards.map((card) => {
+    const cardStateCls = card.pendingMajor ? "is-major" : (card.hasUpdate ? "is-update" : "");
+    const localCls = card.localSynced ? "" : "is-pending";
+    const linkBtn = card.url
+      ? `<button class="subtle-action-button" type="button" data-open-url="${escapeHtml(card.url)}">查看</button>`
+      : "";
+    const ackBtn = card.canAck
+      ? `<button class="primary-button compact-button" type="button" data-ack-update="${escapeHtml(card.target)}">标记已更新</button>`
+      : "";
+    const noteHtml = card.note
+      ? `<div class="update-card-note">${escapeHtml(card.note)}</div>`
+      : "";
+    return `<article class="update-card ${cardStateCls}">
+      <div class="update-card-top">
+        <strong class="update-card-title">${escapeHtml(card.title)}</strong>
+        <span class="update-badge ${escapeHtml(card.badgeClass)}">${escapeHtml(card.statusLabel)}</span>
+      </div>
+      <div class="update-version-grid">
+        <div class="update-version-box">
+          <span>线上最新</span>
+          <strong>${escapeHtml(card.remoteDisplayVersion)}</strong>
+        </div>
+        <div class="update-version-box">
+          <span>PC 本地</span>
+          <strong class="${localCls}">${escapeHtml(card.localDisplayVersion)}</strong>
+        </div>
+      </div>
+      ${noteHtml}
+      <div class="update-card-footer">
+        <span class="update-card-time">${card.checkedAt ? escapeHtml(formatCompactDateTime(card.checkedAt)) : "—"}</span>
+        <div class="update-card-actions">
+          ${linkBtn}
+          ${ackBtn}
+        </div>
+      </div>
+    </article>`;
+  }).join("");
+  renderUpdatesNavBadge();
+}
+
+async function loadUpdates(silent = true) {
+  if (!hasDesktopApi() || updatesLoading) return;
+  updatesLoading = true;
+  try {
+    const result = await callDesktop("get_updates");
+    latestUpdatesSnapshot = result.data || null;
+    renderUpdatesPage();
+  } catch (error) {
+    if (!silent) showToast(error.message, true);
+  } finally {
+    updatesLoading = false;
+  }
+}
+
+async function checkUpdatesNow() {
+  const button = document.getElementById("checkUpdatesButton");
+  if (!hasDesktopApi() || updatesChecking) return;
+  updatesChecking = true;
+  if (button) button.disabled = true;
+  try {
+    const result = await callDesktop("check_updates");
+    latestUpdatesSnapshot = result.data || null;
+    renderUpdatesPage();
+    showToast(result.message || "更新检查完成");
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    updatesChecking = false;
+    if (button) button.disabled = false;
+  }
+}
+
+async function ackUpdateTarget(target, button = null) {
+  if (!hasDesktopApi() || !target) return;
+  if (button) button.disabled = true;
+  try {
+    const result = await callDesktop("ack_update", target);
+    latestUpdatesSnapshot = result.data || null;
+    renderUpdatesPage();
+    showToast(result.message || "已标记为已更新");
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
 }
 
 /* ===== Actions ===== */
@@ -1791,6 +1905,20 @@ document.addEventListener("click", (event) => {
     return;
   }
 
+  const openUrlBtn = event.target.closest("[data-open-url]");
+  if (openUrlBtn) {
+    event.stopPropagation();
+    void callDesktop("open_external_url", openUrlBtn.dataset.openUrl).catch((error) => showToast(error.message, true));
+    return;
+  }
+
+  const ackUpdateBtn = event.target.closest("[data-ack-update]");
+  if (ackUpdateBtn) {
+    event.stopPropagation();
+    void ackUpdateTarget(ackUpdateBtn.dataset.ackUpdate, ackUpdateBtn);
+    return;
+  }
+
   const runButton = event.target.closest("[data-run-task]");
   if (runButton) {
     event.stopPropagation();
@@ -1855,6 +1983,7 @@ document.querySelectorAll("[data-theme-option]").forEach((button) => {
   button.addEventListener("click", () => applyTheme(button.dataset.themeOption, true));
 });
 document.getElementById("reloadButton").onclick = reloadConfig;
+document.getElementById("checkUpdatesButton").onclick = () => void checkUpdatesNow();
 document.getElementById("clearLogsButton").onclick = clearLogs;
 document.getElementById("openLogsFolderButton").onclick = openLogsFolder;
 document.getElementById("logLevelFilter").addEventListener("change", (event) => {
@@ -2100,6 +2229,7 @@ async function initializeDesktopSync() {
     })
     .catch(() => { scheduledTimesPromise = null; });
   await refreshStatus();
+  void loadUpdates(true);
   scheduleNextRefresh();
 }
 

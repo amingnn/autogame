@@ -273,6 +273,153 @@
     return "nas";
   }
 
+  const UPDATE_TARGETS = [
+    { key: "arknights", title: "明日方舟" },
+    { key: "endfield", title: "明日方舟：终末地" },
+    { key: "maa_resource", title: "MAA 资源" },
+  ];
+
+  function formatCompactDateTime(raw) {
+    if (!raw) return "—";
+    return String(raw)
+      .trim()
+      .replace("T", " ")
+      .replace(/\.\d+/, "")
+      .replace(/([+-]\d{2}:\d{2}|Z)$/, "")
+      .replace(/^\d{4}-/, "")
+      .replace(/:\d{2}$/, "");
+  }
+
+  function safeExternalUrl(url) {
+    const text = String(url ?? "").trim();
+    return /^https?:\/\//i.test(text) ? text : "";
+  }
+
+  function normalizeDesktopUpdates(raw = {}) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const targetsObj = src.targets && typeof src.targets === "object" ? src.targets : {};
+    const pendingObj = src.pending_major_updates && typeof src.pending_major_updates === "object"
+      ? src.pending_major_updates
+      : {};
+    const mode = src.mode === "hub" ? "hub" : "local";
+    const checkedAt = String(src.last_checked_at || src.checked_at || "");
+
+    const cards = UPDATE_TARGETS.map((meta) => {
+      const item = targetsObj[meta.key] && typeof targetsObj[meta.key] === "object"
+        ? targetsObj[meta.key]
+        : {};
+      const remoteVersion = String(item.latest_version || item.client_version || "").trim();
+      const rawRemoteDisplay = String(item.display_version || "").trim();
+      const localVersion = String(item.local_version || "").trim();
+      const rawLocalDisplay = String(item.local_display_version || "").trim();
+      const resVersion = String(item.res_version || "").trim();
+      const preDownload = String(item.pre_download_version || "").trim();
+      const ackedVersion = String(item.acked_version || "").trim();
+      const error = String(item.error || "").trim();
+      const pendingMajor = Boolean(item.major_pending || pendingObj[meta.key]);
+      const isHotfix = item.status === "hot_update";
+      const hasUpdate = Boolean(item.has_update || pendingMajor || isHotfix);
+
+      let status = "unknown";
+      let statusLabel = "未检测";
+      let badgeClass = "status-gray";
+      if (error && !remoteVersion) {
+        status = "error";
+        statusLabel = "检测失败";
+        badgeClass = "status-red";
+      } else if (pendingMajor || item.status === "major_update") {
+        status = "major_update";
+        statusLabel = "大版本更新";
+        badgeClass = "status-red";
+      } else if (isHotfix) {
+        status = "hot_update";
+        statusLabel = "热更";
+        badgeClass = "status-amber";
+      } else if (hasUpdate) {
+        status = "update_available";
+        statusLabel = "有新版本";
+        badgeClass = "status-amber";
+      } else if (remoteVersion) {
+        status = "ok";
+        statusLabel = "最新";
+        badgeClass = "status-green";
+      }
+
+      const formatTsIfNeeded = (val) => (
+        meta.key === "maa_resource" && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(val)
+          ? formatCompactDateTime(val)
+          : val
+      );
+      const remoteDisplayVersion = rawRemoteDisplay || (remoteVersion ? formatTsIfNeeded(remoteVersion) : "—");
+      const localDisplayVersion = localVersion
+        ? (rawLocalDisplay || formatTsIfNeeded(localVersion))
+        : "待同步";
+
+      const noteParts = [];
+      if (preDownload) noteParts.push(`预下载 ${preDownload}`);
+      const summary = String(item.summary || "").trim();
+      if (summary && !(preDownload && summary.includes(preDownload))) {
+        noteParts.push(summary);
+      } else if (resVersion && !noteParts.some((p) => p.includes(resVersion))) {
+        noteParts.push(`资源版本 ${resVersion}`);
+      }
+      if (
+        meta.key === "maa_resource"
+        && rawRemoteDisplay
+        && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(remoteVersion)
+      ) {
+        const shortTime = formatCompactDateTime(remoteVersion);
+        if (shortTime && shortTime !== "—" && !noteParts.some((p) => p.includes(shortTime))) {
+          noteParts.push(`更新 ${shortTime}`);
+        }
+      }
+      if (
+        status === "ok"
+        && !hasUpdate
+        && ackedVersion
+        && remoteVersion
+        && ackedVersion === remoteVersion
+        && localVersion
+        && localVersion !== remoteVersion
+      ) {
+        noteParts.push("已标记更新");
+      }
+      if (error) noteParts.push(error);
+
+      return {
+        target: meta.key,
+        title: String(item.name || meta.title),
+        remoteVersion: remoteVersion || "—",
+        remoteDisplayVersion,
+        localVersion: localVersion || "待同步",
+        localDisplayVersion,
+        localSynced: Boolean(localVersion),
+        checkedAt: String(item.checked_at || checkedAt || ""),
+        status,
+        statusLabel,
+        badgeClass,
+        hasUpdate,
+        pendingMajor,
+        canAck: Boolean(pendingMajor || (meta.key === "maa_resource" && hasUpdate)),
+        url: safeExternalUrl(item.url),
+        note: noteParts.join(" · "),
+        error,
+      };
+    });
+
+    const hasMajorUpdate = cards.some((card) => card.pendingMajor);
+    const hasAnyUpdate = cards.some((card) => card.hasUpdate || card.pendingMajor);
+
+    return {
+      mode,
+      checkedAt,
+      hubError: String(src.hub_error || ""),
+      cards,
+      hasMajorUpdate,
+      hasAnyUpdate,
+    };
+  }
+
   const exportsMap = {
     stateLabels,
     escapeHtml,
@@ -293,6 +440,8 @@
     formatHubConnectivity,
     formatAgentStatus,
     resolveScheduleMode,
+    formatCompactDateTime,
+    normalizeDesktopUpdates,
   };
 
   if (typeof module !== "undefined" && module.exports) {

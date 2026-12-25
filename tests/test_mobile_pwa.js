@@ -428,6 +428,25 @@ async function runAllTests() {
   });
   assert.equal(ackedNorm.cards[1].note, "预下载：1.8.0 · 已标记更新");
 
+  const labelNorm = U.normalizeUpdatesResponse({
+    targets: {
+      maa_resource: {
+        target: "maa_resource",
+        name: "MAA 资源",
+        latest_version: "2026-12-23 20:25:03.000",
+        display_version: "跨年欢庆·中坚#1224",
+        local_version: "2026-12-18 13:01:48.000",
+        local_display_version: "未许之地·复刻#1216",
+        status: "update_available",
+        has_update: true,
+        summary: "适配活动：未许之地·复刻",
+      },
+    },
+  });
+  assert.equal(labelNorm.cards[2].remoteDisplayVersion, "跨年欢庆·中坚#1224");
+  assert.equal(labelNorm.cards[2].localDisplayVersion, "未许之地·复刻#1216");
+  assert.ok(labelNorm.cards[2].note.includes("更新 12-23 20:25"));
+
   // 8. Non-reentrant serial poller guarantees zero overlapping runs
   let activeConcurrent = 0;
   let maxConcurrent = 0;

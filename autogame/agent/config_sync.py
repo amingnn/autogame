@@ -216,6 +216,7 @@ class ConfigSyncManager:
             "arknights": str(raw_local.get("arknights") or "").strip(),
             "endfield": str(raw_local.get("endfield") or "").strip(),
             "maa_resource": str(raw_local.get("maa_resource") or "").strip(),
+            "maa_resource_label": str(raw_local.get("maa_resource_label") or "").strip(),
         }
 
         return {

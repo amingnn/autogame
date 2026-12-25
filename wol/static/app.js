@@ -1881,8 +1881,10 @@
     };
 
     $("updateCardsGrid").innerHTML = upd.cards.map((card) => {
-      const remoteDisplay = formatVersionDisplay(card.target, card.remoteVersion);
-      const localDisplay = formatVersionDisplay(card.target, card.localVersion);
+      const remoteDisplay = card.remoteDisplayVersion || formatVersionDisplay(card.target, card.remoteVersion);
+      const localDisplay = card.localSynced
+        ? (card.localDisplayVersion || formatVersionDisplay(card.target, card.localVersion))
+        : card.localVersion;
       const ackBtnHtml = card.canAck
         ? `<button class="primary-button compact-btn" type="button" data-ack-target="${U.escapeHtml(card.target)}">标记已更新</button>`
         : "";

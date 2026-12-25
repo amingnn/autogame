@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from datetime import datetime, tzinfo
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -34,10 +34,15 @@ ENDFIELD_LATEST_URL_TEMPLATE = (
     "https://launcher.hypergryph.com/api/game/get_latest"
     "?appcode=6LL0KJuqHBVz33WK&channel={channel}&sub_channel={sub_channel}"
 )
+MAA_RESOURCE_REPO_URL = "https://github.com/MaaAssistantArknights/MaaResource"
 MAA_RESOURCE_PRIMARY_URL = "https://raw.githubusercontent.com/MaaAssistantArknights/MaaResource/main/resource/version.json"
+MAA_RESOURCE_JSDELIVR_URL = "https://cdn.jsdelivr.net/gh/MaaAssistantArknights/MaaResource@main/resource/version.json"
+MAA_RESOURCE_FASTLY_URL = "https://fastly.jsdelivr.net/gh/MaaAssistantArknights/MaaResource@main/resource/version.json"
 MAA_OTA_STABLE_URL = "https://ota.maa.plus/MaaAssistantArknights/api/version/stable.json"
 MAA_RESOURCE_VERSION_URL = "https://raw.githubusercontent.com/MaaAssistantArknights/MaaResource/main/version.json"
 MAA_GITHUB_RELEASE_URL = "https://api.github.com/repos/MaaAssistantArknights/MaaAssistantArknights/releases/latest"
+
+_BEIJING_TZ = timezone(timedelta(hours=8))
 
 VALID_ACK_TARGETS = ("arknights", "endfield", "maa_resource")
 TASK_TO_RADAR_TARGETS = {
@@ -148,6 +153,52 @@ def _is_resource_outdated(local_ver: str, latest_ver: str, default_tz: tzinfo | 
     if local_dt is not None and latest_dt is not None:
         return latest_dt > local_dt
     return _versions_differ(local_clean, latest_clean)
+
+
+def _parse_unix_timestamp(raw: Any) -> float | None:
+    """解析秒级或毫秒级 Unix 时间戳为秒数；无效或非正数返回 None。"""
+
+    if isinstance(raw, bool) or raw is None:
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if val <= 0:
+        return None
+    if val > 1e11:
+        val /= 1000.0
+    return val
+
+
+def format_maa_resource_label(data: dict[str, Any]) -> str:
+    """按 MAA 客户端规则生成资源可读标签（如 跨年欢庆·中坚#1224）。"""
+
+    if not isinstance(data, dict):
+        return ""
+    candidates: list[tuple[int, float, str]] = []
+    # priority: 0 表示 activity，1 表示 gacha；时间相同时优先 activity
+    activity_info = data.get("activity")
+    if isinstance(activity_info, dict):
+        act_name = str(activity_info.get("name") or "").strip()
+        if act_name:
+            candidates.append((0, _parse_unix_timestamp(activity_info.get("time")) or 0.0, act_name))
+    gacha_info = data.get("gacha")
+    if isinstance(gacha_info, dict):
+        pool_name = str(gacha_info.get("pool") or gacha_info.get("name") or "").strip()
+        if pool_name:
+            candidates.append((1, _parse_unix_timestamp(gacha_info.get("time")) or 0.0, pool_name))
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda item: (item[1], -item[0]), reverse=True)
+    _, ts, label = candidates[0]
+    if ts > 0:
+        try:
+            dt = datetime.fromtimestamp(ts, tz=_BEIJING_TZ)
+            return f"{label}#{dt.strftime('%m%d')}"
+        except (OSError, OverflowError, ValueError):
+            pass
+    return label
 
 
 def _truncate_summary(text: str, limit: int = 240) -> str:
@@ -283,7 +334,9 @@ def _default_radar_state() -> dict[str, Any]:
                 "name": "MAA 资源",
                 "source": "",
                 "latest_version": "",
+                "display_version": "",
                 "local_version": "",
+                "local_display_version": "",
                 "acked_version": "",
                 "has_update": False,
                 "major_pending": False,
@@ -535,13 +588,21 @@ class UpdateRadar:
                         }
                         changed = True
 
-            # MAA 资源：优先使用本地 resource/version.json；仅当远端来源为 ota.maa.plus 时允许回退比较 MAA 本体版本
+            # MAA 资源：使用本地 resource/version.json（或 cache 更新目录）及对应可读标签
             maa_card = self._state["targets"]["maa_resource"]
             res_local = str(lv.get("maa_resource") or "").strip()
-            if not res_local and maa_card.get("source") == "ota.maa.plus":
-                res_local = str(tv.get("maa") or "").strip()
-            if res_local and maa_card.get("local_version") != res_local:
+            has_label_key = "maa_resource_label" in lv
+            res_local_label = str(lv.get("maa_resource_label") or "").strip()
+            prev_res_local = str(maa_card.get("local_version") or "").strip()
+            if res_local and prev_res_local != res_local:
                 maa_card["local_version"] = res_local
+                if has_label_key:
+                    maa_card["local_display_version"] = res_local_label
+                else:
+                    maa_card["local_display_version"] = ""
+                changed = True
+            elif has_label_key and res_local_label and maa_card.get("local_display_version") != res_local_label:
+                maa_card["local_display_version"] = res_local_label
                 changed = True
 
             eff_local = str(maa_card.get("local_version") or "").strip()
@@ -1028,15 +1089,17 @@ class UpdateRadar:
         events: list[dict[str, Any]] = []
         last_error: Exception | None = None
         parsed_version = ""
+        parsed_display_version = ""
         parsed_summary = ""
         parsed_url = ""
         source_label = ""
 
-        # 依次尝试 MaaResource resource/version.json -> 根目录 version.json -> ota.maa.plus 备用
+        # 依次尝试 MaaResource 主源 -> jsDelivr -> Fastly -> 根目录 version.json
         sources = (
             ("MaaResource", MAA_RESOURCE_PRIMARY_URL, True),
+            ("MaaResource(jsDelivr)", MAA_RESOURCE_JSDELIVR_URL, False),
+            ("MaaResource(Fastly)", MAA_RESOURCE_FASTLY_URL, False),
             ("MaaResource(root)", MAA_RESOURCE_VERSION_URL, True),
-            ("ota.maa.plus", MAA_OTA_STABLE_URL, False),
         )
         for label, url, use_gh_proxy in sources:
             try:
@@ -1053,12 +1116,11 @@ class UpdateRadar:
                     or data.get("date")
                     or ""
                 ).strip()
-                if not ver and isinstance(data.get("stable"), dict):
-                    ver = str(data["stable"].get("version") or "").strip()
                 if not ver:
                     raise ValueError("未找到版本号字段")
                 parsed_version = ver
-                parsed_url = str(data.get("html_url") or data.get("url") or "").strip()
+                parsed_display_version = format_maa_resource_label(data)
+                parsed_url = str(data.get("html_url") or data.get("url") or "").strip() or MAA_RESOURCE_REPO_URL
                 activity_info = data.get("activity")
                 activity_name = (
                     str(activity_info.get("name") or "").strip()
@@ -1100,6 +1162,7 @@ class UpdateRadar:
             acked_ver = str(card.get("acked_version") or "")
             card["source"] = source_label
             card["latest_version"] = parsed_version
+            card["display_version"] = parsed_display_version
             card["checked_at"] = now_iso
             card["summary"] = parsed_summary
             card["url"] = parsed_url
@@ -1113,12 +1176,15 @@ class UpdateRadar:
             if prev_ver and parsed_version != prev_ver:
                 dedup_key = f"maa_resource:version:{parsed_version}"
                 if self._record_notified_key_locked(dedup_key):
+                    title_ver = parsed_display_version or parsed_version
+                    local_display = str(card.get("local_display_version") or "") or local_ver or "未上报"
                     notify_args = {
                         "category": "资源更新",
-                        "title": f"MAA 资源更新（{prev_ver} → {parsed_version}）",
+                        "title": f"MAA 资源更新（{title_ver}）",
                         "lines": [
                             f"来源：{source_label}",
-                            f"最新版本：{parsed_version}（本地：{local_ver or '未上报'}）",
+                            f"最新版本：{parsed_display_version}（{parsed_version}）" if parsed_display_version else f"最新版本：{parsed_version}",
+                            f"PC 本地：{local_display}",
                             f"摘要：{parsed_summary}",
                         ],
                     }

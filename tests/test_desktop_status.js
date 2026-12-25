@@ -10,6 +10,7 @@ const {
   formatHubConnectivity,
   formatAgentStatus,
   resolveScheduleMode,
+  normalizeDesktopUpdates,
 } = require("../autogame/desktop/ui/status_utils.js");
 
 const maa = { name: "maa", state: "completed", enabled: true, daily_success_count: 1, daily_success_limit: 2 };
@@ -86,5 +87,32 @@ assert.equal(resolveScheduleMode({ schedule_mode: "nas" }), "nas");
 assert.equal(resolveScheduleMode({ schedule_mode: "local" }), "local");
 assert.equal(resolveScheduleMode({ hub: { enabled: true } }), "nas");
 assert.equal(resolveScheduleMode({}), "nas");
+
+const deskUpdates = normalizeDesktopUpdates({
+  mode: "hub",
+  last_checked_at: "2026-12-25T12:46:17+08:00",
+  targets: {
+    arknights: { latest_version: "2.8.01", local_version: "2.8.01", res_version: "26-12-23", status: "ok" },
+    endfield: { latest_version: "1.7.2", local_version: "", status: "ok" },
+    maa_resource: {
+      latest_version: "2026-12-23 20:25:03.000",
+      display_version: "跨年欢庆·中坚#1224",
+      local_version: "2026-12-18 13:01:48.000",
+      local_display_version: "未许之地·复刻#1216",
+      has_update: true,
+      status: "update_available",
+      summary: "适配活动：未许之地·复刻",
+      url: "https://github.com/MaaAssistantArknights/MaaResource",
+    },
+  },
+});
+assert.equal(deskUpdates.mode, "hub");
+assert.equal(deskUpdates.hasAnyUpdate, true);
+assert.equal(deskUpdates.hasMajorUpdate, false);
+assert.equal(deskUpdates.cards[1].localDisplayVersion, "待同步");
+assert.equal(deskUpdates.cards[2].remoteDisplayVersion, "跨年欢庆·中坚#1224");
+assert.equal(deskUpdates.cards[2].localDisplayVersion, "未许之地·复刻#1216");
+assert.equal(deskUpdates.cards[2].canAck, true);
+assert.ok(deskUpdates.cards[2].note.includes("更新 12-23 20:25"));
 
 process.stdout.write("desktop status boundary checks passed\n");

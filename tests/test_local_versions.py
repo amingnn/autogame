@@ -99,7 +99,36 @@ class LocalVersionsAndSyncTests(unittest.TestCase):
         info = detect_maa_resource_version(maa_dir / "MAA.exe")
         self.assertEqual(info["version"], "2026-12-19 18:30:00")
         self.assertEqual(info["activity"], "辞岁行")
+        self.assertEqual(info["label"], "辞岁行")
         self.assertEqual(info["source"], "version.json")
+
+        # cache/resource/version.json 更新时优先取较新时间戳并生成 MAA 标签
+        cache_res = maa_dir / "cache" / "resource"
+        cache_res.mkdir(parents=True, exist_ok=True)
+        (cache_res / "version.json").write_text(
+            json.dumps(
+                {
+                    "activity": {"name": "未许之地·复刻", "time": 1797364800},
+                    "gacha": {"pool": "跨年欢庆·中坚", "time": 1798056000},
+                    "last_updated": "2026-12-23 20:25:03.000",
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        newer = detect_maa_resource_version(maa_dir / "MAA.exe")
+        self.assertEqual(newer["version"], "2026-12-23 20:25:03.000")
+        self.assertEqual(newer["label"], "跨年欢庆·中坚#1224")
+        self.assertEqual(newer["source"], "cache/resource/version.json")
+
+        # 若 cache 文件时间戳反而比 resource/version.json 旧，则保留较新的 resource/version.json
+        (cache_res / "version.json").write_text(
+            json.dumps({"last_updated": "2026-12-10 08:00:00.000"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        older_cache = detect_maa_resource_version(maa_dir / "MAA.exe")
+        self.assertEqual(older_cache["version"], "2026-12-19 18:30:00")
+        self.assertEqual(older_cache["source"], "version.json")
 
     def test_detect_arknights_adb_port_gate_fallback_and_no_leak(self) -> None:
         secret_adb_addr = "127.0.0.1:55599"
@@ -185,6 +214,19 @@ class LocalVersionsAndSyncTests(unittest.TestCase):
         )
         self.assertEqual(ef_json["version"], "1.1.5")
         self.assertEqual(ef_json["source"], "version.json")
+
+        # 4. U8Data/config/Launcher.meta
+        (game_dir / "version.json").unlink()
+        meta_dir = game_dir / "U8Data" / "config"
+        meta_dir.mkdir(parents=True, exist_ok=True)
+        (meta_dir / "Launcher.meta").write_text(json.dumps({"version": "1.7.2"}), encoding="utf-8")
+        ef_meta = detect_endfield_local_version(
+            maaend_exe,
+            process_paths_fn=lambda: [game_dir / "Endfield.exe"],
+            registry_probe_fn=lambda: ([], ""),
+        )
+        self.assertEqual(ef_meta["version"], "1.7.2")
+        self.assertEqual(ef_meta["source"], "U8Data/config/Launcher.meta")
 
     def test_endfield_skips_unity_engine_version_and_heals_cache(self) -> None:
         launcher_dir = self.root / "Hypergryph Launcher"
@@ -313,6 +355,7 @@ class LocalVersionsAndSyncTests(unittest.TestCase):
                 "arknights": "2.4.81",
                 "endfield": "1.2.0",
                 "maa_resource": "2026-12-19 18:30:00",
+                "maa_resource_label": "辞岁行",
             },
         )
         cache_file = data_dir / CACHE_FILENAME

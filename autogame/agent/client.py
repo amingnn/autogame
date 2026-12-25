@@ -239,6 +239,12 @@ class HubClient:
     def fetch_updates(self, *, timeout: float = 5.0) -> dict[str, Any]:
         return self._request("GET", "/api/updates", timeout=timeout)
 
+    def check_updates(self, *, timeout: float = 20.0) -> dict[str, Any]:
+        return self._request("POST", "/api/updates/check", payload={}, timeout=timeout)
+
+    def ack_update(self, target: str, *, timeout: float = 8.0) -> dict[str, Any]:
+        return self._request("POST", "/api/updates/ack", payload={"target": target}, timeout=timeout)
+
     def send_event(
         self,
         event: str,

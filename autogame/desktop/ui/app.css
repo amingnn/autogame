@@ -1987,6 +1987,168 @@ body.is-resizing * {
   display: none !important;
 }
 
+/* ===== Updates Page ===== */
+
+.nav-item {
+  position: relative;
+}
+
+.nav-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-left: auto;
+  background: var(--yellow);
+  flex: 0 0 auto;
+}
+
+.nav-badge-dot.is-major {
+  background: var(--red);
+}
+
+.updates-header-left {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.updates-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.updates-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.update-card.is-update {
+  border-color: rgba(200, 118, 0, 0.34);
+}
+
+.update-card.is-major {
+  border-color: rgba(217, 48, 37, 0.36);
+}
+
+.update-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.update-card-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.update-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.update-badge.status-green {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.update-badge.status-amber {
+  background: var(--yellow-soft);
+  color: var(--yellow);
+}
+
+.update-badge.status-red {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.update-badge.status-gray {
+  background: var(--gray-soft);
+  color: var(--gray);
+}
+
+.update-version-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.update-version-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+
+.update-version-box span {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.update-version-box strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-version-box strong.is-pending {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.update-card-note {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.update-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.update-card-time {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* ===== Responsive ===== */
 
 @media (max-width: 980px) {

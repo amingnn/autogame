@@ -8,9 +8,11 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 import requests
 
@@ -21,6 +23,7 @@ from autogame.automation.scheduler import (
 )
 from autogame.automation.wol_sync import check_wol_server_status
 from autogame.config_store import MASKED_SECRET, ConfigStore
+from autogame.desktop.updates import DesktopUpdateService
 
 if TYPE_CHECKING:
     from autogame.desktop.app import DesktopBackend
@@ -213,6 +216,7 @@ class DesktopBridge:
         self._log_session_started_at = datetime.now()
         self._last_agent_config_revision: str = ""
         self.exit_agent_on_close: bool = False
+        self._updates = DesktopUpdateService()
         # 按文件 (mtime_ns, size) 缓存已过滤的组件日志行，避免高频轮询重复全量扫描 7 天日志。
         self._task_log_cache: dict[Path, tuple[int, int, list[tuple[str, str, str]]]] = {}
 
@@ -739,6 +743,47 @@ class DesktopBridge:
                 },
                 "message": message,
             }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def get_updates(self) -> dict[str, object]:
+        """获取双游戏与 MAA 资源更新状态（优先 NAS 中枢，否则单机缓存）。"""
+
+        try:
+            data = self._updates.get_snapshot(self._backend.manager)
+            return {"ok": True, "data": data}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def check_updates(self) -> dict[str, object]:
+        """立即执行更新检查（中枢可达时同步上报并触发 NAS 检查，否则本机直连检查）。"""
+
+        try:
+            data = self._updates.check_now(self._backend.manager)
+            mode_label = "已通过 NAS 中枢完成检查" if data.get("mode") == "hub" else "已完成本机检查"
+            return {"ok": True, "data": data, "message": mode_label}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def ack_update(self, target: str) -> dict[str, object]:
+        """标记指定更新目标已处理。"""
+
+        try:
+            data = self._updates.ack_target(self._backend.manager, target)
+            return {"ok": True, "data": data, "message": "已标记为已更新"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def open_external_url(self, url: str) -> dict[str, object]:
+        """使用系统默认浏览器打开安全的 HTTP/HTTPS 外部链接。"""
+
+        try:
+            clean = str(url or "").strip()
+            parsed = urlparse(clean)
+            if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+                raise ValueError("仅支持打开 http/https 链接")
+            webbrowser.open(clean)
+            return {"ok": True}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 

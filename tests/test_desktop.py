@@ -907,3 +907,105 @@ class DesktopTests(unittest.TestCase):
             finally:
                 assert lease is not None
                 lease.release()
+
+    def test_desktop_updates_local_and_hub_modes_and_open_url(self) -> None:
+        from autogame.desktop.updates import (
+            ARKNIGHTS_VERSION_URL,
+            ENDFIELD_LATEST_URL,
+            DesktopUpdateService,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = self.make_config_file(Path(directory))
+            manager = TaskManager(config)
+            bridge = DesktopBridge(DirectBackend(manager))  # type: ignore[arg-type]
+
+            # 1. 单机直检模式（全 mock，禁止真实公网请求）
+            def fake_get(url: str, _timeout: float) -> dict[str, object]:
+                if url == ARKNIGHTS_VERSION_URL:
+                    return {"clientVersion": "2.8.01", "resVersion": "26-12-23-16-37-55-81331393"}
+                if url == ENDFIELD_LATEST_URL:
+                    return {"version": "1.7.2", "pre_download": {}}
+                if "raw.githubusercontent.com" in url:
+                    raise RuntimeError("HTTP 503")
+                if "cdn.jsdelivr.net" in url:
+                    return {
+                        "activity": {"name": "未许之地·复刻", "time": 1797364800},
+                        "gacha": {"pool": "跨年欢庆·中坚", "time": 1798056000},
+                        "last_updated": "2026-12-23 20:25:03.000",
+                    }
+                raise AssertionError(f"未预期请求：{url}")
+
+            bridge._updates = DesktopUpdateService(
+                http_get_json=fake_get,
+                local_versions_fn=lambda _cfg, allow_adb=True: {
+                    "arknights": "2.8.01",
+                    "endfield": "",
+                    "maa_resource": "2026-12-18 13:01:48.000",
+                    "maa_resource_label": "未许之地·复刻#1216",
+                },
+            )
+            checked = bridge.check_updates()
+            self.assertTrue(checked["ok"])
+            self.assertEqual(checked["data"]["mode"], "local")  # type: ignore[index]
+            maa_card = checked["data"]["targets"]["maa_resource"]  # type: ignore[index]
+            self.assertEqual(maa_card["display_version"], "跨年欢庆·中坚#1224")
+            self.assertEqual(maa_card["local_display_version"], "未许之地·复刻#1216")
+            self.assertTrue(maa_card["has_update"])
+
+            acked = bridge.ack_update("maa_resource")
+            self.assertTrue(acked["ok"])
+            self.assertFalse(acked["data"]["targets"]["maa_resource"]["has_update"])  # type: ignore[index]
+
+            # 2. 中枢模式：拉取快照并合并本机最新探测值
+            manager.config.hub.enabled = True
+            manager.config.hub.url = "http://127.0.0.1:28864"
+
+            class _FakeHubClient:
+                def fetch_updates(self, timeout: float = 5.0) -> dict[str, object]:
+                    return {
+                        "last_checked_at": "2026-12-25T12:00:00+08:00",
+                        "targets": {
+                            "arknights": {"name": "明日方舟", "latest_version": "2.8.01", "local_version": "2.8.01", "status": "ok"},
+                            "endfield": {"name": "明日方舟：终末地", "latest_version": "1.7.2", "local_version": "", "status": "ok"},
+                            "maa_resource": {
+                                "name": "MAA 资源",
+                                "latest_version": "2026-12-23 20:25:03.000",
+                                "display_version": "跨年欢庆·中坚#1224",
+                                "local_version": "2026-12-18 13:01:48.000",
+                                "status": "update_available",
+                                "has_update": True,
+                            },
+                        },
+                        "pending_major_updates": {},
+                    }
+
+                def report_shadow(self, _payload: dict[str, object], timeout: float = 5.0) -> dict[str, object]:
+                    return {"ok": True}
+
+                def close(self) -> None:
+                    return None
+
+            bridge._updates = DesktopUpdateService(
+                hub_client_factory=lambda _u, _t: _FakeHubClient(),  # type: ignore[return-value,arg-type]
+                local_versions_fn=lambda _cfg, allow_adb=True: {
+                    "arknights": "2.8.01",
+                    "endfield": "",
+                    "maa_resource": "2026-12-23 20:25:03.000",
+                    "maa_resource_label": "跨年欢庆·中坚#1224",
+                },
+            )
+            with patch.object(bridge._updates, "_report_shadow_async") as mock_sync:
+                hub_snap = bridge.get_updates()
+                self.assertTrue(hub_snap["ok"])
+                self.assertEqual(hub_snap["data"]["mode"], "hub")  # type: ignore[index]
+                merged_maa = hub_snap["data"]["targets"]["maa_resource"]  # type: ignore[index]
+                self.assertEqual(merged_maa["local_display_version"], "跨年欢庆·中坚#1224")
+                self.assertFalse(merged_maa["has_update"])
+                mock_sync.assert_called_once()
+
+            # 3. open_external_url 安全校验
+            with patch("autogame.desktop.bridge.webbrowser.open") as mock_open:
+                self.assertTrue(bridge.open_external_url("https://github.com/MaaAssistantArknights/MaaResource")["ok"])
+                mock_open.assert_called_once_with("https://github.com/MaaAssistantArknights/MaaResource")
+                self.assertFalse(bridge.open_external_url("javascript:alert(1)")["ok"])
