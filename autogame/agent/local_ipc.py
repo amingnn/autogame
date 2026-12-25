@@ -144,6 +144,12 @@ class LocalIpcClient:
     def reload_config(self) -> dict[str, Any]:
         return self.request("POST", "/ipc/reload-config", {})
 
+    def shutdown(self) -> dict[str, Any]:
+        return self.request("POST", "/ipc/shutdown", {})
+
+    def restart(self) -> dict[str, Any]:
+        return self.request("POST", "/ipc/restart", {})
+
     def update_task_config(
         self,
         task_name: str,

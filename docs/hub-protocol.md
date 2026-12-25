@@ -153,4 +153,5 @@ PC 端将 MAA（`config/gui.new.json`）与 MaaEnd（`config/mxu-MaaEnd.json`）
 ## 5. PC 端 Agent 与桌面端本机协同（Local IPC）
 
 - `main.py --agent` 启动轻量后台常驻进程（无 `pywebview`），写入 `data/agent-ipc.json`（`{ pid, port, token, started_at }`），仅监听 `127.0.0.1:<随机端口>`，使用 `X-Agent-Token` 鉴权。
-- 桌面端启动时自动探测本机存活 Agent：存在时通过本机 IPC 共享状态与操作，关闭桌面窗口不停止后台 Agent 与运行中任务；不存在时按原有独立模式运行。
+- 桌面端启动时默认先通过 `ensure_agent_running()` 静默拉起并附着到唯一后台 Agent；关闭窗口时依据 `system.close_window_action`（`"tray"` 默认保留后台常驻 / `"exit"` 通知退出）处理生命周期。
+- 托盘右键菜单与桌面端设置页均支持重启/退出后台 Agent，对应本机 IPC 接口 `POST /ipc/restart` 与 `POST /ipc/shutdown`（重启在释放 `agent-instance` 文件锁后再拉起新进程）。

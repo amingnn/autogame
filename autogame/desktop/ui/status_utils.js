@@ -262,7 +262,7 @@
     return {
       className: "",
       text: "未运行",
-      tooltip: "当前为桌面独立模式；开启开机静默自启或运行 main.py --agent 后可常驻后台",
+      tooltip: "后台 Agent 当前未运行；可点击右侧「启动」或重启游伴自动拉起",
     };
   }
 

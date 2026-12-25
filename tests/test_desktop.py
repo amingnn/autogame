@@ -811,3 +811,79 @@ class DesktopTests(unittest.TestCase):
                     "句柄缓存复用：二次调用 LoadImageW 次数保持 2",
                 ],
             )
+
+    def test_ensure_agent_running_and_close_window_action_and_bridge_lifecycle(self) -> None:
+        from autogame.desktop.app import _handle_desktop_window_closed, ensure_agent_running
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = self.make_config_file(root)
+
+            # 1. 已存活时不重复拉起
+            with (
+                patch("autogame.desktop.app.LocalAgentClient.probe", return_value={"pid": 111, "running": True}),
+                patch("autogame.desktop.app.launch_agent_process") as mock_launch,
+            ):
+                info = ensure_agent_running(config, timeout=0.5, poll_interval=0.05)
+                self.assertEqual(info["pid"], 111)  # type: ignore[index]
+                mock_launch.assert_not_called()
+
+            # 2. 未存活时静默拉起并轮询等待就绪
+            with (
+                patch("autogame.desktop.app.LocalAgentClient.probe", side_effect=[None, None, {"pid": 222, "running": True}]),
+                patch("autogame.desktop.app.launch_agent_process") as mock_launch,
+            ):
+                info2 = ensure_agent_running(config, timeout=1.0, poll_interval=0.01)
+                self.assertEqual(info2["pid"], 222)  # type: ignore[index]
+                mock_launch.assert_called_once_with(config.paths.root)
+
+            # 3. 关闭窗口策略：默认 tray 不发 shutdown，exit 时发送 /ipc/shutdown
+            backend = DesktopBackend(config)
+            with (
+                patch("autogame.desktop.app.LocalAgentClient.probe", return_value={"pid": 222}),
+                patch("autogame.desktop.app.LocalAgentClient.post_action") as mock_post,
+            ):
+                self.assertFalse(_handle_desktop_window_closed(backend))
+                mock_post.assert_not_called()
+
+            backend.manager.update_system_config({"close_window_action": "exit"})
+            with (
+                patch("autogame.desktop.app.LocalAgentClient.probe", side_effect=[{"pid": 222}, None]),
+                patch("autogame.desktop.app.LocalAgentClient.post_action", return_value={"ok": True}) as mock_post,
+            ):
+                self.assertTrue(_handle_desktop_window_closed(backend, wait_timeout=0.3))
+                mock_post.assert_called_once_with("/ipc/shutdown", {}, timeout=2.0)
+
+            # 4. DesktopBridge start/restart/stop_agent 协调
+            bridge = DesktopBridge(DirectBackend(backend.manager))  # type: ignore[arg-type]
+            with (
+                patch("autogame.desktop.app.ensure_agent_running", return_value={"pid": 333, "running": True}),
+                patch.object(bridge, "get_agent_status", return_value={"ok": True, "data": {"running": True, "pid": 333}}),
+            ):
+                started = bridge.start_agent()
+                self.assertTrue(started["ok"])
+                self.assertEqual(started["data"]["pid"], 333)  # type: ignore[index]
+
+            with (
+                patch("autogame.desktop.bridge.LocalAgentClient.probe", side_effect=[
+                    {"pid": 333, "started_at": "t1"},
+                    None,
+                    {"pid": 444, "started_at": "t2"},
+                ]),
+                patch("autogame.desktop.bridge.LocalAgentClient.post_action", return_value={"ok": True}) as mock_post,
+                patch.object(bridge, "get_agent_status", return_value={"ok": True, "data": {"running": True, "pid": 444}}),
+            ):
+                restarted = bridge.restart_agent(timeout=1.5)
+                self.assertTrue(restarted["ok"])
+                self.assertEqual(restarted["data"]["pid"], 444)  # type: ignore[index]
+                mock_post.assert_called_once_with("/ipc/restart", {}, timeout=2.0)
+
+            with (
+                patch("autogame.desktop.bridge.LocalAgentClient.probe", side_effect=[{"pid": 444}, None]),
+                patch("autogame.desktop.bridge.LocalAgentClient.post_action", return_value={"ok": True}) as mock_post,
+                patch.object(bridge, "get_agent_status", return_value={"ok": True, "data": {"running": False}}),
+            ):
+                stopped = bridge.stop_agent(timeout=1.0)
+                self.assertTrue(stopped["ok"])
+                self.assertFalse(stopped["data"]["running"])  # type: ignore[index]
+                mock_post.assert_called_once_with("/ipc/shutdown", {}, timeout=2.0)

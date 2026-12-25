@@ -44,25 +44,26 @@ _IDI_APPLICATION = 32512
 _ID_OPEN_WINDOW = 1001
 _ID_RUN_ALL = 1002
 _ID_EXIT = 1003
+_ID_RESTART = 1004
 
 
-def launch_desktop_window(project_root: Path) -> None:
-    """以独立进程拉起游伴桌面窗口（避免在 Agent 进程内导入 pywebview）。"""
-
-    main_script = project_root / "main.py"
-    if not main_script.is_file():
-        mlog.warning("未找到桌面启动入口：{}", main_script)
-        return
+def _resolve_pythonw_executable(project_root: Path) -> str:
+    """优先解析虚拟环境下的 pythonw.exe，避免拉起子进程闪黑框。"""
 
     executable = sys.executable
     if sys.platform == "win32":
         venv_pythonw = project_root / ".venv" / "Scripts" / "pythonw.exe"
         if venv_pythonw.is_file():
-            executable = str(venv_pythonw)
-        elif executable.lower().endswith("python.exe"):
+            return str(venv_pythonw)
+        if executable.lower().endswith("python.exe"):
             candidate = Path(executable).with_name("pythonw.exe")
             if candidate.is_file():
-                executable = str(candidate)
+                return str(candidate)
+    return executable
+
+
+def _build_silent_popen_kwargs(project_root: Path) -> dict[str, Any]:
+    """构造静默无控制台闪窗的 subprocess.Popen 参数。"""
 
     popen_kwargs: dict[str, Any] = {
         "cwd": str(project_root),
@@ -82,6 +83,19 @@ def launch_desktop_window(project_root: Path) -> None:
             startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
             startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
             popen_kwargs["startupinfo"] = startupinfo
+    return popen_kwargs
+
+
+def launch_desktop_window(project_root: Path) -> None:
+    """以独立进程拉起游伴桌面窗口（避免在 Agent 进程内导入 pywebview）。"""
+
+    main_script = project_root / "main.py"
+    if not main_script.is_file():
+        mlog.warning("未找到桌面启动入口：{}", main_script)
+        return
+
+    executable = _resolve_pythonw_executable(project_root)
+    popen_kwargs = _build_silent_popen_kwargs(project_root)
     try:
         subprocess.Popen(  # noqa: S603
             [executable, str(main_script)],
@@ -89,6 +103,30 @@ def launch_desktop_window(project_root: Path) -> None:
         )
     except OSError as exc:
         mlog.warning("启动游伴桌面窗口失败：{}", exc)
+
+
+def launch_agent_process(
+    project_root: Path,
+    *,
+    no_tray: bool = False,
+) -> subprocess.Popen[Any] | None:
+    """以独立静默进程拉起后台常驻 Agent。"""
+
+    main_script = project_root / "main.py"
+    if not main_script.is_file():
+        mlog.warning("未找到后台 Agent 启动入口：{}", main_script)
+        return None
+
+    executable = _resolve_pythonw_executable(project_root)
+    popen_kwargs = _build_silent_popen_kwargs(project_root)
+    args = [executable, str(main_script), "--agent"]
+    if no_tray:
+        args.append("--no-tray")
+    try:
+        return subprocess.Popen(args, **popen_kwargs)  # noqa: S603
+    except OSError as exc:
+        mlog.warning("启动后台 Agent 进程失败：{}", exc)
+        return None
 
 
 class AgentTray:
@@ -100,6 +138,7 @@ class AgentTray:
         project_root: Path,
         on_open_window: Callable[[], None] | None = None,
         on_run_all: Callable[[], None] | None = None,
+        on_restart: Callable[[], None] | None = None,
         on_exit: Callable[[], None] | None = None,
         tooltip: str = "AutoGame 游伴后台 Agent",
         enabled: bool = True,
@@ -107,6 +146,7 @@ class AgentTray:
         self._project_root = Path(project_root)
         self._on_open_window = on_open_window or (lambda: launch_desktop_window(self._project_root))
         self._on_run_all = on_run_all
+        self._on_restart = on_restart
         self._on_exit = on_exit
         self._tooltip = tooltip[:127]
         self._enabled = bool(enabled and sys.platform == "win32")
@@ -277,6 +317,7 @@ class AgentTray:
                 user32.AppendMenuW(menu, _MF_STRING, _ID_OPEN_WINDOW, "打开游伴窗口")
                 user32.AppendMenuW(menu, _MF_STRING, _ID_RUN_ALL, "全部运行")
                 user32.AppendMenuW(menu, _MF_SEPARATOR, 0, None)
+                user32.AppendMenuW(menu, _MF_STRING, _ID_RESTART, "重启后台 Agent")
                 user32.AppendMenuW(menu, _MF_STRING, _ID_EXIT, "退出")
                 pt = POINT()
                 user32.GetCursorPos(ctypes.byref(pt))
@@ -309,6 +350,9 @@ class AgentTray:
                     self._invoke_safe(self._on_open_window)
                 elif cmd == _ID_RUN_ALL:
                     self._invoke_safe(self._on_run_all)
+                elif cmd == _ID_RESTART:
+                    self._invoke_safe(self._on_restart)
+                    user32.DestroyWindow(hwnd)
                 elif cmd == _ID_EXIT:
                     self._invoke_safe(self._on_exit)
                     user32.DestroyWindow(hwnd)

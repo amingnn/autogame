@@ -155,6 +155,7 @@ class ConfigStore:
             "stop_processes_after_completion",
             "completion_action",
             "completion_action_delay_seconds",
+            "close_window_action",
             "mute_during_automation",
             "server_chan_enabled",
             "server_chan_key",

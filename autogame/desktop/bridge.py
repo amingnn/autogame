@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -211,6 +212,7 @@ class DesktopBridge:
         self._maximized = False
         self._log_session_started_at = datetime.now()
         self._last_agent_config_revision: str = ""
+        self.exit_agent_on_close: bool = False
         # 按文件 (mtime_ns, size) 缓存已过滤的组件日志行，避免高频轮询重复全量扫描 7 天日志。
         self._task_log_cache: dict[Path, tuple[int, int, list[tuple[str, str, str]]]] = {}
 
@@ -601,6 +603,114 @@ class DesktopBridge:
                     "startup_enabled": startup["enabled"],
                     "startup_message": startup["message"],
                 },
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def start_agent(self) -> dict[str, object]:
+        """拉起本机唯一后台 Agent 并等待 IPC 就绪。"""
+
+        try:
+            from autogame.desktop.app import ensure_agent_running
+
+            config = self._backend.call(lambda: self._backend.manager.config)
+            info = ensure_agent_running(config)
+            self._set_backend_agent_attached(info is not None)
+            status = self.get_agent_status()
+            if info is None:
+                return {
+                    "ok": False,
+                    "error": "等待后台 Agent 启动超时，请检查 logs/ 下日志",
+                    "data": status.get("data"),
+                }
+            return {
+                "ok": True,
+                "data": status.get("data"),
+                "message": "后台 Agent 已启动",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def restart_agent(self, timeout: float = 8.0) -> dict[str, object]:
+        """通过 IPC 重启后台 Agent 并等待新实例就绪；未运行时直接启动。"""
+
+        try:
+            client = self._ipc_client()
+            if client is None:
+                return {"ok": False, "error": "桌面后端尚未初始化"}
+            current = client.probe()
+            if current is None:
+                return self.start_agent()
+
+            old_pid = current.get("pid")
+            old_started_at = str(current.get("started_at") or "")
+            resp = client.post_action("/ipc/restart", {}, timeout=_LOCAL_IPC_STATUS_TIMEOUT)
+            if resp is None or not resp.get("ok"):
+                return {
+                    "ok": False,
+                    "error": str((resp or {}).get("error") or "发送重启指令失败"),
+                }
+
+            deadline = time.monotonic() + max(0.5, float(timeout))
+            new_info: dict[str, Any] | None = None
+            while time.monotonic() < deadline:
+                time.sleep(0.15)
+                candidate = client.probe(timeout=0.6)
+                if candidate is None:
+                    continue
+                if candidate.get("pid") != old_pid or str(candidate.get("started_at") or "") != old_started_at:
+                    new_info = candidate
+                    break
+
+            self._set_backend_agent_attached(new_info is not None)
+            status = self.get_agent_status()
+            if new_info is None:
+                return {
+                    "ok": False,
+                    "error": "后台 Agent 重启超时，请稍后刷新状态",
+                    "data": status.get("data"),
+                }
+            return {
+                "ok": True,
+                "data": status.get("data"),
+                "message": "后台 Agent 已重启",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def stop_agent(self, timeout: float = 4.0) -> dict[str, object]:
+        """停止后台 Agent 并等待 IPC 释放。"""
+
+        try:
+            client = self._ipc_client()
+            if client is None:
+                return {"ok": False, "error": "桌面后端尚未初始化"}
+            current = client.probe()
+            if current is None:
+                self._set_backend_agent_attached(False)
+                status = self.get_agent_status()
+                return {
+                    "ok": True,
+                    "data": status.get("data"),
+                    "message": "后台 Agent 当前未运行",
+                }
+            resp = client.post_action("/ipc/shutdown", {}, timeout=_LOCAL_IPC_STATUS_TIMEOUT)
+            if resp is None or not resp.get("ok"):
+                return {
+                    "ok": False,
+                    "error": str((resp or {}).get("error") or "发送停止指令失败"),
+                }
+            deadline = time.monotonic() + max(0.3, float(timeout))
+            while time.monotonic() < deadline:
+                if client.probe(timeout=0.5) is None:
+                    break
+                time.sleep(0.1)
+            self._set_backend_agent_attached(False)
+            status = self.get_agent_status()
+            return {
+                "ok": True,
+                "data": status.get("data"),
+                "message": "后台 Agent 已停止",
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}

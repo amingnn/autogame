@@ -218,9 +218,9 @@ flowchart TD
 
 ## 8. 桌面层、NAS/本机双调度与本机 IPC 协同
 
-- `desktop/app.py`：`DesktopBackend` 启动时探测本机后台 Agent；独立模式下在后台线程复用 `execute_task_batch()` 与 `build_session_report_sections()` 协调任务，协同模式下关闭窗口不停止后台 Agent；
-- `desktop/bridge.py`：`DesktopBridge` 为页面唯一 Python 接口，内置 `LocalAgentClient`（禁用环境代理劫持），后台 Agent 存活时自动转发状态查询、运行/停止/关进程/取消倒计时及配置重载通知；同时暴露中枢配置保存（`update_hub_config`）、密钥显隐（`get_hub_token`）与后台 Agent 自启管理（`get_agent_status` / `set_agent_startup`）；
-- `desktop/ui/`：`status_utils.js` 封装状态着色、中枢/Agent 状态、双调度模式解析与日志筛选逻辑；`app.js` 采用「概览 / 任务 / 计划 / 设置」四页极简架构，中枢服务与 Agent 自启集中到「设置」页，「计划」页顶部支持 `NAS 中枢调度` 与 `本机计划任务` 切换；
+- `desktop/app.py`：`run_desktop_app()` 启动时自动调用 `ensure_agent_running()` 静默拉起并附着到唯一后台 Agent；关闭窗口时由 `_handle_desktop_window_closed()` 根据 `system.close_window_action`（`tray` 默认常驻托盘 / `exit` 退出后台 Agent）处理生命周期；`DesktopBackend` 保留兼容回退路径（测试与异常降级）；
+- `desktop/bridge.py`：`DesktopBridge` 为页面唯一 Python 接口，内置 `LocalAgentClient`（禁用环境代理劫持），后台 Agent 存活时自动转发状态查询、运行/停止/关进程/取消倒计时及配置重载通知；同时暴露后台 Agent 启停重启（`start_agent` / `restart_agent` / `stop_agent`）、中枢配置保存（`update_hub_config`）、密钥显隐（`get_hub_token`）与开机自启管理（`get_agent_status` / `set_agent_startup`）；
+- `desktop/ui/`：`status_utils.js` 封装状态着色、中枢/Agent 状态、双调度模式解析与日志筛选逻辑；`app.js` 采用「概览 / 任务 / 计划 / 设置」四页极简架构，后台服务（Agent 启停重启、关闭窗口行为、开机自启）与中枢服务集中到「设置」页，「计划」页顶部支持 `NAS 中枢调度` 与 `本机计划任务` 切换，并在 NAS 模式未开启开机自启时显示前置校验提示；
 - `automation/scheduler.py`：实现双调度模式：
   - `nas` 模式（默认）：写入 `config.yaml` 的 `hub` 配置，自动调用 `scripts/register-autogame-task.ps1 -Remove` 移除旧 Windows 本机计划任务防止双重触发（非 Windows 优雅跳过），并同步计划时间与定时完成后电源动作至 NAS 中枢（到点直接发 WOL 并入队执行；提前唤醒分钟仅用于 `local` 模式）；
   - `local` 模式（无中枢兜底）：保留原有 Windows 任务计划程序、`schedule-override.yaml` 配置复写与高级选项逻辑；

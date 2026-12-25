@@ -138,10 +138,21 @@ async function testHubConnectivity(silent = false) {
   }
 }
 
+function renderScheduleStartupWarning() {
+  const warning = document.getElementById("scheduleStartupWarning");
+  if (!warning) return;
+  const scheduleEnabled = Boolean(document.getElementById("scheduleEnabled")?.checked);
+  const startupKnown = typeof latestAgentStatus?.startup_supported === "boolean";
+  const startupMissing = startupKnown && latestAgentStatus.startup_supported && !latestAgentStatus.startup_enabled;
+  const shouldShow = currentScheduleMode === "nas" && scheduleEnabled && startupMissing;
+  warning.classList.toggle("hidden", !shouldShow);
+}
+
 function renderAgentStatus(info) {
   const badge = document.getElementById("agentStatusBadge");
   const text = document.getElementById("agentStatusText");
   const startupInput = document.getElementById("agentStartupEnabled");
+  const toggleBtn = document.getElementById("toggleAgentRunButton");
   const merged = info || latestAgentStatus || currentState?.agent || { running: false };
   const view = formatAgentStatus(merged);
   if (badge && text) {
@@ -150,9 +161,61 @@ function renderAgentStatus(info) {
     text.textContent = view.text;
     badge.dataset.tooltip = view.tooltip;
   }
+  if (toggleBtn) {
+    toggleBtn.textContent = merged.running ? "停止" : "启动";
+  }
   if (startupInput && typeof merged.startup_enabled === "boolean") {
     startupInput.checked = merged.startup_enabled;
   }
+  renderScheduleStartupWarning();
+}
+
+async function restartAgentFromUI() {
+  const button = document.getElementById("restartAgentButton");
+  if (!hasDesktopApi() || button?.disabled) return;
+  if (button) button.disabled = true;
+  try {
+    const result = await callDesktop("restart_agent");
+    if (result.data) {
+      latestAgentStatus = result.data;
+      renderAgentStatus(latestAgentStatus);
+    }
+    showToast(result.message || "后台 Agent 已重启");
+    await refreshStatus();
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function toggleAgentRunFromUI() {
+  const button = document.getElementById("toggleAgentRunButton");
+  if (!hasDesktopApi() || button?.disabled) return;
+  const isRunning = Boolean((latestAgentStatus || currentState?.agent)?.running);
+  if (button) button.disabled = true;
+  try {
+    const result = await callDesktop(isRunning ? "stop_agent" : "start_agent");
+    if (result.data) {
+      latestAgentStatus = result.data;
+      renderAgentStatus(latestAgentStatus);
+    }
+    showToast(result.message || (isRunning ? "后台 Agent 已停止" : "后台 Agent 已启动"));
+    await refreshStatus();
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function renderCloseWindowAction(action) {
+  const normalized = action === "exit" ? "exit" : "tray";
+  document.querySelectorAll("#closeWindowActionSegmented [data-close-window-action]").forEach((button) => {
+    const active = button.dataset.closeWindowAction === normalized;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-checked", String(active));
+  });
 }
 
 async function loadAgentStatus() {
@@ -843,6 +906,7 @@ function renderSystemConfig() {
   }
   document.getElementById("systemDelay").value = system.completion_action_delay_seconds;
   document.getElementById("systemMuteDuringAutomation").checked = system.mute_during_automation;
+  renderCloseWindowAction(system.close_window_action);
   document.getElementById("systemSendKey").placeholder = system.server_chan_key_configured ? "已配置，留空保持原值" : "未配置";
   resetServerKeyField(system.server_chan_key_configured);
 }
@@ -914,6 +978,7 @@ function renderHubConfig() {
 async function saveHubConfig() {
   const editVersion = hubEditVersion;
   if (!hasDesktopApi()) return;
+  const wasEnabled = Boolean(currentState?.hub?.enabled);
   const enabled = Boolean(document.getElementById("hubEnabled")?.checked);
   const url = document.getElementById("hubUrl")?.value.trim() || "";
   const skipOnMajor = Boolean(document.getElementById("hubSkipOnMajorGameUpdate")?.checked);
@@ -931,7 +996,24 @@ async function saveHubConfig() {
   }
   try {
     await callDesktop("update_hub_config", patch);
-    showToast("中枢设置已保存");
+    let toastMessage = "中枢设置已保存";
+    if (!wasEnabled && enabled && latestAgentStatus?.startup_supported && !latestAgentStatus?.startup_enabled) {
+      try {
+        const startupRes = await callDesktop("set_agent_startup", true);
+        if (startupRes.data) {
+          latestAgentStatus = {
+            ...(latestAgentStatus || currentState?.agent || {}),
+            startup_supported: startupRes.data.supported ?? true,
+            startup_installed: Boolean(startupRes.data.installed),
+            startup_enabled: Boolean(startupRes.data.enabled),
+            startup_message: startupRes.data.message || "",
+          };
+          renderAgentStatus(latestAgentStatus);
+        }
+        toastMessage = "中枢已启用，已联动开启开机静默自启";
+      } catch {}
+    }
+    showToast(toastMessage);
     if (editVersion === hubEditVersion) hubDirty = false;
     scheduledTimesCache = null;
     scheduledTimesPromise = null;
@@ -997,7 +1079,14 @@ function setActivePage(page) {
   document.querySelectorAll(".nav-item").forEach((button) => {
     button.classList.toggle("active", button.dataset.page === page);
   });
-  if (page === "schedule") void loadScheduleTimes();
+  if (page === "schedule") {
+    void loadScheduleTimes();
+    if (typeof latestAgentStatus?.startup_supported !== "boolean") {
+      void loadAgentStatus();
+    } else {
+      renderScheduleStartupWarning();
+    }
+  }
   if (page === "config") {
     renderSystemConfig();
     renderHubConfig();
@@ -1269,6 +1358,7 @@ function applyScheduleModeUI(mode) {
   if (nasCard) nasCard.classList.toggle("hidden", normalized !== "nas");
   if (localSection) localSection.classList.toggle("hidden", normalized !== "local");
   renderWolWakePreview();
+  renderScheduleStartupWarning();
 }
 
 function renderWolWakePreview() {
@@ -1844,6 +1934,33 @@ document.getElementById("hubToken").addEventListener("blur", (event) => {
 document.getElementById("agentStartupEnabled").addEventListener("change", (event) => {
   void toggleAgentStartup(event.currentTarget.checked);
 });
+document.getElementById("restartAgentButton").addEventListener("click", () => {
+  void restartAgentFromUI();
+});
+document.getElementById("toggleAgentRunButton").addEventListener("click", () => {
+  void toggleAgentRunFromUI();
+});
+document.getElementById("enableAgentStartupInlineBtn").addEventListener("click", () => {
+  void toggleAgentStartup(true);
+});
+document.querySelectorAll("#closeWindowActionSegmented [data-close-window-action]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    const nextAction = button.dataset.closeWindowAction === "exit" ? "exit" : "tray";
+    renderCloseWindowAction(nextAction);
+    if (!hasDesktopApi()) return;
+    try {
+      await callDesktop("update_system_config", {
+        close_window_action: nextAction,
+        config_revision: currentState?.config_revision,
+      });
+      showToast(nextAction === "exit" ? "关闭窗口时将退出后台 Agent" : "关闭窗口时将保留后台常驻托盘");
+      await refreshStatus();
+    } catch (error) {
+      showToast(error.message, true);
+      await refreshStatus();
+    }
+  });
+});
 document.getElementById("configPage").addEventListener("input", (event) => {
   if (!event.target.matches("input, select")) return;
   if (event.target.closest('[data-settings-scope="agent"]')) return;
@@ -1922,6 +2039,9 @@ document.getElementById("schedulePage").addEventListener("input", (event) => {
 document.getElementById("schedulePage").addEventListener("change", (event) => {
   if (event.target.matches("#scheduleTimes input, #scheduleLeadMinutes")) {
     renderWolWakePreview();
+  }
+  if (event.target.id === "scheduleEnabled") {
+    renderScheduleStartupWarning();
   }
   if (event.target.matches("input, select, textarea")) {
     scheduleDirty = true;

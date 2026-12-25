@@ -18,7 +18,7 @@ from autogame.agent.client import HubClient, HubClientError, resolve_hub_setting
 from autogame.agent.config_sync import ConfigSyncManager
 from autogame.agent.local_ipc import LocalIpcServer, default_ipc_file
 from autogame.agent.screenshot import capture_desktop_screenshot
-from autogame.agent.tray import AgentTray
+from autogame.agent.tray import AgentTray, launch_agent_process
 from autogame.automation.runner import filter_targets_for_major_updates
 from autogame.automation.wol_sync import detect_local_wol_network
 from autogame.batch_executor import execute_task_batch
@@ -230,6 +230,7 @@ class AgentRunner:
 
         self._ipc_server: LocalIpcServer | None = None
         self._tray: AgentTray | None = None
+        self._restart_on_exit = False
 
     @property
     def batch_running(self) -> bool:
@@ -286,6 +287,12 @@ class AgentRunner:
             self._loop.call_soon_threadsafe(self._stop_event.set)
             if self._heartbeat_wake is not None:
                 self._loop.call_soon_threadsafe(self._heartbeat_wake.set)
+
+    def request_restart(self) -> None:
+        """线程安全地请求 Agent 优雅退出并在释放锁后重新拉起自身。"""
+
+        self._restart_on_exit = True
+        self.request_stop()
 
     def _wake_heartbeat(self) -> None:
         if self._loop is not None and self._heartbeat_wake is not None:
@@ -471,6 +478,7 @@ class AgentRunner:
             self._tray = AgentTray(
                 project_root=self.config.paths.root,
                 on_run_all=self._tray_run_all,
+                on_restart=self.request_restart,
                 on_exit=self.request_stop,
                 enabled=True,
             )
@@ -528,6 +536,12 @@ class AgentRunner:
                 self._ipc_server = None
             agent_lease.release()
             mlog.info("AutoGame 轻量后台 Agent 已停止")
+            if self._restart_on_exit:
+                mlog.info("正在重新拉起 AutoGame 后台 Agent")
+                launch_agent_process(
+                    self.config.paths.root,
+                    no_tray=not self._enable_tray,
+                )
 
     def _install_signal_handlers(self) -> None:
         if self._loop is None:
@@ -1447,6 +1461,15 @@ class AgentRunner:
                 }
             if method == "POST" and path == "/ipc/cancel-power":
                 return await self.cancel_power_command()
+            if method == "POST" and path == "/ipc/shutdown":
+                if self._loop is not None:
+                    self._loop.call_later(0.05, self.request_stop)
+                return {"ok": True, "message": "后台 Agent 正在退出"}
+            if method == "POST" and path == "/ipc/restart":
+                self._restart_on_exit = True
+                if self._loop is not None:
+                    self._loop.call_later(0.05, self.request_stop)
+                return {"ok": True, "message": "后台 Agent 正在重启"}
             if method == "POST" and path == "/ipc/reload-config":
                 self.manager.reload_config()
                 self.config = self.manager.config

@@ -216,6 +216,10 @@
                       <option value="shutdown">关机</option>
                     </select>
                   </div>
+                  <div class="schedule-startup-warning hidden" id="scheduleStartupWarning" role="alert">
+                    <span>未开启开机静默自启，关机唤醒后无法自动执行</span>
+                    <button class="secondary-button compact-button" id="enableAgentStartupInlineBtn" type="button">一键开启</button>
+                  </div>
                 </section>
 
                 <div class="schedule-local-section hidden" id="scheduleLocalSection">
@@ -326,6 +330,43 @@
                   </div>
                 </section>
 
+                <section class="form-group-card" id="agentSettingsCard" data-settings-scope="agent">
+                  <div class="group-card-head agent-card-head">
+                    <div class="hub-card-title-wrap">
+                      <h3 class="group-card-title">后台服务（Agent）</h3>
+                      <span class="wol-conn-badge" id="agentStatusBadge"><i class="status-dot" aria-hidden="true"></i><span id="agentStatusText">未运行</span></span>
+                    </div>
+                    <div class="agent-card-actions">
+                      <button class="secondary-button compact-button" id="restartAgentButton" type="button">重启</button>
+                      <button class="secondary-button compact-button" id="toggleAgentRunButton" type="button">启动</button>
+                    </div>
+                  </div>
+                  <div class="setting-inline-row">
+                    <span class="agent-status-label field-label-with-help">
+                      <span>关闭窗口时</span>
+                      <span class="field-help" tabindex="0" data-tooltip="最小化到托盘：关闭窗口后后台 Agent 继续常驻，支持托盘与手机端控制。&#10;退出后台：关闭窗口时一并退出后台 Agent。" aria-label="关闭窗口行为说明">?</span>
+                    </span>
+                    <div class="segmented-tabs" id="closeWindowActionSegmented" role="radiogroup" aria-label="关闭窗口行为">
+                      <button class="segmented-tab active" type="button" role="radio" aria-checked="true" data-close-window-action="tray">最小化到托盘</button>
+                      <button class="segmented-tab" type="button" role="radio" aria-checked="false" data-close-window-action="exit">退出后台</button>
+                    </div>
+                  </div>
+                  <div class="agent-status-row">
+                    <div class="agent-status-info">
+                      <span class="agent-status-label field-label-with-help">
+                        <span>开机静默自启</span>
+                        <span class="field-help" tabindex="0" data-tooltip="登录 Windows 时静默启动后台常驻 Agent；NAS 中枢定时唤醒依赖此项保持在线接单" aria-label="开机静默自启说明">?</span>
+                      </span>
+                    </div>
+                    <div class="agent-startup-control">
+                      <label class="switch-field">
+                        <input id="agentStartupEnabled" type="checkbox" />
+                        <span>已启用</span>
+                      </label>
+                    </div>
+                  </div>
+                </section>
+
                 <section class="form-group-card" id="hubSettingsCard" data-settings-scope="hub">
                   <div class="group-card-head hub-card-head">
                     <div class="hub-card-title-wrap">
@@ -371,20 +412,6 @@
                         <input id="hubSkipOnMajorGameUpdate" type="checkbox" />
                         <span>游戏大版本更新时跳过对应任务</span>
                       </label>
-                    </div>
-                  </div>
-
-                  <div class="agent-status-row" data-settings-scope="agent">
-                    <div class="agent-status-info">
-                      <span class="agent-status-label">后台常驻 Agent</span>
-                      <span class="wol-conn-badge" id="agentStatusBadge"><i class="status-dot" aria-hidden="true"></i><span id="agentStatusText">未运行</span></span>
-                    </div>
-                    <div class="agent-startup-control">
-                      <label class="switch-field">
-                        <input id="agentStartupEnabled" type="checkbox" />
-                        <span>开机静默自启</span>
-                      </label>
-                      <span class="field-help" tabindex="0" data-tooltip="登录 Windows 时静默启动后台常驻 Agent；关闭桌面窗口不影响后台任务与远程控制" aria-label="开机静默自启说明">?</span>
                     </div>
                   </div>
                 </section>

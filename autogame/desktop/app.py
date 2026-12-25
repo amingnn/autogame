@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from ctypes import wintypes
 
+from autogame.agent.tray import launch_agent_process
 from autogame.automation.wol_sync import notify_wol_event_safely
 from autogame.batch_executor import execute_task_batch
 from autogame.config import Config
@@ -690,8 +691,60 @@ class DesktopBackend:
             if not self._agent_attached or self.manager.active_task_names:
                 await self.manager.shutdown()
 
+def ensure_agent_running(
+    config: Config,
+    *,
+    timeout: float = 8.0,
+    poll_interval: float = 0.15,
+) -> dict[str, Any] | None:
+    """确保本机唯一后台 Agent 存活；未运行时静默拉起并等待 IPC 就绪。"""
+
+    client = LocalAgentClient(config.paths.agent_ipc_file)
+    info = client.probe()
+    if info is not None:
+        return info
+
+    launch_agent_process(config.paths.root)
+    deadline = time.monotonic() + max(0.2, float(timeout))
+    interval = max(0.05, float(poll_interval))
+    while time.monotonic() < deadline:
+        time.sleep(interval)
+        info = client.probe(timeout=0.6)
+        if info is not None:
+            return info
+    mlog.warning("等待后台 Agent IPC 就绪超时（{:.1f}s），桌面端暂以降级模式运行", timeout)
+    return None
+
+
+def _handle_desktop_window_closed(
+    backend: DesktopBackend,
+    *,
+    force_exit_agent: bool = False,
+    wait_timeout: float = 2.0,
+) -> bool:
+    """按配置决定关闭桌面窗口时保留后台 Agent 常驻托盘还是通知其退出。"""
+
+    action = str(getattr(backend.manager.config.system, "close_window_action", "tray") or "tray")
+    should_exit = bool(force_exit_agent) or action == "exit"
+    if not should_exit:
+        return False
+
+    client = LocalAgentClient(backend.manager.config.paths.agent_ipc_file)
+    if client.probe() is None:
+        return False
+    client.post_action("/ipc/shutdown", {}, timeout=2.0)
+    deadline = time.monotonic() + max(0.1, float(wait_timeout))
+    while time.monotonic() < deadline:
+        if client.probe(timeout=0.3) is None:
+            break
+        time.sleep(0.08)
+    backend.set_agent_attached(False)
+    mlog.info("桌面窗口已关闭，已按设置退出后台 Agent")
+    return True
+
+
 def run_desktop_app(config: Config) -> None:
-    """启动桌面窗口；独立模式下关闭窗口后停止任务管理器，协同模式下保持后台 Agent 运行。"""
+    """启动桌面窗口并优先附着到唯一后台 Agent；关闭窗口行为由 close_window_action 决定。"""
 
     _set_windows_app_user_model_id("YouBan.Desktop")
     try:
@@ -701,6 +754,7 @@ def run_desktop_app(config: Config) -> None:
             "缺少桌面依赖，请执行 uv sync"
         ) from exc
 
+    ensure_agent_running(config)
     backend = DesktopBackend(config)
     bridge = DesktopBridge(backend)
     page = Path(__file__).resolve().parent / "ui" / "index.html"
@@ -724,8 +778,12 @@ def run_desktop_app(config: Config) -> None:
         window.events.loaded += lambda: _apply_windows_window_icon("游伴", icon_path, window=window)
         webview.start(debug=False)
     finally:
-        if backend.agent_attached or backend.is_agent_alive():
+        exited_agent = _handle_desktop_window_closed(
+            backend,
+            force_exit_agent=bridge.exit_agent_on_close,
+        )
+        if not exited_agent and (backend.agent_attached or backend.is_agent_alive()):
             mlog.info("桌面窗口已关闭，后台 Agent 与运行中任务保持运行")
-        else:
+        elif not exited_agent:
             mlog.info("桌面窗口已关闭，正在停止任务管理器")
         backend.stop()

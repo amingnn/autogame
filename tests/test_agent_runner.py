@@ -25,7 +25,7 @@ from autogame.agent.config_sync import ConfigSyncManager
 from autogame.agent.local_ipc import default_ipc_file, probe_local_agent
 from autogame.agent.runner import AgentRunner
 from autogame.agent.screenshot import capture_desktop_screenshot
-from autogame.agent.tray import AgentTray, launch_desktop_window
+from autogame.agent.tray import AgentTray, launch_agent_process, launch_desktop_window
 from autogame.config import AppPaths, Config, SystemConfig, TaskConfig
 
 
@@ -788,6 +788,94 @@ class AgentRunnerTests(unittest.TestCase):
                 self.assertEqual(len(completed_defer_acks), 1)
         finally:
             hub.stop()
+
+    def test_ipc_shutdown_and_restart_releases_lock_before_spawning(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg_path = root / "config.yaml"
+            cfg_path.write_text(
+                "system:\n  completion_action: none\n  mute_during_automation: false\nhub:\n  enabled: false\n",
+                encoding="utf-8",
+            )
+            config = Config.load(cfg_path)
+            events: list[str] = []
+
+            from autogame.runtime.execution_lock import ExecutionLock
+
+            def _fake_spawn(project_root: Path, *, no_tray: bool = False) -> None:
+                # 验证在调用 launch_agent_process 时 agent-instance 文件锁已释放
+                lease = ExecutionLock(config.paths.lock_dir).acquire("agent-instance")
+                self.assertIsNotNone(lease, "重启拉起新进程前必须先释放 agent-instance 锁")
+                if lease is not None:
+                    lease.release()
+                events.append(f"spawn:{project_root.name}:no_tray={no_tray}")
+
+            async def _run_restart_and_shutdown() -> None:
+                # 1. 验证 /ipc/restart
+                runner_restart = AgentRunner(config, enable_tray=False, enable_ipc=True)
+                with patch("autogame.agent.runner.launch_agent_process", side_effect=_fake_spawn):
+                    task = asyncio.create_task(runner_restart.run())
+                    ipc_file = default_ipc_file(config.paths.data_dir)
+                    for _ in range(50):
+                        if ipc_file.is_file():
+                            break
+                        await asyncio.sleep(0.05)
+                    client = await asyncio.to_thread(probe_local_agent, ipc_file)
+                    self.assertIsNotNone(client)
+                    assert client is not None
+                    try:
+                        res = await asyncio.to_thread(client.restart)
+                        self.assertTrue(res["ok"])
+                        await asyncio.wait_for(task, timeout=5.0)
+                    finally:
+                        client.close()
+
+                # 2. 验证 /ipc/shutdown（不拉起新进程）
+                runner_stop = AgentRunner(config, enable_tray=False, enable_ipc=True)
+                with patch("autogame.agent.runner.launch_agent_process", side_effect=_fake_spawn):
+                    task2 = asyncio.create_task(runner_stop.run())
+                    ipc_file = default_ipc_file(config.paths.data_dir)
+                    for _ in range(50):
+                        if ipc_file.is_file():
+                            break
+                        await asyncio.sleep(0.05)
+                    client2 = await asyncio.to_thread(probe_local_agent, ipc_file)
+                    self.assertIsNotNone(client2)
+                    assert client2 is not None
+                    try:
+                        res2 = await asyncio.to_thread(client2.shutdown)
+                        self.assertTrue(res2["ok"])
+                        await asyncio.wait_for(task2, timeout=5.0)
+                    finally:
+                        client2.close()
+
+            asyncio.run(_run_restart_and_shutdown())
+            self.assertEqual(events, [f"spawn:{root.name}:no_tray=True"])
+
+        # 3. 验证 launch_agent_process Windows 静默参数
+        import autogame.agent.tray as tray_mod
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "main.py").write_text("# stub\n", encoding="utf-8")
+            venv_pythonw = root / ".venv" / "Scripts" / "pythonw.exe"
+            venv_pythonw.parent.mkdir(parents=True)
+            venv_pythonw.write_bytes(b"stub")
+            captured: dict[str, Any] = {}
+
+            def _fake_popen(args: list[str], **kwargs: Any) -> None:
+                captured["args"] = args
+                captured["kwargs"] = kwargs
+
+            with (
+                patch.object(tray_mod.sys, "platform", "win32"),
+                patch.object(tray_mod.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True),
+                patch.object(tray_mod.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, create=True),
+                patch.object(tray_mod.subprocess, "Popen", side_effect=_fake_popen),
+            ):
+                launch_agent_process(root, no_tray=False)
+            self.assertEqual(captured["args"], [str(venv_pythonw), str(root / "main.py"), "--agent"])
+            self.assertEqual(captured["kwargs"]["creationflags"], 0x08000200)
 
 
 if __name__ == "__main__":

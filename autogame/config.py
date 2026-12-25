@@ -79,6 +79,7 @@ class SystemConfig(BaseModel):
     stop_processes_after_completion: bool = True
     completion_action: Literal["shutdown", "sleep", "none", "hibernate"] = "sleep"
     completion_action_delay_seconds: int = Field(default=60, ge=0, le=86400)
+    close_window_action: Literal["tray", "exit"] = "tray"
     mute_during_automation: bool = True
     server_chan_enabled: bool = True
     server_chan_key: SecretStr = Field(default_factory=lambda: SecretStr(""))

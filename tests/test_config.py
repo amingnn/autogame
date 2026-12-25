@@ -333,3 +333,15 @@ class ConfigTests(unittest.TestCase):
         loaded = Config.load(example_path)
         self.assertEqual(loaded.hub.schedule_mode, "nas")
         self.assertEqual(loaded.hub.lead_minutes, 5)
+
+    def test_close_window_action_defaults_to_tray_and_validates(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.yaml"
+            path.write_text("system:\n  log_level: INFO\n", encoding="utf-8")
+            store = ConfigStore(path)
+            self.assertEqual(store.load().system.close_window_action, "tray")
+            updated = store.update_system({"close_window_action": "exit"})
+            self.assertEqual(updated.system.close_window_action, "exit")
+            self.assertEqual(Config.load(path).system.close_window_action, "exit")
+            with self.assertRaises(Exception):
+                store.update_system({"close_window_action": "invalid"})
