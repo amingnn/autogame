@@ -155,6 +155,34 @@ def _is_resource_outdated(local_ver: str, latest_ver: str, default_tz: tzinfo | 
     return _versions_differ(local_clean, latest_clean)
 
 
+def _is_maa_resource_outdated(
+    local_ver: str,
+    latest_ver: str,
+    local_label: str = "",
+    latest_label: str = "",
+    default_tz: tzinfo | None = None,
+) -> bool:
+    """比较 MAA 资源版本：若双方可读标签相同（如同为 跨年欢庆·中坚#1224），忽略单纯的时间戳变化。"""
+
+    ll = str(local_label or "").strip()
+    rl = str(latest_label or "").strip()
+    if ll and rl:
+        return ll != rl
+    return _is_resource_outdated(local_ver, latest_ver, default_tz)
+
+
+def _is_maa_resource_acked(card: dict[str, Any], latest_ver: str, latest_label: str) -> bool:
+    """判断当前远端 MAA 资源是否已被用户确认过（兼容版本号与可读标签）。"""
+
+    acked_ver = str(card.get("acked_version") or "").strip()
+    acked_label = str(card.get("acked_display_version") or "").strip()
+    if latest_ver and acked_ver == latest_ver:
+        return True
+    if latest_label and acked_label == latest_label:
+        return True
+    return False
+
+
 def _parse_unix_timestamp(raw: Any) -> float | None:
     """解析秒级或毫秒级 Unix 时间戳为秒数；无效或非正数返回 None。"""
 
@@ -338,6 +366,7 @@ def _default_radar_state() -> dict[str, Any]:
                 "local_version": "",
                 "local_display_version": "",
                 "acked_version": "",
+                "acked_display_version": "",
                 "has_update": False,
                 "major_pending": False,
                 "status": "unknown",
@@ -607,10 +636,14 @@ class UpdateRadar:
 
             eff_local = str(maa_card.get("local_version") or "").strip()
             eff_latest = str(maa_card.get("latest_version") or "").strip()
+            eff_local_label = str(maa_card.get("local_display_version") or "").strip()
+            eff_latest_label = str(maa_card.get("display_version") or "").strip()
             if eff_local and eff_latest:
-                acked_res = str(maa_card.get("acked_version") or "").strip()
-                outdated = _is_resource_outdated(eff_local, eff_latest, now.tzinfo)
-                new_has = bool(outdated and acked_res != eff_latest)
+                outdated = _is_maa_resource_outdated(
+                    eff_local, eff_latest, eff_local_label, eff_latest_label, now.tzinfo
+                )
+                acked = _is_maa_resource_acked(maa_card, eff_latest, eff_latest_label)
+                new_has = bool(outdated and not acked)
                 if maa_card.get("has_update") != new_has:
                     maa_card["has_update"] = new_has
                     changed = True
@@ -732,6 +765,10 @@ class UpdateRadar:
                 latest = str(card.get("latest_version") or "").strip()
                 if latest:
                     card["acked_version"] = latest
+                if clean_target == "maa_resource":
+                    latest_label = str(card.get("display_version") or "").strip()
+                    if latest_label:
+                        card["acked_display_version"] = latest_label
                 card["major_pending"] = False
                 card["has_update"] = False
                 if card.get("status") in {"major_update", "update_available", "hot_update"}:
@@ -1158,8 +1195,9 @@ class UpdateRadar:
         with self._lock:
             card = self._state["targets"]["maa_resource"]
             prev_ver = str(card.get("latest_version") or "")
+            prev_display_ver = str(card.get("display_version") or "").strip()
             local_ver = str(card.get("local_version") or "")
-            acked_ver = str(card.get("acked_version") or "")
+            local_display_ver = str(card.get("local_display_version") or "").strip()
             card["source"] = source_label
             card["latest_version"] = parsed_version
             card["display_version"] = parsed_display_version
@@ -1167,28 +1205,50 @@ class UpdateRadar:
             card["summary"] = parsed_summary
             card["url"] = parsed_url
             card["error"] = ""
-            outdated = _is_resource_outdated(local_ver, parsed_version, now_tz)
-            has_update = bool(outdated and acked_ver != parsed_version)
+            outdated = _is_maa_resource_outdated(
+                local_ver, parsed_version, local_display_ver, parsed_display_version, now_tz
+            )
+            acked = _is_maa_resource_acked(card, parsed_version, parsed_display_version)
+            has_update = bool(outdated and not acked)
             card["has_update"] = has_update
             if not card.get("major_pending"):
                 card["status"] = "update_available" if has_update else "ok"
 
-            if prev_ver and parsed_version != prev_ver:
+            should_notify = False
+            dedup_key = ""
+            if parsed_display_version:
+                # 若存在可读版本标签（如 跨年欢庆·中坚#1224），仅在标签真实变化且与本地不同时推送
+                if (
+                    prev_ver
+                    and parsed_display_version != prev_display_ver
+                    and parsed_display_version != local_display_ver
+                ):
+                    should_notify = True
+                    dedup_key = f"maa_resource:label:{parsed_display_version}"
+            elif prev_ver and parsed_version != prev_ver:
+                should_notify = True
                 dedup_key = f"maa_resource:version:{parsed_version}"
-                if self._record_notified_key_locked(dedup_key):
-                    title_ver = parsed_display_version or parsed_version
-                    local_display = str(card.get("local_display_version") or "") or local_ver or "未上报"
-                    notify_args = {
-                        "category": "资源更新",
-                        "title": f"MAA 资源更新（{title_ver}）",
-                        "lines": [
-                            f"来源：{source_label}",
-                            f"最新版本：{parsed_display_version}（{parsed_version}）" if parsed_display_version else f"最新版本：{parsed_version}",
-                            f"PC 本地：{local_display}",
-                            f"摘要：{parsed_summary}",
-                        ],
+
+            if should_notify and self._record_notified_key_locked(dedup_key):
+                title_ver = parsed_display_version or parsed_version
+                local_display = local_display_ver or local_ver or "未上报"
+                notify_args = {
+                    "category": "资源更新",
+                    "title": f"MAA 资源更新（{title_ver}）",
+                    "lines": [
+                        f"来源：{source_label}",
+                        f"最新版本：{parsed_display_version}（{parsed_version}）" if parsed_display_version else f"最新版本：{parsed_version}",
+                        f"PC 本地：{local_display}",
+                        f"摘要：{parsed_summary}",
+                    ],
+                }
+                events.append(
+                    {
+                        "target": "maa_resource",
+                        "kind": "resource_update",
+                        "version": parsed_display_version or parsed_version,
                     }
-                    events.append({"target": "maa_resource", "kind": "resource_update", "version": parsed_version})
+                )
             self._write_locked(self._state)
 
         if notify_args:

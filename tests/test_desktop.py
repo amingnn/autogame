@@ -957,6 +957,22 @@ class DesktopTests(unittest.TestCase):
             self.assertTrue(acked["ok"])
             self.assertFalse(acked["data"]["targets"]["maa_resource"]["has_update"])  # type: ignore[index]
 
+            # 1b. 同标签不同时间戳时不误标为有新版本
+            bridge._updates = DesktopUpdateService(
+                http_get_json=fake_get,
+                local_versions_fn=lambda _cfg, allow_adb=True: {
+                    "arknights": "2.8.01",
+                    "endfield": "",
+                    "maa_resource": "2026-12-23 20:00:00.000",
+                    "maa_resource_label": "跨年欢庆·中坚#1224",
+                },
+            )
+            same_label = bridge.check_updates()
+            self.assertTrue(same_label["ok"])
+            same_card = same_label["data"]["targets"]["maa_resource"]  # type: ignore[index]
+            self.assertFalse(same_card["has_update"])
+            self.assertEqual(same_card["status"], "ok")
+
             # 2. 中枢模式：拉取快照并合并本机最新探测值
             manager.config.hub.enabled = True
             manager.config.hub.url = "http://127.0.0.1:28864"

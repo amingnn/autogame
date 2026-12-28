@@ -41,6 +41,9 @@ _HOST_PORT_PATTERN = re.compile(r"^([A-Za-z0-9._-]+):(\d{1,5})$")
 _ENDFIELD_EXE_PATH_PATTERN = re.compile(
     r"([A-Za-z]:[\\/][^\"'\r\n]*?Endfield\.exe)", re.IGNORECASE
 )
+_LAUNCHER_EXE_PATH_PATTERN = re.compile(
+    r"([A-Za-z]:[\\/][^\"'\r\n]*?(?:Launcher|HGLauncher|Games)\.exe)", re.IGNORECASE
+)
 _BEIJING_TZ = timezone(timedelta(hours=8))
 
 
@@ -537,23 +540,57 @@ def _probe_endfield_registry() -> tuple[list[Path], str]:
     return dirs, reg_version
 
 
-def _extract_paths_from_maaend_config(maaend_script_path: str | Path | None) -> list[Path]:
+def _expand_launcher_game_dirs(launcher_dir: Path) -> list[Path]:
+    """从启动器目录展开可能的终末地游戏安装目录（兼容 games/EndField Game 等结构）。"""
+
+    expanded: list[Path] = []
+    if not launcher_dir.is_dir():
+        return expanded
+    for rel in (
+        Path("games") / "EndField Game",
+        Path("games") / "Arknights Endfield",
+        Path("games") / "Endfield",
+    ):
+        candidate = launcher_dir / rel
+        if candidate.is_dir():
+            expanded.append(candidate)
+    games_root = launcher_dir / "games"
+    if games_root.is_dir():
+        try:
+            for child in games_root.iterdir():
+                if not child.is_dir():
+                    continue
+                if child in expanded:
+                    continue
+                if (child / "Endfield.exe").is_file() or (child / "Endfield_Data").is_dir():
+                    expanded.append(child)
+        except OSError:
+            pass
+    return expanded
+
+
+def _extract_paths_from_maaend_config(
+    maaend_script_path: str | Path | None,
+) -> tuple[list[Path], list[Path]]:
     config_path = resolve_maaend_config_path(maaend_script_path)
     if config_path is None or not config_path.is_file():
-        return []
+        return [], []
     try:
         data = load_jsonc_file(config_path)
     except (OSError, ValueError):
-        return []
+        return [], []
     if not isinstance(data, dict):
-        return []
+        return [], []
 
-    found: list[Path] = []
+    game_dirs: list[Path] = []
+    launcher_dirs: list[Path] = []
 
     def walk(node: Any) -> None:
         if isinstance(node, str):
             for match in _ENDFIELD_EXE_PATH_PATTERN.finditer(node):
-                found.append(Path(match.group(1)).parent)
+                game_dirs.append(Path(match.group(1)).parent)
+            for match in _LAUNCHER_EXE_PATH_PATTERN.finditer(node):
+                launcher_dirs.append(Path(match.group(1)).parent)
         elif isinstance(node, list):
             for item in node:
                 walk(item)
@@ -566,7 +603,51 @@ def _extract_paths_from_maaend_config(maaend_script_path: str | Path | None) -> 
     instances = data.get("instances")
     if isinstance(instances, list):
         walk(instances)
-    return found
+    return game_dirs, launcher_dirs
+
+
+def _extract_endfield_version_in_launcher_dir(launcher_dir: Path) -> tuple[str, str]:
+    """在启动器目录及其 1~2 级配置目录只读查找终末地版本（禁止误读启动器自身 version）。"""
+
+    if not launcher_dir.is_dir():
+        return "", ""
+    scan_dirs = [launcher_dir]
+    for sub_name in ("config", "data", "Data", "Config", "meta"):
+        sub = launcher_dir / sub_name
+        if sub.is_dir():
+            scan_dirs.append(sub)
+    scanned = 0
+    for scan_dir in scan_dirs:
+        try:
+            entries = sorted(scan_dir.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for file_path in entries:
+            if scanned >= 40:
+                return "", ""
+            if not file_path.is_file():
+                continue
+            suffix = file_path.suffix.lower()
+            if suffix not in {".ini", ".json", ".meta"}:
+                continue
+            scanned += 1
+            try:
+                if file_path.stat().st_size > _MAX_CONFIG_FILE_BYTES:
+                    continue
+            except OSError:
+                continue
+            ver = (
+                _extract_version_from_json_file(file_path, allow_generic_version=False)
+                if suffix == ".json"
+                else _extract_version_from_ini(file_path, allow_generic_version=False)
+            )
+            if ver and not _is_unity_engine_version(ver):
+                try:
+                    rel = file_path.relative_to(launcher_dir).as_posix()
+                except ValueError:
+                    rel = file_path.name
+                return ver, f"launcher:{rel}"
+    return "", ""
 
 
 def _collect_launcher_appdata_versions() -> list[tuple[Path, str]]:
@@ -575,13 +656,13 @@ def _collect_launcher_appdata_versions() -> list[tuple[Path, str]]:
         base_str = os.environ.get(env_key, "").strip()
         if not base_str:
             continue
-        for vendor in ("Hypergryph", "GRYPHLINK"):
+        for vendor in ("Hypergryph", "Hypergryph Launcher", "GRYPHLINK"):
             vendor_dir = Path(base_str) / vendor
             if not vendor_dir.is_dir():
                 continue
             for suffix in ("*.json", "*.ini", "*.meta"):
                 try:
-                    files = list(vendor_dir.rglob(suffix))[:25]
+                    files = list(vendor_dir.rglob(suffix))[:30]
                 except OSError:
                     continue
                 for file_path in files:
@@ -590,14 +671,25 @@ def _collect_launcher_appdata_versions() -> list[tuple[Path, str]]:
                             continue
                     except OSError:
                         continue
+                    path_lower = str(file_path).lower()
+                    is_endfield_file = any(kw in path_lower for kw in ("endfield", "6ll0kjuqhbvz33wk"))
+                    if not is_endfield_file:
+                        try:
+                            text_lower = file_path.read_text(encoding="utf-8-sig", errors="replace").lower()
+                        except OSError:
+                            continue
+                        if not any(kw in text_lower for kw in ("endfield", "6ll0kjuqhbvz33wk")):
+                            continue
                     ver = (
-                        _extract_version_from_json_file(file_path)
+                        _extract_version_from_json_file(
+                            file_path, allow_generic_version=is_endfield_file
+                        )
                         if file_path.suffix.lower() == ".json"
-                        else _extract_version_from_ini(file_path)
+                        else _extract_version_from_ini(
+                            file_path, allow_generic_version=is_endfield_file
+                        )
                     )
-                    if ver and not _is_unity_engine_version(ver) and any(
-                        kw in str(file_path).lower() for kw in ("endfield", "6ll0kjuqhbvz33wk")
-                    ):
+                    if ver and not _is_unity_engine_version(ver):
                         results.append((file_path.parent, ver))
     return results
 
@@ -653,10 +745,14 @@ def _extract_endfield_version_in_dir(install_dir: Path) -> tuple[str, str]:
     for rel in (
         Path("U8Data") / "config" / "Launcher.meta",
         Path("version.json"),
+        Path("config.json"),
+        Path("game_config.json"),
         Path("Endfield_Data") / "StreamingAssets" / "version.json",
         Path("Endfield_Data") / "StreamingAssets" / "Version.json",
         Path("Endfield_Data") / "StreamingAssets" / "version_info.json",
         Path("Endfield_Data") / "StreamingAssets" / "config.json",
+        Path("Endfield_Data") / "Persistent" / "version.json",
+        Path("Endfield_Data") / "Persistent" / "local_version.json",
     ):
         candidate = install_dir / rel
         if rel.suffix.lower() == ".meta":
@@ -723,6 +819,8 @@ def detect_endfield_local_version(
 
     candidates: list[Path] = []
     seen_dirs: set[str] = set()
+    launcher_candidates: list[Path] = []
+    seen_launchers: set[str] = set()
 
     def push_dir(path: Path) -> None:
         raw = str(path).strip()
@@ -733,6 +831,18 @@ def detect_endfield_local_version(
             return
         seen_dirs.add(key)
         candidates.append(path)
+
+    def push_launcher(path: Path) -> None:
+        raw = str(path).strip()
+        if not raw:
+            return
+        key = os.path.normcase(raw)
+        if key in seen_launchers:
+            return
+        seen_launchers.add(key)
+        launcher_candidates.append(path)
+        for game_dir in _expand_launcher_game_dirs(path):
+            push_dir(game_dir)
 
     # 1. 运行中的 Endfield.exe 进程目录
     proc_fn = process_paths_fn or _default_endfield_process_paths
@@ -746,15 +856,20 @@ def detect_endfield_local_version(
     if cached_dir:
         push_dir(Path(cached_dir))
 
-    # 3. mxu-MaaEnd.json 中记录的 Endfield.exe 路径
-    for cfg_dir in _extract_paths_from_maaend_config(maaend_script_path):
+    # 3. mxu-MaaEnd.json 中记录的 Endfield.exe 或 Launcher.exe 路径
+    cfg_game_dirs, cfg_launcher_dirs = _extract_paths_from_maaend_config(maaend_script_path)
+    for cfg_dir in cfg_game_dirs:
         push_dir(cfg_dir)
+    for l_dir in cfg_launcher_dirs:
+        push_launcher(l_dir)
 
     # 4. Windows 注册表
     reg_fn = registry_probe_fn or _probe_endfield_registry
     reg_dirs, reg_version = reg_fn()
     for reg_dir in reg_dirs:
         push_dir(reg_dir)
+        if (reg_dir / "Launcher.exe").is_file() or (reg_dir / "games").is_dir():
+            push_launcher(reg_dir)
 
     for install_dir in candidates:
         if not install_dir.is_dir():
@@ -762,6 +877,12 @@ def detect_endfield_local_version(
         ver, source = _extract_endfield_version_in_dir(install_dir)
         if ver:
             return {"version": ver, "source": source, "install_dir": str(install_dir)}
+
+    # 4b. 启动器目录中的显式终末地元数据（不读通用 version）
+    for l_dir in launcher_candidates:
+        ver, source = _extract_endfield_version_in_launcher_dir(l_dir)
+        if ver:
+            return {"version": ver, "source": source, "install_dir": str(l_dir)}
 
     # 5. 启动器 AppData 小型配置
     for _dir, ver in _collect_launcher_appdata_versions():

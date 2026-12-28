@@ -447,6 +447,84 @@ class UpdateRadarTests(unittest.TestCase):
         self.assertEqual(updated_card["local_display_version"], "")
         self.assertFalse(updated_card["has_update"])
 
+    def test_maa_resource_same_label_different_timestamp_suppresses_server_chan_and_update(self) -> None:
+        pushed_calls: list[dict[str, Any]] = []
+        upstream_res: dict[str, Any] = {
+            "activity": {"name": "未许之地·复刻", "time": 1797364800},
+            "gacha": {"pool": "跨年欢庆·中坚", "time": 1798056000},
+            "last_updated": "2026-12-23 20:25:03.000",
+        }
+
+        def fake_sender(url: str, payload: dict[str, Any], _proxy: str, _timeout: float) -> tuple[int, str]:
+            pushed_calls.append({"url": url, "payload": payload})
+            return 200, '{"code":0}'
+
+        def fake_getter(url: str, _proxy: str, _timeout: float) -> tuple[int, str]:
+            if url == MAA_RESOURCE_PRIMARY_URL:
+                return 200, json.dumps(upstream_res)
+            if url.startswith("https://ak-conf.hypergryph.com/"):
+                return 200, json.dumps({"clientVersion": "2.8.01", "resVersion": "26-12-23"})
+            if url.startswith("https://launcher.hypergryph.com/"):
+                return 200, json.dumps({"version": "1.7.2", "pre_download": {}})
+            raise AssertionError(f"未预期请求：{url}")
+
+        notifier = HubNotifier(
+            self.root / "dedup-notify.log",
+            settings_provider=lambda: {
+                "server_chan_enabled": True,
+                "server_chan_key": "SCT_FAKE_DO_NOT_SEND",
+                "http_proxy": "",
+            },
+            now_fn=lambda: self.current_now,
+            http_sender=fake_sender,
+        )
+        radar = UpdateRadar(
+            self.root / "dedup-radar.json",
+            notifier=notifier,
+            settings_provider=lambda: {"arknights_channel": "official", "endfield_channel": "1", "endfield_sub_channel": "1"},
+            now_fn=lambda: self.current_now,
+            http_getter=fake_getter,
+        )
+        radar.sync_local_versions(
+            {
+                "maa_resource": "2026-12-23 20:25:03.000",
+                "maa_resource_label": "跨年欢庆·中坚#1224",
+            }
+        )
+
+        # 第 1 轮建立基线
+        snap1 = radar.check_now()
+        self.assertEqual(snap1["targets"]["maa_resource"]["status"], "ok")
+        self.assertFalse(snap1["targets"]["maa_resource"]["has_update"])
+        self.assertEqual(len(pushed_calls), 0)
+
+        # 第 2、3 轮仅 last_updated 时间戳更新，标签仍为 跨年欢庆·中坚#1224 -> 绝不推送 Server 酱，也不标有新版本
+        upstream_res["last_updated"] = "2026-12-25 20:06:01.000"
+        snap2 = radar.check_now()
+        upstream_res["last_updated"] = "2026-12-27 20:27:12.000"
+        snap3 = radar.check_now()
+        self.assertEqual(len(pushed_calls), 0)
+        self.assertEqual(snap2["new_events"], [])
+        self.assertEqual(snap3["new_events"], [])
+        self.assertFalse(snap3["targets"]["maa_resource"]["has_update"])
+        self.assertEqual(snap3["targets"]["maa_resource"]["status"], "ok")
+
+        # 第 4 轮标签真正变化为新活动/卡池 -> 正常推送一次并标为 update_available
+        upstream_res["gacha"] = {"pool": "新春欢庆", "time": 1798747200}
+        upstream_res["last_updated"] = "2027-01-01 04:00:00.000"
+        snap4 = radar.check_now()
+        self.assertEqual(len(pushed_calls), 1)
+        self.assertEqual(snap4["targets"]["maa_resource"]["display_version"], "新春欢庆#0101")
+        self.assertTrue(snap4["targets"]["maa_resource"]["has_update"])
+        self.assertEqual(snap4["targets"]["maa_resource"]["status"], "update_available")
+
+        # 确认新标签后，即使时间戳变化也不再标为有新版本
+        radar.ack_major_update("maa_resource")
+        upstream_res["last_updated"] = "2027-01-01 08:00:00.000"
+        snap5 = radar.check_now()
+        self.assertFalse(snap5["targets"]["maa_resource"]["has_update"])
+        self.assertEqual(len(pushed_calls), 1)
+
 
 if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):

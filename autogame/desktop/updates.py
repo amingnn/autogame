@@ -61,6 +61,29 @@ def _is_resource_outdated(local_ver: str, latest_ver: str) -> bool:
     return _normalize_ver(local_clean) != _normalize_ver(latest_clean)
 
 
+def _is_maa_resource_outdated(
+    local_ver: str,
+    latest_ver: str,
+    local_label: str = "",
+    latest_label: str = "",
+) -> bool:
+    ll = str(local_label or "").strip()
+    rl = str(latest_label or "").strip()
+    if ll and rl:
+        return ll != rl
+    return _is_resource_outdated(local_ver, latest_ver)
+
+
+def _is_maa_resource_acked(card: Mapping[str, Any], latest_ver: str, latest_label: str) -> bool:
+    acked_ver = str(card.get("acked_version") or "").strip()
+    acked_label = str(card.get("acked_display_version") or "").strip()
+    if latest_ver and acked_ver == latest_ver:
+        return True
+    if latest_label and acked_label == latest_label:
+        return True
+    return False
+
+
 def _default_local_state() -> dict[str, Any]:
     return {
         "last_checked_at": None,
@@ -107,6 +130,7 @@ def _default_local_state() -> dict[str, Any]:
                 "local_version": "",
                 "local_display_version": "",
                 "acked_version": "",
+                "acked_display_version": "",
                 "has_update": False,
                 "major_pending": False,
                 "status": "unknown",
@@ -245,10 +269,12 @@ class DesktopUpdateService:
 
             eff_local = str(maa_card.get("local_version") or "").strip()
             eff_latest = str(maa_card.get("latest_version") or "").strip()
-            acked_ver = str(maa_card.get("acked_version") or "").strip()
+            eff_local_label = str(maa_card.get("local_display_version") or "").strip()
+            eff_latest_label = str(maa_card.get("display_version") or "").strip()
             if eff_local and eff_latest:
-                outdated = _is_resource_outdated(eff_local, eff_latest)
-                has_update = bool(outdated and acked_ver != eff_latest)
+                outdated = _is_maa_resource_outdated(eff_local, eff_latest, eff_local_label, eff_latest_label)
+                acked = _is_maa_resource_acked(maa_card, eff_latest, eff_latest_label)
+                has_update = bool(outdated and not acked)
                 maa_card["has_update"] = has_update
                 if not maa_card.get("major_pending") and maa_card.get("status") != "error":
                     maa_card["status"] = "update_available" if has_update else "ok"
@@ -472,8 +498,10 @@ class DesktopUpdateService:
                 card["error"] = ""
                 card["summary"] = f"适配活动：{activity_name}" if activity_name else ""
                 local_ver = str(card.get("local_version") or "").strip()
-                acked_ver = str(card.get("acked_version") or "").strip()
-                has_update = bool(_is_resource_outdated(local_ver, ver) and acked_ver != ver)
+                local_label = str(card.get("local_display_version") or "").strip()
+                outdated = _is_maa_resource_outdated(local_ver, ver, local_label, display_ver)
+                acked = _is_maa_resource_acked(card, ver, display_ver)
+                has_update = bool(outdated and not acked)
                 card["has_update"] = has_update
                 card["major_pending"] = False
                 card["status"] = "update_available" if has_update else "ok"
@@ -519,6 +547,10 @@ class DesktopUpdateService:
             latest = str(card.get("latest_version") or "").strip()
             if latest:
                 card["acked_version"] = latest
+            if clean_target == "maa_resource":
+                latest_label = str(card.get("display_version") or "").strip()
+                if latest_label:
+                    card["acked_display_version"] = latest_label
             card["major_pending"] = False
             card["has_update"] = False
             card["status"] = "ok"

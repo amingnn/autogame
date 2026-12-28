@@ -228,6 +228,75 @@ class LocalVersionsAndSyncTests(unittest.TestCase):
         self.assertEqual(ef_meta["version"], "1.7.2")
         self.assertEqual(ef_meta["source"], "U8Data/config/Launcher.meta")
 
+    def test_detect_endfield_from_launcher_exe_in_maaend_config(self) -> None:
+        launcher_dir = self.root / "Hypergryph Launcher"
+        game_dir = launcher_dir / "games" / "EndField Game"
+        meta_dir = game_dir / "U8Data" / "config"
+        meta_dir.mkdir(parents=True, exist_ok=True)
+        (launcher_dir / "Launcher.exe").write_bytes(b"stub")
+        (launcher_dir / "config.ini").write_text("[Launcher]\nversion=2.9.9\n", encoding="utf-8")
+        (game_dir / "Endfield.exe").write_bytes(b"stub")
+        (meta_dir / "Launcher.meta").write_text(json.dumps({"version": "1.7.2"}), encoding="utf-8")
+
+        maaend_dir = self.root / "MaaEnd2"
+        (maaend_dir / "config").mkdir(parents=True, exist_ok=True)
+        (maaend_dir / "config" / "mxu-MaaEnd.json").write_text(
+            json.dumps(
+                {
+                    "instances": [
+                        {
+                            "tasks": [
+                                {
+                                    "name": "LaunchGamePCLauncherExe",
+                                    "values": {"LauncherExe": f'"{launcher_dir / "Launcher.exe"}"'},
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        with (
+            patch(
+                "autogame.agent.local_versions._extract_paths_from_maaend_config",
+                return_value=([], [launcher_dir]),
+            ),
+        ):
+            ef_from_launcher = detect_endfield_local_version(
+                maaend_dir / "MaaEnd.exe",
+                process_paths_fn=lambda: [],
+                registry_probe_fn=lambda: ([], ""),
+            )
+        self.assertEqual(ef_from_launcher["version"], "1.7.2")
+        self.assertEqual(ef_from_launcher["source"], "U8Data/config/Launcher.meta")
+
+        # 若游戏目录无版本文件但启动器 config/games.json 含有 endfield 子树版本，也能识别且不误读启动器自身版本
+        (meta_dir / "Launcher.meta").unlink()
+        (launcher_dir / "config").mkdir(parents=True, exist_ok=True)
+        (launcher_dir / "config" / "games.json").write_text(
+            json.dumps(
+                {
+                    "version": "2.9.9",
+                    "endfield": {"version": "1.7.3"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with (
+            patch(
+                "autogame.agent.local_versions._extract_paths_from_maaend_config",
+                return_value=([], [launcher_dir]),
+            ),
+        ):
+            ef_from_launcher_meta = detect_endfield_local_version(
+                maaend_dir / "MaaEnd.exe",
+                process_paths_fn=lambda: [],
+                registry_probe_fn=lambda: ([], ""),
+            )
+        self.assertEqual(ef_from_launcher_meta["version"], "1.7.3")
+        self.assertEqual(ef_from_launcher_meta["source"], "launcher:config/games.json")
+
     def test_endfield_skips_unity_engine_version_and_heals_cache(self) -> None:
         launcher_dir = self.root / "Hypergryph Launcher"
         game_dir = launcher_dir / "games" / "EndField Game"
