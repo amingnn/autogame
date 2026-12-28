@@ -14,7 +14,15 @@ from typing import Any
 
 
 VALID_SCRIPTS = ("maa", "maaend")
-VALID_LOCAL_VERSION_KEYS = ("arknights", "endfield", "maa_resource", "maa_resource_label")
+VALID_LOCAL_VERSION_KEYS = (
+    "arknights",
+    "endfield",
+    "endfield_source",
+    "endfield_launcher",
+    "endfield_launcher_source",
+    "maa_resource",
+    "maa_resource_label",
+)
 _UNITY_ENGINE_VERSION_RE = re.compile(r"^20\d{2}\.\d+")
 
 
@@ -124,6 +132,9 @@ def _default_shadow_state() -> dict[str, Any]:
             "local_versions": {
                 "arknights": "",
                 "endfield": "",
+                "endfield_source": "",
+                "endfield_launcher": "",
+                "endfield_launcher_source": "",
                 "maa_resource": "",
                 "maa_resource_label": "",
             },

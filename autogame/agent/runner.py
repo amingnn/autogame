@@ -422,6 +422,8 @@ class AgentRunner:
             str(reported["script_configs"]["maaend"].get("revision") or ""),
             str(local_versions.get("arknights") or ""),
             str(local_versions.get("endfield") or ""),
+            str(local_versions.get("endfield_source") or ""),
+            str(local_versions.get("endfield_launcher") or ""),
             str(local_versions.get("maa_resource") or ""),
         )
         if force_full or self._force_full_heartbeat or cfg_sig != self._last_config_signature:

@@ -44,6 +44,8 @@ _ENDFIELD_EXE_PATH_PATTERN = re.compile(
 _LAUNCHER_EXE_PATH_PATTERN = re.compile(
     r"([A-Za-z]:[\\/][^\"'\r\n]*?(?:Launcher|HGLauncher|Games)\.exe)", re.IGNORECASE
 )
+_LAUNCHER_VERSION_DIR_PATTERN = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?$")
+_PLAYERPREFS_WARMUP_KEY_PATTERN = re.compile(r"^hg_warm_up_once(?:_h\d+)?$", re.IGNORECASE)
 _BEIJING_TZ = timezone(timedelta(hours=8))
 
 
@@ -789,12 +791,214 @@ def _extract_endfield_version_in_dir(install_dir: Path) -> tuple[str, str]:
     return "", ""
 
 
+def _probe_endfield_playerprefs_version() -> tuple[str, str]:
+    """只读读取终末地 Unity PlayerPrefs 中的版本标记（如 hg_warm_up_once_h* = 1.7.2）。"""
+
+    if sys.platform != "win32":
+        return "", ""
+    try:
+        import winreg
+    except ImportError:
+        return "", ""
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Hypergryph\Endfield") as key:
+            idx = 0
+            while True:
+                try:
+                    name, value, _reg_type = winreg.EnumValue(key, idx)
+                    idx += 1
+                except OSError:
+                    break
+                if not _PLAYERPREFS_WARMUP_KEY_PATTERN.match(str(name or "").strip()):
+                    continue
+                if isinstance(value, (bytes, bytearray)):
+                    text = bytes(value).decode("utf-8", errors="ignore").rstrip("\x00").strip()
+                elif isinstance(value, str):
+                    text = value.strip()
+                else:
+                    continue
+                match = _SEMVER_EXTRACT_PATTERN.search(text)
+                if match:
+                    ver = match.group(1).strip()
+                    if ver and not _is_unity_engine_version(ver):
+                        return ver, "registry:hg_warm_up_once"
+    except OSError:
+        return "", ""
+    return "", ""
+
+
+def _read_pe_file_version(exe_path: Path) -> str:
+    """Windows 下只读读取可执行文件 VS_FIXEDFILEINFO 的 FileVersion（不启动外部进程）。"""
+
+    if sys.platform != "win32" or not exe_path.is_file():
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _VSFixedFileInfo(ctypes.Structure):
+            _fields_ = [
+                ("dwSignature", wintypes.DWORD),
+                ("dwStrucVersion", wintypes.DWORD),
+                ("dwFileVersionMS", wintypes.DWORD),
+                ("dwFileVersionLS", wintypes.DWORD),
+                ("dwProductVersionMS", wintypes.DWORD),
+                ("dwProductVersionLS", wintypes.DWORD),
+                ("dwFileFlagsMask", wintypes.DWORD),
+                ("dwFileFlags", wintypes.DWORD),
+                ("dwFileOS", wintypes.DWORD),
+                ("dwFileType", wintypes.DWORD),
+                ("dwFileSubtype", wintypes.DWORD),
+                ("dwFileDateMS", wintypes.DWORD),
+                ("dwFileDateLS", wintypes.DWORD),
+            ]
+
+        version_dll = ctypes.windll.version
+        size = version_dll.GetFileVersionInfoSizeW(str(exe_path), None)
+        if not size:
+            return ""
+        buf = ctypes.create_string_buffer(size)
+        if not version_dll.GetFileVersionInfoW(str(exe_path), 0, size, buf):
+            return ""
+        ptr = ctypes.c_void_p()
+        length = wintypes.UINT(0)
+        if not version_dll.VerQueryValueW(buf, "\\", ctypes.byref(ptr), ctypes.byref(length)):
+            return ""
+        if not ptr.value or length.value < ctypes.sizeof(_VSFixedFileInfo):
+            return ""
+        info = ctypes.cast(ptr, ctypes.POINTER(_VSFixedFileInfo)).contents
+        if info.dwSignature != 0xFEEF04BD:
+            return ""
+        major = (info.dwFileVersionMS >> 16) & 0xFFFF
+        minor = info.dwFileVersionMS & 0xFFFF
+        build = (info.dwFileVersionLS >> 16) & 0xFFFF
+        revision = info.dwFileVersionLS & 0xFFFF
+        parts = [str(major), str(minor), str(build)]
+        if revision:
+            parts.append(str(revision))
+        return ".".join(parts)
+    except Exception:
+        return ""
+
+
+def _extract_launcher_version_in_dir(
+    launcher_dir: Path,
+    *,
+    pe_version_fn: Callable[[Path], str] | None = None,
+) -> tuple[str, str]:
+    """在鹰角启动器目录中只读探测启动器自身版本（优先 Launcher.exe 文件版本，兜底版本子目录）。"""
+
+    if not launcher_dir.is_dir():
+        return "", ""
+    exe_candidate = launcher_dir / "Launcher.exe"
+    reader = pe_version_fn or _read_pe_file_version
+    if exe_candidate.is_file():
+        pe_ver = str(reader(exe_candidate) or "").strip()
+        if pe_ver and not _is_unity_engine_version(pe_ver):
+            return pe_ver, "launcher_exe"
+    try:
+        version_dirs = sorted(
+            (
+                child.name.strip()
+                for child in launcher_dir.iterdir()
+                if child.is_dir()
+                and _LAUNCHER_VERSION_DIR_PATTERN.match(child.name.strip())
+                and not _is_unity_engine_version(child.name.strip())
+            ),
+            reverse=True,
+        )
+        if version_dirs:
+            return version_dirs[0], "launcher_dir"
+    except OSError:
+        pass
+    return "", ""
+
+
+def _infer_launcher_dirs_from_game_dir(game_dir: Path) -> list[Path]:
+    """由终末地游戏目录反推启动器根目录（如 <Launcher>/games/Arknights Endfield -> <Launcher>）。"""
+
+    results: list[Path] = []
+    for parent in (game_dir.parent, game_dir.parent.parent):
+        if parent == game_dir:
+            continue
+        if (parent / "Launcher.exe").is_file() or (parent / "games").is_dir():
+            results.append(parent)
+    return results
+
+
+def detect_hypergryph_launcher_local_version(
+    maaend_script_path: str | Path | None,
+    *,
+    cached: Mapping[str, Any] | None = None,
+    registry_probe_fn: Callable[[], tuple[list[Path], str]] | None = None,
+    pe_version_fn: Callable[[Path], str] | None = None,
+) -> dict[str, str]:
+    """只读探测鹰角启动器本地版本（用于与线上启动器接口对比观察）。"""
+
+    cached_launcher = cached.get("endfield_launcher") if isinstance(cached, Mapping) else None
+    cached_ef = cached.get("endfield") if isinstance(cached, Mapping) else None
+
+    launcher_dirs: list[Path] = []
+    seen: set[str] = set()
+
+    def push_launcher(path: Path) -> None:
+        raw = str(path).strip()
+        if not raw:
+            return
+        key = os.path.normcase(raw)
+        if key in seen:
+            return
+        seen.add(key)
+        launcher_dirs.append(path)
+
+    if isinstance(cached_launcher, Mapping) and cached_launcher.get("install_dir"):
+        push_launcher(Path(str(cached_launcher["install_dir"]).strip()))
+    if isinstance(cached_ef, Mapping) and cached_ef.get("install_dir"):
+        for parent in _infer_launcher_dirs_from_game_dir(Path(str(cached_ef["install_dir"]).strip())):
+            push_launcher(parent)
+
+    cfg_game_dirs, cfg_launcher_dirs = _extract_paths_from_maaend_config(maaend_script_path)
+    for l_dir in cfg_launcher_dirs:
+        push_launcher(l_dir)
+    for g_dir in cfg_game_dirs:
+        for parent in _infer_launcher_dirs_from_game_dir(g_dir):
+            push_launcher(parent)
+
+    reg_fn = registry_probe_fn or _probe_endfield_registry
+    try:
+        reg_dirs, _ = reg_fn()
+    except Exception:
+        reg_dirs = []
+    for reg_dir in reg_dirs:
+        if (reg_dir / "Launcher.exe").is_file() or (reg_dir / "games").is_dir():
+            push_launcher(reg_dir)
+        else:
+            for parent in _infer_launcher_dirs_from_game_dir(reg_dir):
+                push_launcher(parent)
+
+    for l_dir in launcher_dirs:
+        ver, source = _extract_launcher_version_in_dir(l_dir, pe_version_fn=pe_version_fn)
+        if ver:
+            return {"version": ver, "source": source, "install_dir": str(l_dir)}
+
+    if isinstance(cached_launcher, Mapping):
+        fallback_ver = str(cached_launcher.get("version") or "").strip()
+        if fallback_ver and not _is_unity_engine_version(fallback_ver):
+            out = {"version": fallback_ver, "source": "cache"}
+            if cached_launcher.get("install_dir"):
+                out["install_dir"] = str(cached_launcher["install_dir"]).strip()
+            return out
+    return {}
+
+
 def detect_endfield_local_version(
     maaend_script_path: str | Path | None,
     *,
     cached: Mapping[str, Any] | None = None,
     process_paths_fn: Callable[[], list[Path]] | None = None,
     registry_probe_fn: Callable[[], tuple[list[Path], str]] | None = None,
+    playerprefs_probe_fn: Callable[[], tuple[str, str]] | None = None,
 ) -> dict[str, str]:
     """只读探测终末地 PC 本地客户端版本（支持运行进程、缓存目录、配置与注册表）。"""
 
@@ -892,6 +1096,19 @@ def detect_endfield_local_version(
     if reg_version and not _is_unity_engine_version(reg_version):
         return {"version": reg_version, "source": "registry"}
 
+    # 5b. 终末地注册表 Unity PlayerPrefs 预热标记（如 hg_warm_up_once_h* = 1.7.2）
+    pp_fn = playerprefs_probe_fn or _probe_endfield_playerprefs_version
+    try:
+        pp_ver, pp_source = pp_fn()
+    except Exception:
+        pp_ver, pp_source = "", ""
+    if pp_ver and not _is_unity_engine_version(pp_ver):
+        out = {"version": pp_ver, "source": pp_source or "registry:hg_warm_up_once"}
+        fallback_dir = next((str(p) for p in candidates if p.is_dir()), cached_dir)
+        if fallback_dir:
+            out["install_dir"] = fallback_dir
+        return out
+
     # 6. MaaEnd 日志尾部匹配
     log_ver = _scan_maaend_logs_for_endfield_version(maaend_script_path)
     if log_ver:
@@ -926,6 +1143,9 @@ def collect_local_versions(
     result = {
         "arknights": "",
         "endfield": "",
+        "endfield_source": "",
+        "endfield_launcher": "",
+        "endfield_launcher_source": "",
         "maa_resource": "",
         "maa_resource_label": "",
     }
@@ -981,13 +1201,20 @@ def collect_local_versions(
         prev_dirty = bool(prev_source == "exe_version" or _is_unity_engine_version(prev_ver))
 
         detected_ver = str(ef_info.get("version") or "").strip()
+        detected_src = str(ef_info.get("source") or "").strip()
         if detected_ver and not _is_unity_engine_version(detected_ver):
             result["endfield"] = detected_ver
+            result["endfield_source"] = detected_src
             new_dir = ef_info.get("install_dir", prev.get("install_dir", ""))
-            if prev_ver != detected_ver or prev.get("install_dir") != new_dir or prev_dirty:
+            if (
+                prev_ver != detected_ver
+                or prev_source != detected_src
+                or prev.get("install_dir") != new_dir
+                or prev_dirty
+            ):
                 entry: dict[str, Any] = {
                     "version": detected_ver,
-                    "source": ef_info.get("source", ""),
+                    "source": detected_src,
                     "updated_at": now_iso,
                 }
                 if new_dir:
@@ -1000,6 +1227,39 @@ def collect_local_versions(
                 cleaned_entry["install_dir"] = prev["install_dir"]
             next_cache["endfield"] = cleaned_entry
             cache_dirty = True
+    except Exception:
+        pass
+
+    try:
+        launcher_info = detect_hypergryph_launcher_local_version(
+            maaend_path,
+            cached=next_cache,
+        )
+        l_ver = str(launcher_info.get("version") or "").strip()
+        l_src = str(launcher_info.get("source") or "").strip()
+        if l_ver and not _is_unity_engine_version(l_ver):
+            result["endfield_launcher"] = l_ver
+            result["endfield_launcher_source"] = l_src
+            prev_l = (
+                cached.get("endfield_launcher")
+                if isinstance(cached.get("endfield_launcher"), dict)
+                else {}
+            )
+            new_l_dir = launcher_info.get("install_dir", prev_l.get("install_dir", ""))
+            if (
+                str(prev_l.get("version") or "").strip() != l_ver
+                or str(prev_l.get("source") or "").strip() != l_src
+                or prev_l.get("install_dir") != new_l_dir
+            ):
+                l_entry: dict[str, Any] = {
+                    "version": l_ver,
+                    "source": l_src,
+                    "updated_at": now_iso,
+                }
+                if new_l_dir:
+                    l_entry["install_dir"] = new_l_dir
+                next_cache["endfield_launcher"] = l_entry
+                cache_dirty = True
     except Exception:
         pass
 

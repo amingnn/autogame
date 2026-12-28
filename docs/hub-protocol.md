@@ -68,8 +68,9 @@
 
 请求体上限提升至 `2 MiB`（兼容单张压缩截图上传）。
 
-- `POST /api/agent/heartbeat`：上报 `{ agent_id, hostname, version, started_at, batch_running, power_countdown, tasks, logs_delta, task_logs_delta, last_report?, autogame_config?: { revision, data }, script_configs?: { maa?, maaend? }, tool_versions?: { maa?, maaend? }, local_versions?: { arknights?, endfield?, maa_resource? }, detected_network?: { mac, ip, broadcast } }`。
-  - PC 端 `autogame/agent/local_versions.py` 只读探测并缓存本地版本至 `data/local-versions.json`（MAA 资源读取 `resource/version.json`；明日方舟仅在模拟器端口监听时本机通过 ADB 查询 `versionName` 或读取 MAA 日志尾部，绝不上报 ADB 路径/地址；终末地优先读取运行中 `Endfield.exe` 目录及上两级启动器配置中的显式游戏版本字段，不再读取 `Endfield.exe` 的 Unity 引擎 PE 版本号，中枢与雷达同步过滤 `20xx.*` 引擎版本）。
+- `POST /api/agent/heartbeat`：上报 `{ agent_id, hostname, version, started_at, batch_running, power_countdown, tasks, logs_delta, task_logs_delta, last_report?, autogame_config?: { revision, data }, script_configs?: { maa?, maaend? }, tool_versions?: { maa?, maaend? }, local_versions?: { arknights?, endfield?, endfield_source?, endfield_launcher?, endfield_launcher_source?, maa_resource?, maa_resource_label? }, detected_network?: { mac, ip, broadcast } }`。
+  - PC 端 `autogame/agent/local_versions.py` 只读探测并缓存本地版本至 `data/local-versions.json`（MAA 资源读取 `resource/version.json`；明日方舟仅在模拟器端口监听时本机通过 ADB 查询 `versionName` 或读取 MAA 日志尾部，绝不上报 ADB 路径/地址；终末地优先读取运行中 `Endfield.exe` 目录及上两级启动器配置中的显式游戏版本字段，未命中时兜底读取 `HKCU\Software\Hypergryph\Endfield` 的 `hg_warm_up_once_h*` PlayerPrefs 标记，并同步探测 `Launcher.exe` PE 文件版本/版本子目录作为 `endfield_launcher` 对照字段，不再读取 `Endfield.exe` 的 Unity 引擎 PE 版本号，中枢与雷达同步过滤 `20xx.*` 引擎版本）。
+  - NAS 中枢（`wol/update_radar.py`）与桌面端直检（`autogame/desktop/updates.py`）在检查终末地游戏版本时同步记录 `client_version`、`pre_patch_version`，并旁路探测鹰角启动器接口（`api/launcher/get_latest?appcode=abYeZZ16BPluCFyT`）记录 `launcher_latest_version` / `launcher_latest_build`；启动器字段仅作观测展示，不触发 `major_pending`。
   - 检测到 `config.yaml` 磁盘修订变化且当前空闲时，Agent 先重载配置再生成快照，避免旧内存数据配新 hash；PC 端 `hub` 计划发生变更且无待下发补丁时自动反向同步到 `wol-config.json`。
 - `POST /api/agent/poll`：长轮询 `{ agent_id, timeout_seconds?: 1..30, ack_ids?: [str] }`，服务端通过 `threading.Condition` 挂起，有新指令或待同步配置补丁时立即返回 `{ commands, pending_config, update_radar_summary }`。
 - `POST /api/agent/ack`：回执 `{ request_id, status: "accepted"|"completed"|"failed", message?, applied_revision?, script_applied? }`。

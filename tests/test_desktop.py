@@ -911,6 +911,7 @@ class DesktopTests(unittest.TestCase):
     def test_desktop_updates_local_and_hub_modes_and_open_url(self) -> None:
         from autogame.desktop.updates import (
             ARKNIGHTS_VERSION_URL,
+            ENDFIELD_LAUNCHER_LATEST_URL,
             ENDFIELD_LATEST_URL,
             DesktopUpdateService,
         )
@@ -925,7 +926,12 @@ class DesktopTests(unittest.TestCase):
                 if url == ARKNIGHTS_VERSION_URL:
                     return {"clientVersion": "2.8.01", "resVersion": "26-12-23-16-37-55-81331393"}
                 if url == ENDFIELD_LATEST_URL:
-                    return {"version": "1.7.2", "pre_download": {}}
+                    return {"version": "1.7.2", "client_version": "1.7.2", "pre_download": {}}
+                if url == ENDFIELD_LAUNCHER_LATEST_URL:
+                    return {
+                        "version": "1.7.4",
+                        "zip_package_url": "https://launcher-sign.hycdn.cn/abYeZZ16BPluCFyT/HypergryphLauncher_v1.7.4.1711_1_1_official.zip",
+                    }
                 if "raw.githubusercontent.com" in url:
                     raise RuntimeError("HTTP 503")
                 if "cdn.jsdelivr.net" in url:
@@ -940,7 +946,10 @@ class DesktopTests(unittest.TestCase):
                 http_get_json=fake_get,
                 local_versions_fn=lambda _cfg, allow_adb=True: {
                     "arknights": "2.8.01",
-                    "endfield": "",
+                    "endfield": "1.7.2",
+                    "endfield_source": "registry:hg_warm_up_once",
+                    "endfield_launcher": "1.7.4.1704",
+                    "endfield_launcher_source": "launcher_exe",
                     "maa_resource": "2026-12-18 13:01:48.000",
                     "maa_resource_label": "未许之地·复刻#1216",
                 },
@@ -948,6 +957,13 @@ class DesktopTests(unittest.TestCase):
             checked = bridge.check_updates()
             self.assertTrue(checked["ok"])
             self.assertEqual(checked["data"]["mode"], "local")  # type: ignore[index]
+            ef_card = checked["data"]["targets"]["endfield"]  # type: ignore[index]
+            self.assertEqual(ef_card["local_version"], "1.7.2")
+            self.assertEqual(ef_card["local_source"], "registry:hg_warm_up_once")
+            self.assertEqual(ef_card["launcher_latest_version"], "1.7.4")
+            self.assertEqual(ef_card["launcher_latest_build"], "1.7.4.1711")
+            self.assertEqual(ef_card["launcher_local_version"], "1.7.4.1704")
+            self.assertFalse(ef_card["major_pending"])
             maa_card = checked["data"]["targets"]["maa_resource"]  # type: ignore[index]
             self.assertEqual(maa_card["display_version"], "跨年欢庆·中坚#1224")
             self.assertEqual(maa_card["local_display_version"], "未许之地·复刻#1216")

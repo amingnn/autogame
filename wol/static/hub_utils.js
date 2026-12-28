@@ -1121,6 +1121,28 @@
       if (item.activity_name) noteParts.push(`活动：${item.activity_name}`);
       const preDownload = item.pre_download_version || item.predownload_version;
       if (preDownload) noteParts.push(`预下载：${preDownload}`);
+      if (meta.key === "endfield") {
+        const prePatch = String(item.pre_patch_version || "").trim();
+        if (prePatch && prePatch !== String(preDownload || "").trim()) {
+          noteParts.push(`预更新补丁：${prePatch}`);
+        }
+        const localSource = String(item.local_source || "").trim();
+        if (localSource) {
+          noteParts.push(`来源 ${localSource}`);
+        }
+        const lLocal = String(item.launcher_local_version || "").trim();
+        const lLatest = String(item.launcher_latest_version || "").trim();
+        const lBuild = String(item.launcher_latest_build || "").trim();
+        if (lLocal || lLatest) {
+          const remoteLabel = lBuild && lLatest && lBuild !== lLatest
+            ? `${lLatest} (${lBuild})`
+            : (lBuild || lLatest);
+          const lParts = [];
+          if (lLocal) lParts.push(`本地 ${lLocal}`);
+          if (remoteLabel) lParts.push(`线上 ${remoteLabel}`);
+          noteParts.push(`启动器 ${lParts.join(" / ")}`);
+        }
+      }
       const rawSummary = String(item.release_name || item.summary || item.note || "").trim();
       if (rawSummary) {
         const isRedundantCurrent = status === "up_to_date"

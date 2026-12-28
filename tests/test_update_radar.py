@@ -19,6 +19,7 @@ from wol.service import WolService
 from wol.store import WolStateStore
 from wol.update_radar import (
     ARKNIGHTS_VERSION_URL_TEMPLATE,
+    ENDFIELD_LAUNCHER_LATEST_URL_TEMPLATE,
     ENDFIELD_LATEST_URL_TEMPLATE,
     MAA_OTA_STABLE_URL,
     MAA_RESOURCE_FASTLY_URL,
@@ -524,6 +525,68 @@ class UpdateRadarTests(unittest.TestCase):
         snap5 = radar.check_now()
         self.assertFalse(snap5["targets"]["maa_resource"]["has_update"])
         self.assertEqual(len(pushed_calls), 1)
+
+    def test_endfield_launcher_and_client_version_observation(self) -> None:
+        ef_game_url = ENDFIELD_LATEST_URL_TEMPLATE.format(channel="1", sub_channel="1")
+        ef_launcher_url = ENDFIELD_LAUNCHER_LATEST_URL_TEMPLATE.format(channel="1", sub_channel="1")
+
+        def fake_getter(url: str, _proxy: str, _timeout: float) -> tuple[int, str]:
+            if url.startswith("https://ak-conf.hypergryph.com/"):
+                return 200, json.dumps({"clientVersion": "2.8.01", "resVersion": "26-12-23"})
+            if url == ef_game_url:
+                return 200, json.dumps(
+                    {
+                        "version": "1.7.2",
+                        "client_version": "1.7.2",
+                        "pre_patch": {"version": "1.8.0"},
+                    }
+                )
+            if url == ef_launcher_url:
+                return 200, json.dumps(
+                    {
+                        "version": "1.7.4",
+                        "zip_package_url": "https://launcher-sign.hycdn.cn/abYeZZ16BPluCFyT/HypergryphLauncher_v1.7.4.1711_1_1_official.zip",
+                    }
+                )
+            if "MaaResource" in url:
+                return 200, json.dumps({"last_updated": "2026-12-23 20:25:03.000"})
+            raise AssertionError(f"未预期请求：{url}")
+
+        notifier = HubNotifier(
+            self.root / "ef-obs-notify.log",
+            settings_provider=lambda: {"server_chan_enabled": False, "server_chan_key": "", "http_proxy": ""},
+            now_fn=lambda: self.current_now,
+        )
+        radar = UpdateRadar(
+            self.root / "ef-obs-radar.json",
+            notifier=notifier,
+            settings_provider=lambda: {"arknights_channel": "official", "endfield_channel": "1", "endfield_sub_channel": "1"},
+            now_fn=lambda: self.current_now,
+            http_getter=fake_getter,
+        )
+        radar.sync_local_versions(
+            {
+                "endfield": "1.7.2",
+                "endfield_source": "registry:hg_warm_up_once",
+                "endfield_launcher": "1.7.4.1704",
+                "endfield_launcher_source": "launcher_exe",
+            }
+        )
+        checked = radar.check_now()
+        card = checked["targets"]["endfield"]
+        self.assertEqual(card["latest_version"], "1.7.2")
+        self.assertEqual(card["client_version"], "1.7.2")
+        self.assertEqual(card["pre_patch_version"], "1.8.0")
+        self.assertEqual(card["pre_download_version"], "1.8.0")
+        self.assertEqual(card["local_version"], "1.7.2")
+        self.assertEqual(card["local_source"], "registry:hg_warm_up_once")
+        self.assertEqual(card["launcher_latest_version"], "1.7.4")
+        self.assertEqual(card["launcher_latest_build"], "1.7.4.1711")
+        self.assertEqual(card["launcher_local_version"], "1.7.4.1704")
+        self.assertEqual(card["launcher_local_source"], "launcher_exe")
+        # 启动器构建号不同不得误触发游戏 major_pending
+        self.assertFalse(card["major_pending"])
+        self.assertEqual(card["status"], "ok")
 
 
 if __name__ == "__main__":

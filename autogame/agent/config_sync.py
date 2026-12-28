@@ -215,6 +215,9 @@ class ConfigSyncManager:
         local_versions = {
             "arknights": str(raw_local.get("arknights") or "").strip(),
             "endfield": str(raw_local.get("endfield") or "").strip(),
+            "endfield_source": str(raw_local.get("endfield_source") or "").strip(),
+            "endfield_launcher": str(raw_local.get("endfield_launcher") or "").strip(),
+            "endfield_launcher_source": str(raw_local.get("endfield_launcher_source") or "").strip(),
             "maa_resource": str(raw_local.get("maa_resource") or "").strip(),
             "maa_resource_label": str(raw_local.get("maa_resource_label") or "").strip(),
         }

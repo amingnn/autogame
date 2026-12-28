@@ -34,6 +34,18 @@ ENDFIELD_LATEST_URL_TEMPLATE = (
     "https://launcher.hypergryph.com/api/game/get_latest"
     "?appcode=6LL0KJuqHBVz33WK&channel={channel}&sub_channel={sub_channel}"
 )
+ENDFIELD_LAUNCHER_LATEST_URL_TEMPLATE = (
+    "https://launcher.hypergryph.com/api/launcher/get_latest"
+    "?appcode=abYeZZ16BPluCFyT&channel={channel}&sub_channel={sub_channel}"
+)
+_LAUNCHER_BUILD_IN_URL_RE = re.compile(r"HypergryphLauncher_v(\d+(?:\.\d+){2,3})", re.IGNORECASE)
+
+
+def _extract_launcher_build_version(zip_url: str) -> str:
+    """从鹰角启动器 zip_package_url 提取完整构建号（如 1.7.4.1711）。"""
+
+    match = _LAUNCHER_BUILD_IN_URL_RE.search(str(zip_url or ""))
+    return match.group(1) if match else ""
 MAA_RESOURCE_REPO_URL = "https://github.com/MaaAssistantArknights/MaaResource"
 MAA_RESOURCE_PRIMARY_URL = "https://raw.githubusercontent.com/MaaAssistantArknights/MaaResource/main/resource/version.json"
 MAA_RESOURCE_JSDELIVR_URL = "https://cdn.jsdelivr.net/gh/MaaAssistantArknights/MaaResource@main/resource/version.json"
@@ -346,8 +358,15 @@ def _default_radar_state() -> dict[str, Any]:
                 "name": "明日方舟：终末地",
                 "channel": "1/1",
                 "latest_version": "",
+                "client_version": "",
                 "pre_download_version": "",
+                "pre_patch_version": "",
                 "local_version": "",
+                "local_source": "",
+                "launcher_latest_version": "",
+                "launcher_latest_build": "",
+                "launcher_local_version": "",
+                "launcher_local_source": "",
                 "acked_version": "",
                 "has_update": False,
                 "major_pending": False,
@@ -561,6 +580,7 @@ class UpdateRadar:
                     ver = ""
                 if target_key == "endfield" and _is_unity_engine_version(str(card.get("local_version") or "")):
                     card["local_version"] = ""
+                    card["local_source"] = ""
                     changed = True
                     ef_pending = self._state["pending_major_updates"].get("endfield")
                     if isinstance(ef_pending, dict) and _is_unity_engine_version(str(ef_pending.get("old_version") or "")):
@@ -573,6 +593,16 @@ class UpdateRadar:
                 if ver and card.get("local_version") != ver:
                     card["local_version"] = ver
                     changed = True
+                if target_key == "endfield":
+                    for lv_key, card_key in (
+                        ("endfield_source", "local_source"),
+                        ("endfield_launcher", "launcher_local_version"),
+                        ("endfield_launcher_source", "launcher_local_source"),
+                    ):
+                        extra_val = str(lv.get(lv_key) or "").strip()
+                        if extra_val and card.get(card_key) != extra_val:
+                            card[card_key] = extra_val
+                            changed = True
 
                 local_ver = str(card.get("local_version") or "").strip()
                 latest_ver = str(card.get("latest_version") or "").strip()
@@ -1011,10 +1041,30 @@ class UpdateRadar:
             body = raw.get("data") if isinstance(raw.get("data"), dict) else raw
             pkg = body.get("pkg") if isinstance(body.get("pkg"), dict) else {}
             pre = body.get("pre_download") if isinstance(body.get("pre_download"), dict) else {}
+            pre_patch = body.get("pre_patch") if isinstance(body.get("pre_patch"), dict) else {}
             version = str(body.get("version") or pkg.get("version") or "").strip()
-            pre_ver = str(pre.get("version") or body.get("pre_download_version") or "").strip()
+            client_version = str(body.get("client_version") or "").strip()
+            pre_patch_ver = str(pre_patch.get("version") or "").strip()
+            pre_ver = str(pre.get("version") or body.get("pre_download_version") or pre_patch_ver or "").strip()
             if not version and not pre_ver:
                 raise ValueError("终末地接口未返回 version")
+
+            # 同步只读探测鹰角启动器线上版本（仅作观测对照，失败静默降级且不触发游戏大版本强更）
+            launcher_latest_ver = ""
+            launcher_latest_build = ""
+            launcher_url = ENDFIELD_LAUNCHER_LATEST_URL_TEMPLATE.format(
+                channel=urllib.parse.quote(channel),
+                sub_channel=urllib.parse.quote(sub_channel),
+            )
+            try:
+                l_raw = self._fetch_json(launcher_url, http_proxy=http_proxy)
+                l_body = l_raw.get("data") if isinstance(l_raw.get("data"), dict) else l_raw
+                launcher_latest_ver = str(l_body.get("version") or "").strip()
+                launcher_latest_build = _extract_launcher_build_version(
+                    str(l_body.get("zip_package_url") or "")
+                )
+            except Exception as exc:
+                logger.debug("鹰角启动器版本检查降级忽略：%s", exc)
 
             pending_notifies: list[dict[str, Any]] = []
             with self._lock:
@@ -1029,7 +1079,14 @@ class UpdateRadar:
                 card["error"] = ""
                 if version:
                     card["latest_version"] = version
+                if client_version:
+                    card["client_version"] = client_version
                 card["pre_download_version"] = pre_ver
+                card["pre_patch_version"] = pre_patch_ver
+                if launcher_latest_ver:
+                    card["launcher_latest_version"] = launcher_latest_ver
+                if launcher_latest_build:
+                    card["launcher_latest_build"] = launcher_latest_build
 
                 local_ver = str(card.get("local_version") or "").strip()
                 acked_ver = str(card.get("acked_version") or "").strip()

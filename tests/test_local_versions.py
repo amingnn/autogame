@@ -19,6 +19,7 @@ from autogame.agent.local_versions import (
     collect_local_versions,
     detect_arknights_local_version,
     detect_endfield_local_version,
+    detect_hypergryph_launcher_local_version,
     detect_maa_resource_version,
 )
 from autogame.config_store import ConfigStore
@@ -415,6 +416,10 @@ class LocalVersionsAndSyncTests(unittest.TestCase):
                 "autogame.agent.local_versions.detect_endfield_local_version",
                 return_value={"version": "1.2.0", "source": "version.json", "install_dir": str(game_dir)},
             ),
+            patch(
+                "autogame.agent.local_versions.detect_hypergryph_launcher_local_version",
+                return_value={"version": "1.7.4.1704", "source": "launcher_exe", "install_dir": str(self.root / "Launcher")},
+            ),
         ):
             versions = collect_local_versions(manager.config, allow_adb=True)
 
@@ -423,6 +428,9 @@ class LocalVersionsAndSyncTests(unittest.TestCase):
             {
                 "arknights": "2.4.81",
                 "endfield": "1.2.0",
+                "endfield_source": "version.json",
+                "endfield_launcher": "1.7.4.1704",
+                "endfield_launcher_source": "launcher_exe",
                 "maa_resource": "2026-12-19 18:30:00",
                 "maa_resource_label": "辞岁行",
             },
@@ -480,6 +488,60 @@ class LocalVersionsAndSyncTests(unittest.TestCase):
                 f"计划同步回写：{sched_data['times']} · 提前 {sched_data['lead_minutes']} 分钟 · {sched_data['scheduled_completion_action']}",
             ],
         )
+
+
+    def test_detect_endfield_playerprefs_and_launcher_version(self) -> None:
+        launcher_dir = self.root / "Hypergryph Launcher"
+        game_dir = launcher_dir / "games" / "Arknights Endfield"
+        game_dir.mkdir(parents=True, exist_ok=True)
+        (launcher_dir / "Launcher.exe").write_bytes(b"stub")
+        (launcher_dir / "1.7.4").mkdir(parents=True, exist_ok=True)
+
+        maaend_exe = self.root / "MaaEnd" / "MaaEnd.exe"
+        maaend_exe.parent.mkdir(parents=True, exist_ok=True)
+
+        # 1. 无明文配置时兜底读取 Unity PlayerPrefs 标记
+        ef_pp = detect_endfield_local_version(
+            maaend_exe,
+            cached={"endfield": {"install_dir": str(game_dir)}},
+            process_paths_fn=lambda: [],
+            registry_probe_fn=lambda: ([], ""),
+            playerprefs_probe_fn=lambda: ("1.7.2", "registry:hg_warm_up_once"),
+        )
+        self.assertEqual(ef_pp["version"], "1.7.2")
+        self.assertEqual(ef_pp["source"], "registry:hg_warm_up_once")
+        self.assertEqual(ef_pp["install_dir"], str(game_dir))
+
+        # 2. PlayerPrefs 若误为 Unity 引擎版本则忽略
+        ef_unity = detect_endfield_local_version(
+            maaend_exe,
+            cached={"endfield": {"install_dir": str(game_dir)}},
+            process_paths_fn=lambda: [],
+            registry_probe_fn=lambda: ([], ""),
+            playerprefs_probe_fn=lambda: ("2021.3.34", "registry:hg_warm_up_once"),
+        )
+        self.assertEqual(ef_unity, {})
+
+        # 3. 优先读取 Launcher.exe PE 版本
+        l_exe = detect_hypergryph_launcher_local_version(
+            maaend_exe,
+            cached={"endfield": {"install_dir": str(game_dir)}},
+            registry_probe_fn=lambda: ([], ""),
+            pe_version_fn=lambda _p: "1.7.4.1704",
+        )
+        self.assertEqual(l_exe["version"], "1.7.4.1704")
+        self.assertEqual(l_exe["source"], "launcher_exe")
+        self.assertEqual(l_exe["install_dir"], str(launcher_dir))
+
+        # 4. PE 版本为空时兜底读取版本子目录
+        l_dir = detect_hypergryph_launcher_local_version(
+            maaend_exe,
+            cached={"endfield": {"install_dir": str(game_dir)}},
+            registry_probe_fn=lambda: ([], ""),
+            pe_version_fn=lambda _p: "",
+        )
+        self.assertEqual(l_dir["version"], "1.7.4")
+        self.assertEqual(l_dir["source"], "launcher_dir")
 
 
 if __name__ == "__main__":

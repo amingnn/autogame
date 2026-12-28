@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import threading
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
@@ -31,6 +32,11 @@ ENDFIELD_LATEST_URL = (
     "https://launcher.hypergryph.com/api/game/get_latest"
     "?appcode=6LL0KJuqHBVz33WK&channel=1&sub_channel=1"
 )
+ENDFIELD_LAUNCHER_LATEST_URL = (
+    "https://launcher.hypergryph.com/api/launcher/get_latest"
+    "?appcode=abYeZZ16BPluCFyT&channel=1&sub_channel=1"
+)
+_LAUNCHER_BUILD_IN_URL_RE = re.compile(r"HypergryphLauncher_v(\d+(?:\.\d+){2,3})", re.IGNORECASE)
 MAA_RESOURCE_REPO_URL = "https://github.com/MaaAssistantArknights/MaaResource"
 MAA_RESOURCE_SOURCES = (
     ("MaaResource", "https://raw.githubusercontent.com/MaaAssistantArknights/MaaResource/main/resource/version.json"),
@@ -110,8 +116,15 @@ def _default_local_state() -> dict[str, Any]:
                 "name": "明日方舟：终末地",
                 "channel": "1/1",
                 "latest_version": "",
+                "client_version": "",
                 "pre_download_version": "",
+                "pre_patch_version": "",
                 "local_version": "",
+                "local_source": "",
+                "launcher_latest_version": "",
+                "launcher_latest_build": "",
+                "launcher_local_version": "",
+                "launcher_local_source": "",
                 "acked_version": "",
                 "has_update": False,
                 "major_pending": False,
@@ -253,6 +266,18 @@ class DesktopUpdateService:
                     card["has_update"] = True
                     card["status"] = "major_update"
 
+        ef_card = targets.get("endfield")
+        if isinstance(ef_card, dict):
+            for lv_key, card_key in (
+                ("endfield_source", "local_source"),
+                ("endfield_launcher", "launcher_local_version"),
+                ("endfield_launcher_source", "launcher_local_source"),
+            ):
+                extra_val = str(local_versions.get(lv_key) or "").strip()
+                if extra_val and extra_val != str(ef_card.get(card_key) or "").strip():
+                    ef_card[card_key] = extra_val
+                    needs_report = True
+
         maa_card = targets.get("maa_resource")
         if isinstance(maa_card, dict):
             res_ver = str(local_versions.get("maa_resource") or "").strip()
@@ -307,6 +332,9 @@ class DesktopUpdateService:
         return {
             "arknights": str(raw.get("arknights") or "").strip(),
             "endfield": str(raw.get("endfield") or "").strip(),
+            "endfield_source": str(raw.get("endfield_source") or "").strip(),
+            "endfield_launcher": str(raw.get("endfield_launcher") or "").strip(),
+            "endfield_launcher_source": str(raw.get("endfield_launcher_source") or "").strip(),
             "maa_resource": str(raw.get("maa_resource") or "").strip(),
             "maa_resource_label": str(raw.get("maa_resource_label") or "").strip(),
         }
@@ -431,13 +459,30 @@ class DesktopUpdateService:
             body = raw.get("data") if isinstance(raw.get("data"), dict) else raw
             pkg = body.get("pkg") if isinstance(body.get("pkg"), dict) else {}
             pre = body.get("pre_download") if isinstance(body.get("pre_download"), dict) else {}
+            pre_patch = body.get("pre_patch") if isinstance(body.get("pre_patch"), dict) else {}
             version = str(body.get("version") or pkg.get("version") or "").strip()
-            pre_ver = str(pre.get("version") or body.get("pre_download_version") or "").strip()
+            client_version = str(body.get("client_version") or "").strip()
+            pre_patch_ver = str(pre_patch.get("version") or "").strip()
+            pre_ver = str(pre.get("version") or body.get("pre_download_version") or pre_patch_ver or "").strip()
             if not version and not pre_ver:
                 raise ValueError("接口未返回 version")
             if version:
                 card["latest_version"] = version
+            if client_version:
+                card["client_version"] = client_version
             card["pre_download_version"] = pre_ver
+            card["pre_patch_version"] = pre_patch_ver
+            try:
+                l_raw = self._http_get_json(ENDFIELD_LAUNCHER_LATEST_URL, 10.0)
+                l_body = l_raw.get("data") if isinstance(l_raw.get("data"), dict) else l_raw
+                l_ver = str(l_body.get("version") or "").strip()
+                if l_ver:
+                    card["launcher_latest_version"] = l_ver
+                match = _LAUNCHER_BUILD_IN_URL_RE.search(str(l_body.get("zip_package_url") or ""))
+                if match:
+                    card["launcher_latest_build"] = match.group(1)
+            except Exception:
+                pass
             card["checked_at"] = now_iso
             card["error"] = ""
             card["summary"] = f"开放预下载 {pre_ver}" if pre_ver else ""
